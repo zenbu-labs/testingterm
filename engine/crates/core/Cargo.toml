@@ -16,3 +16,4 @@ openh264 = { version = "0.9", features = ["source"] }
 mp4 = "0.14"
 libc = "0.2"
 regex-lite = "0.1"
+unicode-normalization = "0.1"
