@@ -130,10 +130,8 @@ impl Fonts {
         let Some(&base) = composed.first() else { return Glyph::empty() };
         let Some((font, id)) = self.find(base, style) else { return self.missing(wide) };
         let cell_width = self.metrics.width as f32 * if wide { 2.0 } else { 1.0 };
-        if font.outline_glyph(id.with_scale(scale_for(&font, self.size))).is_none() {
-            if let Some(glyph) = self.color_glyph(&font, id, cell_width) {
-                return glyph;
-            }
+        if let Some(glyph) = self.color_glyph(&font, id, cell_width) {
+            return glyph;
         }
         let mut scale = scale_for(&font, self.size);
         let advance = font.as_scaled(scale).h_advance(id);
@@ -179,7 +177,7 @@ impl Fonts {
     }
 
     fn color_glyph(&self, font: &FontArc, id: GlyphId, cell_width: f32) -> Option<Glyph> {
-        let image = font.glyph_raster_image2(id, 160)?;
+        let image = font.glyph_raster_image2(id, (self.metrics.height as f32 * 1.2) as u16)?;
         if !matches!(image.format, ab_glyph::GlyphImageFormat::Png) {
             return None;
         }
