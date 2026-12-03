@@ -471,8 +471,8 @@ fn box_drawing(frame: &mut Frame, c: char, x: i32, y: i32, w: i32, h: i32, color
             frame.fill(cx - t / 2, y0, t, y1 - y0, color, 1.0);
         }
         D => {
-            frame.fill(cx - light - light / 2 - light / 2, y0, light, y1 - y0, color, 1.0);
-            frame.fill(cx + light - light / 2 + light / 2, y0, light, y1 - y0, color, 1.0);
+            frame.fill(cx - 3 * light / 2, y0, light, y1 - y0, color, 1.0);
+            frame.fill(cx + light / 2, y0, light, y1 - y0, color, 1.0);
         }
         _ => {}
     };
@@ -482,16 +482,25 @@ fn box_drawing(frame: &mut Frame, c: char, x: i32, y: i32, w: i32, h: i32, color
             frame.fill(x0, cy - t / 2, x1 - x0, t, color, 1.0);
         }
         D => {
-            frame.fill(x0, cy - light - light / 2 - light / 2, x1 - x0, light, color, 1.0);
-            frame.fill(x0, cy + light - light / 2 + light / 2, x1 - x0, light, color, 1.0);
+            frame.fill(x0, cy - 3 * light / 2, x1 - x0, light, color, 1.0);
+            frame.fill(x0, cy + light / 2, x1 - x0, light, color, 1.0);
         }
         _ => {}
     };
-    let reach = heavy;
-    line_v(frame, up, y, cy + if up != 0 { reach / 2 + 1 } else { 0 });
-    line_v(frame, down, cy - if down != 0 { reach / 2 } else { 0 }, y + h);
-    line_h(frame, left, x, cx + if left != 0 { reach / 2 + 1 } else { 0 });
-    line_h(frame, right, cx - if right != 0 { reach / 2 } else { 0 }, x + w);
+    let width_of = |weight: u8| match weight {
+        L => light,
+        H => heavy,
+        D => 3 * light,
+        _ => 0,
+    };
+    let tv = width_of(up.max(down));
+    let th = width_of(left.max(right));
+    let (top_of_h, bottom_of_h) = (cy - th / 2, cy - th / 2 + th);
+    let (left_of_v, right_of_v) = (cx - tv / 2, cx - tv / 2 + tv);
+    line_v(frame, up, y, if th > 0 { bottom_of_h } else { cy });
+    line_v(frame, down, if th > 0 { top_of_h } else { cy }, y + h);
+    line_h(frame, left, x, if tv > 0 { right_of_v } else { cx });
+    line_h(frame, right, if tv > 0 { left_of_v } else { cx }, x + w);
     true
 }
 
