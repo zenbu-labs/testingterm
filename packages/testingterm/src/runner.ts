@@ -128,16 +128,18 @@ function scopeFor(name: string, file: string | null, artifacts: string): Scope {
 function describeError(error: unknown): { message: string; screen?: string } {
   if (error instanceof Error) {
     const screen = (error as { screen?: string }).screen;
-    const message = error.name === "AssertionError" || error.name === "LocatorError" || error.name === "VerifyError" || error.name === "EngineError" ? error.message : (error.stack ?? error.message);
+    const clean = ["AssertionError", "LocatorError", "VerifyError", "EngineError", "TimeoutError"].includes(error.name);
+    const message = clean ? error.message : (error.stack ?? error.message);
     return { message, screen };
   }
   return { message: String(error) };
 }
 
-async function finish(scope: Scope, failed: boolean): Promise<string[]> {
+async function finish(scope: Scope, failed: boolean, error?: unknown): Promise<string[]> {
   const produced = [...scope.produced];
+  const culprit = (error as { terminal?: unknown } | null)?.terminal;
   for (const terminal of [...scope.terminals]) {
-    if (failed) produced.push(...(await terminal.failureArtifacts().catch(() => [])));
+    if (failed && (!culprit || culprit === terminal)) produced.push(...(await terminal.failureArtifacts().catch(() => [])));
     const summary = (await (terminal as unknown as Terminal).close({ keepVideo: failed }).catch(() => ({}))) as { video?: string; profile?: string };
     if (summary.video) produced.push(summary.video);
     if (summary.profile) produced.push(summary.profile);
@@ -151,7 +153,13 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, name: string): Pr
     return await Promise.race([
       promise,
       // fixme: placeholder copy
-      new Promise<T>((_, reject) => (timer = setTimeout(() => reject(new Error(`test "${name}" timed out after ${ms}ms`)), ms))),
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error(`test "${name}" timed out after ${ms}ms`);
+          error.name = "TimeoutError";
+          reject(error);
+        }, ms);
+      }),
     ]);
   } finally {
     clearTimeout(timer);
@@ -173,15 +181,14 @@ async function runCase(test: TestCase, root: string, defaults: { retries: number
       artifacts,
       launch: (command, options) => scopes.run(scope, () => Terminal.launch(normalizeLaunch(command, options))),
     };
-    const attemptStart = Date.now();
     let error: unknown = null;
     try {
       await scopes.run(scope, () => withTimeout(Promise.resolve().then(() => test.fn(context)), test.options.timeout ?? defaults.timeout, test.name));
     } catch (caught) {
       error = caught;
     }
-    const files = await finish(scope, error !== null);
-    if (error === null) return { file: test.file, name: test.name, status: "passed", durationMs: Date.now() - attemptStart, attempts: attempt, artifacts: files };
+    const files = await finish(scope, error !== null, error);
+    if (error === null) return { file: test.file, name: test.name, status: "passed", durationMs: Date.now() - started, attempts: attempt, artifacts: files };
     const described = describeError(error);
     last = { file: test.file, name: test.name, status: "failed", durationMs: Date.now() - started, attempts: attempt, error: described.message, screen: described.screen, artifacts: files };
   }
@@ -214,7 +221,7 @@ async function runFile(file: string, options: RunOptions): Promise<TestResult[]>
   const results: TestResult[] = [];
   const scriptFailed = error !== null;
   if (declared.length === 0 || scriptFailed) {
-    const files = await finish(scope, scriptFailed);
+    const files = await finish(scope, scriptFailed, error);
     const described = scriptFailed ? describeError(error) : null;
     const result: TestResult = {
       file: absolute,
@@ -235,6 +242,7 @@ async function runFile(file: string, options: RunOptions): Promise<TestResult[]>
   const only = declared.some((t) => t.only);
   for (const test of declared) {
     const selected = (!only || test.only) && (!options.grep || options.grep.test(test.name));
+    if (!selected && options.grep && !only) continue;
     const result = selected ? await runCase(test, scope.artifacts, options) : { file: absolute, name: test.name, status: "skipped" as const, durationMs: 0, attempts: 0, artifacts: [] };
     options.onResult?.(result);
     results.push(result);

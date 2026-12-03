@@ -20,11 +20,11 @@ function show(query: TextQuery): string {
 }
 
 function excerpt(screen: string): string {
-  const lines = screen.split("\n");
+  const lines = screen.replace(/\n{3,}/g, "\n\n").split("\n");
   return lines.length > 40 ? [...lines.slice(0, 40), `… ${lines.length - 40} more lines`].join("\n") : screen;
 }
 
-function fail(message: string, screen?: string): never {
+function failWith(message: string, screen?: string): never {
   throw new AssertionError(screen === undefined ? message : `${message}\n\nscreen:\n${excerpt(screen)}`, screen);
 }
 
@@ -82,6 +82,14 @@ export interface ValueAssertions<T> {
 }
 
 function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAssertions {
+  const fail: (message: string, screen?: string) => never = (message, screen) => {
+    try {
+      failWith(message, screen);
+    } catch (error) {
+      (error as { terminal?: Terminal }).terminal = terminal;
+      throw error;
+    }
+  };
   const timeoutOf = (options?: { timeout?: number }) => options?.timeout ?? terminal.timeout;
   return {
     get not() {
@@ -154,6 +162,14 @@ function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAsser
 }
 
 function locatorAssertions(locator: Locator, negated: boolean): LocatorAssertions {
+  const fail: (message: string, screen?: string) => never = (message, screen) => {
+    try {
+      failWith(message, screen);
+    } catch (error) {
+      (error as { terminal?: Terminal }).terminal = locator.terminal;
+      throw error;
+    }
+  };
   const timeoutOf = (options?: { timeout?: number }) => options?.timeout ?? locator.terminal.timeout;
   return {
     get not() {
@@ -183,7 +199,7 @@ function locatorAssertions(locator: Locator, negated: boolean): LocatorAssertion
 
 function valueAssertions<T>(value: T, negated: boolean): ValueAssertions<T> {
   const check = (ok: boolean, message: string) => {
-    if (ok === negated) fail(negated ? message.replace("expected", "expected not") : message);
+    if (ok === negated) failWith(negated ? message.replace("expected", "expected not") : message);
   };
   const show = (v: unknown) => inspect(v, { depth: 4, breakLength: 100 });
   return {

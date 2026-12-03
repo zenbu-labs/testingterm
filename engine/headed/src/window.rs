@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
@@ -96,7 +96,7 @@ impl ApplicationHandler<()> for App {
         let frame = self.engine.render(true, true);
         let attributes = Window::default_attributes()
             .with_title(self.title.clone())
-            .with_inner_size(PhysicalSize::new(frame.width, frame.height));
+            .with_inner_size(LogicalSize::new(frame.width as f64 / self.engine.config.scale.max(1.0) as f64, frame.height as f64 / self.engine.config.scale.max(1.0) as f64));
         let Ok(window) = event_loop.create_window(attributes) else {
             event_loop.exit();
             return;

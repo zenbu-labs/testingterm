@@ -36,13 +36,13 @@ async function main(): Promise<number> {
     const args = new Args(rest);
     switch (command) {
       case "run":
-        return (await import("./run.ts")).runCommand(args);
+        return await (await import("./run.ts")).runCommand(args);
       case "setup":
-        return (await import("./setup.ts")).setupCommand(args);
+        return await (await import("./setup.ts")).setupCommand(args);
       case "upgrade":
-        return (await import("./upgrade.ts")).upgradeCommand(args);
+        return await (await import("./upgrade.ts")).upgradeCommand(args);
       case "verify":
-        return (await import("./verify.ts")).verifyCommand(args);
+        return await (await import("./verify.ts")).verifyCommand(args);
       default: {
         const commands = await import("./commands.ts");
         const handler = commands.COMMANDS[command];

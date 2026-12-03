@@ -33,14 +33,13 @@ const SHELL_BUILTINS = new Set(["exit", "cd", "export", "source", ".", "set", "u
 function argv(command: LaunchOptions["command"]): string[] {
   if (command === undefined) return [];
   if (Array.isArray(command)) return command;
-  const words = command.trim().split(/\s+/);
-  if (/^[\w@%+=:,./-]+(\s+[\w@%+=:,./-]+)*$/.test(command.trim()) && !SHELL_BUILTINS.has(words[0])) return words;
-  return ["/bin/sh", "-c", command];
+  const simple = /^[\w@%+=:,./-]+(\s+[\w@%+=:,./-]+)*$/.test(command.trim()) && !SHELL_BUILTINS.has(command.trim().split(/\s+/)[0]);
+  return ["/bin/sh", "-c", simple ? `exec ${command.trim()}` : command];
 }
 
 function label(command: string[]): string {
   if (command.length === 0) return "shell";
-  if (command[0] === "/bin/sh" && command[1] === "-c") return command[2].split(/\s+/)[0];
+  if (command[0] === "/bin/sh" && command[1] === "-c") return command[2].replace(/^exec\s+/, "").split(/\s+/)[0];
   return path.basename(command[0]);
 }
 
@@ -171,9 +170,16 @@ export class Terminal {
     this.scope.steps.push({ at: Date.now() - this.scope.started, action, terminal: this.name });
   }
 
+  private tag<T>(promise: Promise<T>): Promise<T> {
+    return promise.catch((error: unknown) => {
+      if (error && typeof error === "object") (error as { terminal?: Terminal }).terminal ??= this;
+      throw error;
+    });
+  }
+
   private async act<T extends Reply>(op: string, params: Record<string, unknown>, action: string): Promise<T> {
     this.step(action);
-    const reply = await this.connection.request<T>(op, params);
+    const reply = await this.tag(this.connection.request<T>(op, params));
     if (this.slowMo > 0) await sleep(this.slowMo);
     return reply;
   }
@@ -212,7 +218,13 @@ export class Terminal {
   // fixme: placeholder copy
   /** The screen as rows of styled spans with colors and attributes, for checking how text looks. */
   async styles(): Promise<StyledSpan[][]> {
-    return (await this.connection.request<{ styles: StyledSpan[][] }>("screen", { styles: true })).styles;
+    const rows = (await this.connection.request<{ styles: StyledSpan[][] }>("screen", { styles: true })).styles;
+    return rows.map((spans) => {
+      const trimmed = [...spans];
+      while (trimmed.length && !trimmed.at(-1)!.text.trim() && Object.keys(trimmed.at(-1)!).length === 2) trimmed.pop();
+      if (trimmed.length && Object.keys(trimmed.at(-1)!).length === 2) trimmed[trimmed.length - 1] = { ...trimmed.at(-1)!, text: trimmed.at(-1)!.text.trimEnd() };
+      return trimmed;
+    });
   }
 
   // fixme: placeholder copy
@@ -310,7 +322,7 @@ export class Terminal {
 
   private wait(params: Record<string, unknown>, options: WaitOptions, action: string): Promise<Reply> {
     this.step(action);
-    return this.connection.request("wait", { ...params, timeout: options.timeout ?? this.timeout, scrollback: options.scrollback ?? false });
+    return this.tag(this.connection.request("wait", { ...params, timeout: options.timeout ?? this.timeout, scrollback: options.scrollback ?? false }));
   }
 
   // fixme: placeholder copy
