@@ -934,9 +934,14 @@ impl Engine {
         // fixme: placeholder copy
         let recorder = self.recorder.take().ok_or("not recording")?;
         let mut recorder = recorder;
-        let frame = self.render(true, self.config.cursor);
-        recorder.push(&frame, Instant::now());
-        let (path, duration) = recorder.finish(self.exited_at.map(|at| at + Duration::from_millis(1000)))?;
+        let cap = self.exited_at.map(|at| at + Duration::from_millis(1000));
+        let now = Instant::now();
+        let at = cap.map_or(now, |cap| cap.min(now));
+        if recorder.last_push.is_none_or(|last| at > last) {
+            let frame = self.render(true, self.config.cursor);
+            recorder.push(&frame, at);
+        }
+        let (path, duration) = recorder.finish(cap)?;
         Ok(json!({ "path": path, "durationMs": duration }))
     }
 

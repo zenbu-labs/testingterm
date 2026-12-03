@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
 use unicode_normalization::UnicodeNormalization;
@@ -59,6 +60,20 @@ pub struct Fonts {
     cache: HashMap<(String, u8, bool), Glyph>,
 }
 
+fn file(path: &str) -> Option<&'static [u8]> {
+    static FILES: OnceLock<Mutex<HashMap<String, Option<&'static [u8]>>>> = OnceLock::new();
+    let mut files = FILES.get_or_init(Default::default).lock().ok()?;
+    *files.entry(path.to_string()).or_insert_with(|| std::fs::read(path).ok().map(|bytes| &*Box::leak(bytes.into_boxed_slice())))
+}
+
+fn system_font(path: &str, index: u32) -> Option<FontArc> {
+    ab_glyph::FontRef::try_from_slice_and_index(file(path)?, index).ok().map(FontArc::new)
+}
+
+fn emoji_like(text: &str) -> bool {
+    text.chars().any(|c| matches!(c as u32, 0xfe0f | 0x200d | 0x1f1e6..=0x1f1ff | 0x1f3fb..=0x1f3ff | 0x20e3))
+}
+
 fn face(bytes: &'static [u8]) -> FontArc {
     FontArc::try_from_slice(bytes).expect("bundled font")
 }
@@ -103,8 +118,7 @@ impl Fonts {
                 }
                 let (path, collection) = FALLBACKS[self.loaded];
                 self.loaded += 1;
-                let font = std::fs::read(path).ok().and_then(|bytes| ab_glyph::FontVec::try_from_vec_and_index(bytes, collection).ok()).map(FontArc::new);
-                self.fallbacks.push(font);
+                self.fallbacks.push(system_font(path, collection));
             }
             if let Some(font) = &self.fallbacks[index] {
                 match font.glyph_id(c) {
@@ -125,7 +139,35 @@ impl Fonts {
         &self.cache[&key]
     }
 
+    fn shape_emoji(&self, text: &str) -> Option<(FontArc, GlyphId)> {
+        let (path, index) = FALLBACKS.iter().find(|(path, _)| path.contains("Emoji"))?;
+        let bytes = file(path)?;
+        let face = rustybuzz::Face::from_slice(bytes, *index)?;
+        let mut buffer = rustybuzz::UnicodeBuffer::new();
+        buffer.push_str(text);
+        let shaped = rustybuzz::shape(&face, &[], buffer);
+        let infos = shaped.glyph_infos();
+        let positions = shaped.glyph_positions();
+        let visible: Vec<u32> = infos.iter().zip(positions).filter(|(_, p)| p.x_advance > 0).map(|(i, _)| i.glyph_id).collect();
+        let glyph = match visible.as_slice() {
+            [one] => *one,
+            _ => return None,
+        };
+        if glyph == 0 {
+            return None;
+        }
+        Some((system_font(path, *index)?, GlyphId(glyph as u16)))
+    }
+
     fn rasterize(&mut self, text: &str, style: u8, wide: bool) -> Glyph {
+        if emoji_like(text) {
+            let cell_width = self.metrics.width as f32 * if wide { 2.0 } else { 1.0 };
+            if let Some((font, id)) = self.shape_emoji(text) {
+                if let Some(glyph) = self.color_glyph(&font, id, cell_width) {
+                    return glyph;
+                }
+            }
+        }
         let composed: Vec<char> = text.nfc().filter(|c| *c != '\u{fe0f}' && *c != '\u{200d}').collect();
         let Some(&base) = composed.first() else { return Glyph::empty() };
         let Some((font, id)) = self.find(base, style) else { return self.missing(wide) };

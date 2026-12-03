@@ -46,7 +46,7 @@ pub struct Recorder {
     started: Instant,
     pub width: u32,
     pub height: u32,
-    last_push: Option<Instant>,
+    pub last_push: Option<Instant>,
     interval_ms: u64,
 }
 

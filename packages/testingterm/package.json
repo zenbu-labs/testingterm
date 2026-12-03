@@ -38,12 +38,6 @@
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1"
   },
-  "optionalDependencies": {
-    "@zenbu-labs/testingterm-darwin-arm64": "0.0.1",
-    "@zenbu-labs/testingterm-darwin-x64": "0.0.1",
-    "@zenbu-labs/testingterm-linux-arm64": "0.0.1",
-    "@zenbu-labs/testingterm-linux-x64": "0.0.1"
-  },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "esbuild": "^0.25.12",

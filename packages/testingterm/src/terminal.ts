@@ -444,7 +444,7 @@ export class Terminal {
     this.scope.produced.push(...result.artifacts);
     if (!result.pass && !options.soft) {
       // fixme: placeholder copy
-      const error = new Error(`verify failed: ${expectation}\n${result.agent} says: ${result.reason}${result.artifacts.length ? `\nartifacts:\n  ${result.artifacts.join("\n  ")}` : ""}`);
+      const error = new Error(`${result.error ? `verify could not run: ${result.error}` : `verify failed: ${expectation}\n${result.agent} says: ${result.reason}`}${result.artifacts.length ? `\nartifacts:\n  ${result.artifacts.join("\n  ")}` : ""}`);
       error.name = "VerifyError";
       throw error;
     }

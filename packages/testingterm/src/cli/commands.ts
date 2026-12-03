@@ -278,7 +278,7 @@ async function clickCommand(args: Args): Promise<number> {
       // fixme: placeholder copy
       if (!match) throw new Error(`no match ${nth} for "${text}"`);
       target = match.center;
-      label = `"${text}" at row ${match.row} col ${match.col + Math.floor((match.width - 1) / 2)}`;
+      label = `"${text}" at row ${match.row} col ${match.col + Math.floor(match.width / 2)}`;
     } else {
       target = point(values, cell);
       label = cell ? `cell ${values[0]},${values[1]}` : `${values[0]},${values[1]}`;

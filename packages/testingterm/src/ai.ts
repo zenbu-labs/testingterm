@@ -11,7 +11,7 @@ import { PACKAGE_ROOT } from "./paths.ts";
 import type { AgentChoice, VerifyOptions, VerifyResult } from "./types.ts";
 
 const CLAUDE_ACP = "@agentclientprotocol/claude-agent-acp@0.114.0";
-const CODEX_ACP = "@zed-industries/codex-acp@0.16.0";
+const CODEX_ACP = "@zed-industries/codex-acp@latest";
 
 export interface Inspectable {
   id: string;
@@ -253,11 +253,10 @@ export async function verify(terminal: Inspectable, expectation: string, options
       new Promise<string>((resolve) => (timer = setTimeout(() => resolve(`the agent did not finish within ${timeout}ms`), timeout))),
     ]);
     const reports = (await terminal.reports()).slice(before);
-    const verdict = verdictFrom(reports, transcript) ?? {
-      pass: false,
-      // fixme: placeholder copy
-      reason: outcome ?? "the agent finished without reporting a result",
-    };
+    const reported = verdictFrom(reports, transcript);
+    // fixme: placeholder copy
+    const failure = reported ? undefined : (outcome ?? "the agent finished without reporting a result");
+    const verdict = reported ?? { pass: false, reason: failure! };
     const artifacts: string[] = [];
     if (!verdict.pass && options.artifacts !== false) {
       const shot = await terminal.screenshot({ name: "verify-failed" }).catch(() => null);
@@ -266,7 +265,7 @@ export async function verify(terminal: Inspectable, expectation: string, options
       fs.writeFileSync(notes, `# ${expectation}\n\nresult: fail\nreason: ${verdict.reason}\nagent: ${launch.name}\n\n## screen\n\n\`\`\`\n${await terminal.text().catch(() => screen)}\n\`\`\`\n\n## agent transcript\n\n${transcript}\n`);
       artifacts.push(notes);
     }
-    return { pass: verdict.pass, reason: verdict.reason, agent: launch.name, durationMs: Date.now() - started, artifacts };
+    return { pass: verdict.pass, reason: verdict.reason, agent: launch.name, durationMs: Date.now() - started, artifacts, ...(failure ? { error: failure } : {}) };
   } finally {
     clearTimeout(timer);
     connection.close();

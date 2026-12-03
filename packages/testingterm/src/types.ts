@@ -200,4 +200,7 @@ export interface VerifyResult {
   agent: string;
   durationMs: number;
   artifacts: string[];
+  // fixme: placeholder copy
+  /** Set when the agent could not run or never reported a result; `pass` is false and `reason` says why. */
+  error?: string;
 }
