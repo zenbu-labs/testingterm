@@ -1,0 +1,15 @@
+[package]
+name = "testingterm-engine-headed"
+edition.workspace = true
+version.workspace = true
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "testingterm-engine-headed"
+path = "src/main.rs"
+
+[dependencies]
+testingterm-core = { path = "../crates/core" }
+winit = "0.30"
+softbuffer = "0.4"

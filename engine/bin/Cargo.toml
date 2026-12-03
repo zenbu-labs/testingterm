@@ -1,0 +1,13 @@
+[package]
+name = "testingterm-engine"
+edition.workspace = true
+version.workspace = true
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "testingterm-engine"
+path = "src/main.rs"
+
+[dependencies]
+testingterm-core = { path = "../crates/core" }

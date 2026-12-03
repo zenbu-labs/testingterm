@@ -1,0 +1,18 @@
+[package]
+name = "testingterm-core"
+edition.workspace = true
+version.workspace = true
+license = "MIT"
+publish = false
+
+[dependencies]
+ghostty-vt = { path = "../ghostty-vt" }
+portable-pty = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ab_glyph = "0.2"
+png = "0.17"
+openh264 = { version = "0.9", features = ["source"] }
+mp4 = "0.14"
+libc = "0.2"
+regex-lite = "0.1"
