@@ -13,3 +13,4 @@ zig-out/
 .env*
 *.tsbuildinfo
 .DS_Store
+.vercel
