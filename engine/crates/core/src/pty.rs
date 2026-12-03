@@ -48,7 +48,20 @@ impl Pty {
         for (key, value) in &config.env {
             command.env(key, value);
         }
-        let child = pair.slave.spawn_command(command).map_err(|e| {
+        let child = match pair.slave.spawn_command(command) {
+            Ok(child) => Ok(child),
+            Err(error) if !config.command.is_empty() && (error.to_string().contains("No viable candidates") || error.to_string().contains("No such file")) => {
+                let mut fallback = CommandBuilder::new("/bin/sh");
+                // fixme: placeholder copy
+                fallback.args(["-c", "printf '%s: command not found\\n' \"$0\"; exit 127", argv[0].as_str()]);
+                if let Some(cwd) = config.cwd.clone() {
+                    fallback.cwd(cwd);
+                }
+                pair.slave.spawn_command(fallback)
+            }
+            Err(error) => Err(error),
+        }
+        .map_err(|e| {
             let detail = e.to_string();
             if detail.contains("No viable candidates") || detail.contains("No such file") {
                 // fixme: placeholder copy

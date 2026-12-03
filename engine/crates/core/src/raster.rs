@@ -84,6 +84,47 @@ impl Frame {
         }
     }
 
+    fn rgba(&mut self, x: i32, y: i32, width: usize, height: usize, rgba: &[u8]) {
+        for gy in 0..height {
+            let py = y + gy as i32;
+            if py < 0 || py >= self.height as i32 {
+                continue;
+            }
+            for gx in 0..width {
+                let px = x + gx as i32;
+                if px < 0 || px >= self.width as i32 {
+                    continue;
+                }
+                let i = (gy * width + gx) * 4;
+                let alpha = rgba[i + 3];
+                if alpha > 0 {
+                    self.blend(px as u32, py as u32, Rgb::new(rgba[i], rgba[i + 1], rgba[i + 2]), alpha as f32 / 255.0);
+                }
+            }
+        }
+    }
+
+    fn arc(&mut self, cx: f32, cy: f32, radius: f32, quadrant: (f32, f32), thickness: f32, color: Rgb) {
+        let r = radius.ceil() as i32 + thickness.ceil() as i32;
+        for oy in -r..=r {
+            for ox in -r..=r {
+                let (dx, dy) = (ox as f32 + 0.5, oy as f32 + 0.5);
+                if dx * quadrant.0 < -0.5 || dy * quadrant.1 < -0.5 {
+                    continue;
+                }
+                let (px, py) = (cx as i32 + ox, cy as i32 + oy);
+                if px < 0 || py < 0 || px >= self.width as i32 || py >= self.height as i32 {
+                    continue;
+                }
+                let d = (dx * dx + dy * dy).sqrt();
+                let coverage = ((thickness / 2.0) - (d - radius).abs() + 0.5).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    self.blend(px as u32, py as u32, color, coverage);
+                }
+            }
+        }
+    }
+
     fn image(&mut self, image: &Image) {
         let (sx, sy, sw, sh) = image.source;
         let (dx, dy, dw, dh) = image.dest;
@@ -220,11 +261,15 @@ impl Painter {
                 let w = if cell.wide { 2 * cw } else { cw };
                 if !cell.invisible {
                     if let Some(c) = cell.text.chars().next().filter(|c| *c != ' ') {
-                        if !box_drawing(&mut frame, c, x, y, cw, ch, fg) {
+                        let single = cell.text.chars().nth(1).is_none();
+                        if !(single && box_drawing(&mut frame, c, x, y, cw, ch, fg)) {
                             let style = cell.bold as u8 | (cell.italic as u8) << 1;
-                            let glyph = self.fonts.as_mut().map(|f| f.glyph(c, style, cell.wide));
+                            let glyph = self.fonts.as_mut().map(|f| f.glyph(&cell.text, style, cell.wide));
                             if let Some(glyph) = glyph {
-                                frame.mask(x + glyph.left, y + glyph.top, glyph.width, glyph.height, &glyph.coverage, fg);
+                                match &glyph.color {
+                                    Some(rgba) => frame.rgba(x + glyph.left, y + glyph.top, glyph.width, glyph.height, rgba),
+                                    None => frame.mask(x + glyph.left, y + glyph.top, glyph.width, glyph.height, &glyph.coverage, fg),
+                                }
                             }
                         }
                     }
@@ -236,7 +281,33 @@ impl Painter {
                         frame.fill(x, underline_y, w, thickness, fg, 1.0);
                         frame.fill(x, underline_y + 2 * thickness, w, thickness, fg, 1.0);
                     }
+                    3 => {
+                        let amplitude = (thickness as f32 * 1.5).max(1.5);
+                        let period = cw as f32 / 1.0;
+                        for px in 0..w {
+                            let wave = (px as f32 / period * std::f32::consts::TAU).sin() * amplitude;
+                            frame.fill(x + px, underline_y + amplitude.round() as i32 + wave.round() as i32, 1, thickness, fg, 1.0);
+                        }
+                    }
+                    4 => {
+                        let mut px = 0;
+                        while px < w {
+                            frame.fill(x + px, underline_y, thickness, thickness, fg, 1.0);
+                            px += thickness * 2;
+                        }
+                    }
+                    5 => {
+                        let dash = (cw / 3).max(2);
+                        let mut px = 0;
+                        while px < w {
+                            frame.fill(x + px, underline_y, dash.min(w - px), thickness, fg, 1.0);
+                            px += dash * 2;
+                        }
+                    }
                     _ => frame.fill(x, underline_y, w, thickness, fg, 1.0),
+                }
+                if cell.overline {
+                    frame.fill(x, y, w, thickness, fg, 1.0);
                 }
                 if cell.strike {
                     frame.fill(x, y + ch / 2, w, thickness, fg, 1.0);
@@ -294,7 +365,7 @@ impl Painter {
             frame.fill(x, y, box_w, (1.0 * s) as i32, Rgb::new(80, 80, 90), 0.9);
             let fonts = self.fonts();
             for (i, c) in chars.iter().enumerate() {
-                let glyph = fonts.glyph(*c, 1, false);
+                let glyph = fonts.glyph(&c.to_string(), 1, false);
                 frame.mask(
                     x + pad_x + i as i32 * m.width as i32 + glyph.left,
                     y + pad_y + glyph.top,
@@ -316,6 +387,36 @@ fn box_drawing(frame: &mut Frame, c: char, x: i32, y: i32, w: i32, h: i32, color
     if !(0x2500..=0x257f).contains(&code) {
         return false;
     }
+    if (0x256d..=0x2570).contains(&code) {
+        let t = (h / 17).max(1);
+        let r = (w.min(h) as f32 / 2.0).floor();
+        let (cx, cy) = (x + w / 2 - t / 2, y + h / 2 - t / 2);
+        let (fx, fy) = (cx as f32 + t as f32 / 2.0, cy as f32 + t as f32 / 2.0);
+        let ri = r as i32;
+        match code {
+            0x256d => {
+                frame.fill(cx, cy + ri, t, y + h - cy - ri, color, 1.0);
+                frame.fill(cx + ri, cy, x + w - cx - ri, t, color, 1.0);
+                frame.arc(fx + r, fy + r, r, (-1.0, -1.0), t as f32, color);
+            }
+            0x256e => {
+                frame.fill(cx, cy + ri, t, y + h - cy - ri, color, 1.0);
+                frame.fill(x, cy, cx - x - ri + t, t, color, 1.0);
+                frame.arc(fx - r, fy + r, r, (1.0, -1.0), t as f32, color);
+            }
+            0x256f => {
+                frame.fill(cx, y, t, cy - y - ri + t, color, 1.0);
+                frame.fill(x, cy, cx - x - ri + t, t, color, 1.0);
+                frame.arc(fx - r, fy - r, r, (1.0, 1.0), t as f32, color);
+            }
+            _ => {
+                frame.fill(cx, y, t, cy - y - ri + t, color, 1.0);
+                frame.fill(cx + ri, cy, x + w - cx - ri, t, color, 1.0);
+                frame.arc(fx + r, fy - r, r, (-1.0, 1.0), t as f32, color);
+            }
+        }
+        return true;
+    }
     const L: u8 = 1;
     const H: u8 = 2;
     const D: u8 = 3;
@@ -324,13 +425,13 @@ fn box_drawing(frame: &mut Frame, c: char, x: i32, y: i32, w: i32, h: i32, color
         0x2501 | 0x2505 | 0x2509 | 0x254d => [0, 0, H, H],
         0x2502 | 0x2506 | 0x250a | 0x254e => [L, L, 0, 0],
         0x2503 | 0x2507 | 0x250b | 0x254f => [H, H, 0, 0],
-        0x250c | 0x256d => [0, L, 0, L],
+        0x250c => [0, L, 0, L],
         0x250f => [0, H, 0, H],
-        0x2510 | 0x256e => [0, L, L, 0],
+        0x2510 => [0, L, L, 0],
         0x2513 => [0, H, H, 0],
-        0x2514 | 0x2570 => [L, 0, 0, L],
+        0x2514 => [L, 0, 0, L],
         0x2517 => [H, 0, 0, H],
-        0x2518 | 0x256f => [L, 0, L, 0],
+        0x2518 => [L, 0, L, 0],
         0x251b => [H, 0, H, 0],
         0x251c => [L, L, 0, L],
         0x2523 => [H, H, 0, H],
@@ -370,8 +471,8 @@ fn box_drawing(frame: &mut Frame, c: char, x: i32, y: i32, w: i32, h: i32, color
             frame.fill(cx - t / 2, y0, t, y1 - y0, color, 1.0);
         }
         D => {
-            frame.fill(cx - light - light / 2 - light / 2, y0, light, y1 - y0, color, 1.0);
-            frame.fill(cx + light - light / 2 + light / 2, y0, light, y1 - y0, color, 1.0);
+            frame.fill(cx - 3 * light / 2, y0, light, y1 - y0, color, 1.0);
+            frame.fill(cx + light / 2, y0, light, y1 - y0, color, 1.0);
         }
         _ => {}
     };
@@ -381,16 +482,25 @@ fn box_drawing(frame: &mut Frame, c: char, x: i32, y: i32, w: i32, h: i32, color
             frame.fill(x0, cy - t / 2, x1 - x0, t, color, 1.0);
         }
         D => {
-            frame.fill(x0, cy - light - light / 2 - light / 2, x1 - x0, light, color, 1.0);
-            frame.fill(x0, cy + light - light / 2 + light / 2, x1 - x0, light, color, 1.0);
+            frame.fill(x0, cy - 3 * light / 2, x1 - x0, light, color, 1.0);
+            frame.fill(x0, cy + light / 2, x1 - x0, light, color, 1.0);
         }
         _ => {}
     };
-    let reach = heavy;
-    line_v(frame, up, y, cy + if up != 0 { reach / 2 + 1 } else { 0 });
-    line_v(frame, down, cy - if down != 0 { reach / 2 } else { 0 }, y + h);
-    line_h(frame, left, x, cx + if left != 0 { reach / 2 + 1 } else { 0 });
-    line_h(frame, right, cx - if right != 0 { reach / 2 } else { 0 }, x + w);
+    let width_of = |weight: u8| match weight {
+        L => light,
+        H => heavy,
+        D => 3 * light,
+        _ => 0,
+    };
+    let tv = width_of(up.max(down));
+    let th = width_of(left.max(right));
+    let (top_of_h, bottom_of_h) = (cy - th / 2, cy - th / 2 + th);
+    let (left_of_v, right_of_v) = (cx - tv / 2, cx - tv / 2 + tv);
+    line_v(frame, up, y, if th > 0 { bottom_of_h } else { cy });
+    line_v(frame, down, if th > 0 { top_of_h } else { cy }, y + h);
+    line_h(frame, left, x, if tv > 0 { right_of_v } else { cx });
+    line_h(frame, right, if tv > 0 { left_of_v } else { cx }, x + w);
     true
 }
 

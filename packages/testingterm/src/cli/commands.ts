@@ -234,6 +234,8 @@ function unescape(text: string): string {
 async function typeCommand(args: Args): Promise<number> {
   const delay = args.number("--delay");
   const text = args.positional().join(" ");
+  // fixme: placeholder copy
+  if (!text) throw new UsageError("needs the text to type");
   await call(args, "type", { text: unescape(text), delay });
   return 0;
 }
@@ -267,7 +269,7 @@ async function clickCommand(args: Args): Promise<number> {
     let label: string;
     if (text !== undefined) {
       await connection.request("wait", { text, timeout });
-      const matches = (await connection.request("find", { text })).matches as Array<{ row: number; col: number; center: { x: number; y: number } }>;
+      const matches = (await connection.request("find", { text })).matches as Array<{ row: number; col: number; width: number; center: { x: number; y: number } }>;
       if (matches.length > 1 && nth === undefined) {
         // fixme: placeholder copy
         throw new Error(`"${text}" is on screen ${matches.length} times; pass --nth <n>:\n${matches.map((m, i) => `  ${i}: row ${m.row} col ${m.col}`).join("\n")}`);
@@ -276,7 +278,7 @@ async function clickCommand(args: Args): Promise<number> {
       // fixme: placeholder copy
       if (!match) throw new Error(`no match ${nth} for "${text}"`);
       target = match.center;
-      label = `"${text}" at row ${match.row} col ${match.col}`;
+      label = `"${text}" at row ${match.row} col ${match.col + Math.floor(match.width / 2)}`;
     } else {
       target = point(values, cell);
       label = cell ? `cell ${values[0]},${values[1]}` : `${values[0]},${values[1]}`;
@@ -420,7 +422,9 @@ async function resizeCommand(args: Args): Promise<number> {
 
 async function signalCommand(args: Args): Promise<number> {
   const [signal] = args.positional();
-  await call(args, "signal", { signal: signal ?? "SIGINT" });
+  // fixme: placeholder copy
+  if (!signal) throw new UsageError("needs a signal, like SIGINT or TERM");
+  await call(args, "signal", { signal });
   return 0;
 }
 

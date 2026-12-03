@@ -11,8 +11,7 @@ mod screen;
 mod transport;
 
 use std::sync::mpsc;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use config::Config;
 use engine::Engine;
@@ -28,30 +27,113 @@ pub fn connect(config: &Config, events: &Sender) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+mod waiter {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    extern "C" {
+        fn pthread_set_qos_class_self_np(qos: u32, relative_priority: i32) -> i32;
+    }
+
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+
+    fn event(ident: usize, filter: i16, flags: u16, fflags: u32, data: isize) -> libc::kevent {
+        libc::kevent { ident, filter, flags, fflags, data, udata: std::ptr::null_mut() }
+    }
+
+    pub struct Waiter {
+        queue: i32,
+    }
+
+    impl Waiter {
+        pub fn new() -> Waiter {
+            unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+            let queue = unsafe { libc::kqueue() };
+            let user = event(1, libc::EVFILT_USER, libc::EV_ADD | libc::EV_CLEAR, 0, 0);
+            unsafe { libc::kevent(queue, &user, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+            Waiter { queue }
+        }
+
+        pub fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+            let queue = self.queue;
+            Arc::new(move || {
+                let trigger = event(1, libc::EVFILT_USER, 0, libc::NOTE_TRIGGER, 0);
+                unsafe { libc::kevent(queue, &trigger, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+            })
+        }
+
+        pub fn wait(&self, deadline: Option<Instant>) {
+            let mut changes = Vec::new();
+            if let Some(at) = deadline {
+                let micros = at.saturating_duration_since(Instant::now()).as_micros().min(isize::MAX as u128) as isize;
+                changes.push(event(2, libc::EVFILT_TIMER, libc::EV_ADD | libc::EV_ONESHOT, libc::NOTE_USECONDS | libc::NOTE_CRITICAL, micros));
+            }
+            let mut out = [event(0, 0, 0, 0, 0); 2];
+            unsafe { libc::kevent(self.queue, changes.as_ptr(), changes.len() as i32, out.as_mut_ptr(), 2, std::ptr::null()) };
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod waiter {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Instant;
+
+    pub struct Waiter {
+        flag: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl Waiter {
+        pub fn new() -> Waiter {
+            Waiter { flag: Arc::new((Mutex::new(false), Condvar::new())) }
+        }
+
+        pub fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+            let flag = self.flag.clone();
+            Arc::new(move || {
+                *flag.0.lock().unwrap() = true;
+                flag.1.notify_one();
+            })
+        }
+
+        pub fn wait(&self, deadline: Option<Instant>) {
+            let mut woken = self.flag.0.lock().unwrap();
+            while !*woken {
+                match deadline {
+                    Some(at) => {
+                        let left = at.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        woken = self.flag.1.wait_timeout(woken, left).unwrap().0;
+                    }
+                    None => woken = self.flag.1.wait(woken).unwrap(),
+                }
+            }
+            *woken = false;
+        }
+    }
+}
+
 pub fn headless(config: Config) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
-    let events = Sender::new(tx, Arc::new(|| {}));
+    let waiter = waiter::Waiter::new();
+    let events = Sender::new(tx, waiter.waker());
     connect(&config, &events)?;
     let mut engine = Engine::new(config, events)?;
-    let mut deadline: Option<Instant> = None;
     loop {
-        let event = match deadline {
-            Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())).ok(),
-            None => rx.recv_timeout(Duration::from_secs(3600)).ok(),
-        };
-        if let Some(event) = event {
+        while let Ok(event) = rx.try_recv() {
             engine.handle(event);
-            while let Ok(event) = rx.try_recv() {
-                engine.handle(event);
-                if engine.quit {
-                    break;
-                }
+            if engine.quit {
+                break;
             }
         }
         if engine.quit {
             break;
         }
-        deadline = engine.tick(Instant::now());
+        let deadline = engine.tick(Instant::now());
+        waiter.wait(deadline);
     }
     engine.shutdown();
     Ok(())

@@ -72,6 +72,7 @@ for (const entry of ["dist", "skill"]) {
   fs.cpSync(path.join(PACKAGE, entry), path.join(main, entry), { recursive: true });
 }
 fs.copyFileSync(path.join(ROOT, "LICENSE"), path.join(main, "LICENSE"));
+if (fs.existsSync(path.join(PACKAGE, "AGENT-DOCS.md"))) fs.copyFileSync(path.join(PACKAGE, "AGENT-DOCS.md"), path.join(main, "AGENT-DOCS.md"));
 const published: Record<string, unknown> = { ...manifest };
 delete published.devDependencies;
 delete published.scripts;

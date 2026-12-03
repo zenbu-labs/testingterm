@@ -136,7 +136,9 @@ export function startEngine(config: EngineConfig): Engine {
   child.stdout!.setEncoding("utf8");
   child.stdout!.on("data", (chunk: string) => connection.data(chunk));
   child.stderr!.setEncoding("utf8");
+  const debug = Boolean(process.env.TESTINGTERM_DEBUG);
   child.stderr!.on("data", (chunk: string) => {
+    if (debug) process.stderr.write(chunk);
     stderr = (stderr + chunk).slice(-4000);
   });
   child.stdin!.on("error", () => {});

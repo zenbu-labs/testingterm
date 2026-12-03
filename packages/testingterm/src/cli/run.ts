@@ -14,7 +14,8 @@ function indent(text: string, by = "    "): string {
 }
 
 function line(result: TestResult, single: boolean): string {
-  const file = path.relative(process.cwd(), result.file);
+  // fixme: placeholder copy
+  const file = path.basename(result.file).startsWith("eval-") ? "inline script" : path.relative(process.cwd(), result.file);
   const name = single ? file : `${file} › ${result.name}`;
   const time = paint("2", `(${result.durationMs}ms${result.attempts > 1 ? `, ${result.attempts} attempts` : ""})`);
   if (result.status === "skipped") return `${paint("33", "-")} ${name} ${paint("2", "skipped")}`;

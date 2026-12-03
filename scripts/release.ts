@@ -104,7 +104,8 @@ function stageApp(version: string): string {
   fs.writeFileSync(path.join(app, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   fs.cpSync(path.join(PACKAGE, "dist"), path.join(app, "dist"), { recursive: true });
   fs.cpSync(path.join(PACKAGE, "skill"), path.join(app, "skill"), { recursive: true });
-  for (const file of ["LICENSE"]) fs.copyFileSync(path.join(ROOT, file), path.join(app, file));
+  fs.copyFileSync(path.join(ROOT, "LICENSE"), path.join(app, "LICENSE"));
+  if (fs.existsSync(path.join(PACKAGE, "AGENT-DOCS.md"))) fs.copyFileSync(path.join(PACKAGE, "AGENT-DOCS.md"), path.join(app, "AGENT-DOCS.md"));
   run("npm", ["install", "--omit=dev", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund", "--no-package-lock", "--loglevel=error"], app);
   return app;
 }

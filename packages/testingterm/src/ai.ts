@@ -11,7 +11,7 @@ import { PACKAGE_ROOT } from "./paths.ts";
 import type { AgentChoice, VerifyOptions, VerifyResult } from "./types.ts";
 
 const CLAUDE_ACP = "@agentclientprotocol/claude-agent-acp@0.114.0";
-const CODEX_ACP = "@zed-industries/codex-acp@0.16.0";
+const CODEX_ACP = "@zed-industries/codex-acp@latest";
 
 export interface Inspectable {
   id: string;
@@ -176,7 +176,14 @@ export async function verify(terminal: Inspectable, expectation: string, options
     cwd: process.cwd(),
     env: { ...process.env, ...launch.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`, TESTINGTERM_ID: terminal.id },
     stdio: ["pipe", "pipe", "pipe"],
+    detached: true,
   });
+  const killTree = () => {
+    try {
+      if (child.pid) process.kill(-child.pid, "SIGTERM");
+    } catch {}
+    child.kill("SIGTERM");
+  };
   let stderr = "";
   child.stderr!.setEncoding("utf8");
   child.stderr!.on("data", (chunk: string) => {
@@ -215,14 +222,16 @@ export async function verify(terminal: Inspectable, expectation: string, options
         clientInfo: { name: "testingterm", version: "0" },
       });
       const session = await connection.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
-      for (const [configId, value] of [
-        ["model", options.model],
-        ["effort", options.effort],
-      ] as const) {
-        if (!value) continue;
+      if (options.model) {
         try {
-          await connection.agent.request(acp.methods.agent.session.setConfigOption, { sessionId: session.sessionId, configId, value } as never);
-        } catch {}
+          await connection.agent.request(acp.methods.agent.session.setConfigOption, { sessionId: session.sessionId, configId: "model", value: options.model } as never);
+        } catch (error) {
+          // fixme: placeholder copy
+          throw new Error(`${launch.name} would not use model ${options.model}: ${(error as Error).message}`);
+        }
+      }
+      if (options.effort) {
+        await connection.agent.request(acp.methods.agent.session.setConfigOption, { sessionId: session.sessionId, configId: "effort", value: options.effort } as never).catch(() => {});
       }
       await connection.agent.request(acp.methods.agent.session.prompt, {
         sessionId: session.sessionId,
@@ -230,17 +239,24 @@ export async function verify(terminal: Inspectable, expectation: string, options
       });
     })();
     const outcome = await Promise.race([
-      run.then(() => null),
+      run.then(
+        () => null,
+        (error: unknown) => {
+          const detail = (error as { data?: { message?: string } })?.data?.message ?? (error as Error)?.message ?? String(error);
+          const hint = stderr.trim().split("\n").filter(Boolean).at(-1);
+          // fixme: placeholder copy
+          return `${launch.name} failed: ${detail}${hint && !detail.includes(hint) ? ` (${hint})` : ""}`;
+        },
+      ),
       exited,
       // fixme: placeholder copy
       new Promise<string>((resolve) => (timer = setTimeout(() => resolve(`the agent did not finish within ${timeout}ms`), timeout))),
     ]);
     const reports = (await terminal.reports()).slice(before);
-    const verdict = verdictFrom(reports, transcript) ?? {
-      pass: false,
-      // fixme: placeholder copy
-      reason: outcome ?? "the agent finished without reporting a result",
-    };
+    const reported = verdictFrom(reports, transcript);
+    // fixme: placeholder copy
+    const failure = reported ? undefined : (outcome ?? "the agent finished without reporting a result");
+    const verdict = reported ?? { pass: false, reason: failure! };
     const artifacts: string[] = [];
     if (!verdict.pass && options.artifacts !== false) {
       const shot = await terminal.screenshot({ name: "verify-failed" }).catch(() => null);
@@ -249,10 +265,14 @@ export async function verify(terminal: Inspectable, expectation: string, options
       fs.writeFileSync(notes, `# ${expectation}\n\nresult: fail\nreason: ${verdict.reason}\nagent: ${launch.name}\n\n## screen\n\n\`\`\`\n${await terminal.text().catch(() => screen)}\n\`\`\`\n\n## agent transcript\n\n${transcript}\n`);
       artifacts.push(notes);
     }
-    return { pass: verdict.pass, reason: verdict.reason, agent: launch.name, durationMs: Date.now() - started, artifacts };
+    return { pass: verdict.pass, reason: verdict.reason, agent: launch.name, durationMs: Date.now() - started, artifacts, ...(failure ? { error: failure } : {}) };
   } finally {
     clearTimeout(timer);
     connection.close();
-    child.kill("SIGTERM");
+    killTree();
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    child.unref();
   }
 }

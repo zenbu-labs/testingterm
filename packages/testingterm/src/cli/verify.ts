@@ -23,6 +23,6 @@ export async function verifyCommand(args: Args): Promise<number> {
   terminal.detach();
   if (json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   // fixme: placeholder copy
-  else process.stdout.write(`${result.pass ? "pass" : "fail"} (${result.agent}, ${Math.round(result.durationMs / 1000)}s): ${result.reason}${result.artifacts.length ? `\n${result.artifacts.join("\n")}` : ""}\n`);
-  return result.pass ? 0 : 1;
+  else process.stdout.write(`${result.error ? "error" : result.pass ? "pass" : "fail"} (${result.agent}, ${Math.round(result.durationMs / 1000)}s): ${result.reason}${result.artifacts.length ? `\n${result.artifacts.join("\n")}` : ""}\n`);
+  return result.error ? 2 : result.pass ? 0 : 1;
 }

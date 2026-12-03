@@ -39,11 +39,14 @@ struct Wait {
     scrollback: bool,
 }
 
-struct Typing {
-    queue: Vec<(Instant, Vec<u8>)>,
-    client: ClientId,
-    id: Value,
+struct Queued {
+    at: Instant,
+    bytes: Vec<u8>,
+    reply: Option<(ClientId, Value, Value)>,
 }
+
+const KEY_GAP: Duration = Duration::from_millis(5);
+const ESCAPE_GAP: Duration = Duration::from_millis(60);
 
 pub struct Engine {
     pub config: Config,
@@ -56,7 +59,9 @@ pub struct Engine {
     mouse: MouseEncoder,
     clients: HashMap<ClientId, Box<dyn Write + Send>>,
     waits: Vec<Wait>,
-    typing: Vec<Typing>,
+    inputs: std::collections::VecDeque<Queued>,
+    input_ready: Instant,
+    exited_at: Option<Instant>,
     screen: Option<(u64, Screen)>,
     version: u64,
     hash: u64,
@@ -97,6 +102,12 @@ fn set_color(terminal: &Terminal, option: ffi::GhosttyTerminalOption, color: Rgb
     unsafe {
         ffi::ghostty_terminal_set(terminal.raw(), option, (&value as *const ffi::GhosttyColorRgb).cast());
     }
+}
+
+fn pattern(source: String, flags: &str) -> Result<regex_lite::Regex, String> {
+    let inline: String = flags.chars().filter(|c| matches!(c, 'i' | 'm' | 's')).collect();
+    let source = if inline.is_empty() { source } else { format!("(?{inline}){source}") };
+    regex_lite::Regex::new(&source).map_err(|e| format!("bad regex: {e}"))
 }
 
 fn param<'a>(request: &'a Value, key: &str) -> Option<&'a Value> {
@@ -148,12 +159,18 @@ impl Engine {
             terminal,
             reader: Reader::new()?,
             painter,
-            keys: KeyEncoder::new().map_err(|e| e.to_string())?,
+            keys: {
+                let mut keys = KeyEncoder::new().map_err(|e| e.to_string())?;
+                keys.set_macos_option_as_alt(true);
+                keys
+            },
             mouse: MouseEncoder::new().map_err(|e| e.to_string())?,
             pty,
             clients: HashMap::new(),
             waits: Vec::new(),
-            typing: Vec::new(),
+            inputs: std::collections::VecDeque::new(),
+            input_ready: now,
+            exited_at: None,
             screen: None,
             version: 1,
             hash: 0,
@@ -193,7 +210,13 @@ impl Engine {
                 }
             }
             Event::OutputEnd => self.output_done = true,
-            Event::Exited(code, signal) => self.exit = Some((code, signal)),
+            Event::Exited(code, signal) => {
+                self.exited_at = Some(Instant::now());
+                self.exit = Some(match signal {
+                    Some(signal) => (None, Some(signal_name(&signal))),
+                    None => (code, None),
+                });
+            }
             Event::Connected(id, writer) => {
                 self.clients.insert(id, writer);
             }
@@ -258,10 +281,25 @@ impl Engine {
             "screen" => Ok(self.screen_json(&request)),
             "scrollback" => self.scrollback().map(|text| json!({ "text": text })),
             "find" => self.find(&request),
-            "type" => return self.type_text(client, id, &request),
-            "press" => self.press(&request),
-            "paste" => self.paste(&request),
-            "mouse" => self.mouse_op(&request),
+            "type" | "press" | "paste" | "mouse" => {
+                let prepared = match self.exited_error() {
+                    Some(error) => Err(error),
+                    None => match op.as_str() {
+                        "type" => self.type_text(&request),
+                        "press" => self.press(&request),
+                        "paste" => self.paste(&request),
+                        _ => self.mouse_op(&request),
+                    },
+                };
+                match prepared {
+                    Ok((chunks, value)) => self.enqueue(chunks, (client, id, value)),
+                    Err(error) => self.reply(client, id, Err(error)),
+                }
+                if let Some(profile) = &mut self.profile {
+                    profile.span(1, &op, started, Instant::now(), request.clone());
+                }
+                return;
+            }
             "scroll" => {
                 let lines = param(&request, "lines").and_then(|v| v.as_i64()).unwrap_or(0);
                 self.terminal.scroll_viewport_delta(lines as isize);
@@ -385,11 +423,7 @@ impl Engine {
 
     fn find(&mut self, request: &Value) -> Result<Value, String> {
         let regex = match (text_param(request, "regex"), text_param(request, "text")) {
-            (Some(pattern), _) => {
-                let flags = text_param(request, "flags").unwrap_or_default();
-                let source = if flags.contains('i') { format!("(?i){pattern}") } else { pattern };
-                regex_lite::Regex::new(&source).map_err(|e| format!("bad regex: {e}"))?
-            }
+            (Some(source), _) => self::pattern(source, &text_param(request, "flags").unwrap_or_default())?,
             (None, Some(text)) => regex_lite::Regex::new(&regex_lite::escape(&text)).map_err(|e| e.to_string())?,
             // fixme: placeholder copy
             (None, None) => return Err("find needs text or regex".into()),
@@ -461,32 +495,60 @@ impl Engine {
         Ok(bytes)
     }
 
-    fn type_text(&mut self, client: ClientId, id: Value, request: &Value) {
+    fn exited_error(&self) -> Option<String> {
+        if !self.finished() {
+            return None;
+        }
+        let code = self.exit.as_ref().and_then(|e| e.0).map_or_else(|| self.exit.as_ref().and_then(|e| e.1.clone()).unwrap_or_default(), |c| format!("code {c}"));
+        // fixme: placeholder copy
+        Some(format!("the program has exited ({code}), so there is nothing to send input to"))
+    }
+
+    fn enqueue(&mut self, chunks: Vec<(Vec<u8>, Duration)>, reply: (ClientId, Value, Value)) {
+        let now = Instant::now();
+        let mut at = self.input_ready.max(now);
+        let count = chunks.len();
+        for (index, (bytes, gap)) in chunks.into_iter().enumerate() {
+            let last = index + 1 == count;
+            self.inputs.push_back(Queued { at, bytes, reply: None });
+            if last {
+                self.inputs.back_mut().unwrap().reply = Some(reply.clone());
+            }
+            at += gap;
+        }
+        if count == 0 {
+            self.inputs.push_back(Queued { at, bytes: Vec::new(), reply: Some(reply) });
+        }
+        self.input_ready = at;
+        self.flush_inputs(now);
+    }
+
+    fn flush_inputs(&mut self, now: Instant) {
+        while self.inputs.front().is_some_and(|q| q.at <= now) {
+            let queued = self.inputs.pop_front().unwrap();
+            self.pty.write(&queued.bytes);
+            if let Some((client, id, value)) = queued.reply {
+                self.reply(client, id, Ok(value));
+            }
+        }
+    }
+
+    fn type_text(&mut self, request: &Value) -> Result<(Vec<(Vec<u8>, Duration)>, Value), String> {
         let text = text_param(request, "text").unwrap_or_default();
         let delay = param(request, "delay").and_then(|v| v.as_u64()).unwrap_or(0);
         let display: String = text.chars().map(|c| if c == '\n' { '⏎' } else { c }).collect();
         self.show_caption(format!("type {display}"));
         if delay == 0 {
-            let result = self.encode_text(&text).map(|bytes| {
-                self.pty.write(&bytes);
-                json!({})
-            });
-            self.reply(client, id, result);
-            return;
+            return Ok((vec![(self.encode_text(&text)?, KEY_GAP)], json!({})));
         }
-        let mut queue = Vec::new();
-        let now = Instant::now();
-        for (i, c) in text.chars().enumerate() {
-            match self.encode_text(&c.to_string()) {
-                Ok(bytes) => queue.push((now + Duration::from_millis(delay * i as u64), bytes)),
-                Err(error) => return self.reply(client, id, Err(error)),
-            }
+        let mut chunks = Vec::new();
+        for c in text.chars() {
+            chunks.push((self.encode_text(&c.to_string())?, Duration::from_millis(delay)));
         }
-        queue.reverse();
-        self.typing.push(Typing { queue, client, id });
+        Ok((chunks, json!({})))
     }
 
-    fn press(&mut self, request: &Value) -> Result<Value, String> {
+    fn press(&mut self, request: &Value) -> Result<(Vec<(Vec<u8>, Duration)>, Value), String> {
         let keys: Vec<String> = match param(request, "keys") {
             Some(Value::Array(list)) => list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
             Some(Value::String(key)) => vec![key.clone()],
@@ -494,19 +556,21 @@ impl Engine {
             _ => return Err("press needs keys, like \"Enter\" or \"ctrl+c\"".into()),
         };
         let count = param(request, "count").and_then(|v| v.as_u64()).unwrap_or(1).max(1);
+        let mut chunks = Vec::new();
         for _ in 0..count {
             for key in &keys {
                 let parsed = input::parse_key(key)?;
                 let bytes = input::encode(&self.terminal, &mut self.keys, &parsed)?;
-                self.pty.write(&bytes);
+                let gap = if bytes == b"\x1b" { ESCAPE_GAP } else { KEY_GAP };
+                chunks.push((bytes, gap));
             }
         }
         let label = if count > 1 { format!("{} ×{count}", keys.join(" ")) } else { keys.join(" ") };
         self.show_caption(label);
-        Ok(json!({}))
+        Ok((chunks, json!({})))
     }
 
-    fn paste(&mut self, request: &Value) -> Result<Value, String> {
+    fn paste(&mut self, request: &Value) -> Result<(Vec<(Vec<u8>, Duration)>, Value), String> {
         let text = text_param(request, "text").unwrap_or_default();
         let bracketed = self.terminal.mode_get(2004).unwrap_or(false);
         let mut bytes = Vec::new();
@@ -517,9 +581,8 @@ impl Engine {
         } else {
             bytes.extend(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
         }
-        self.pty.write(&bytes);
         self.show_caption(format!("paste {} chars", text.chars().count()));
-        Ok(json!({ "bracketed": bracketed }))
+        Ok((vec![(bytes, KEY_GAP)], json!({ "bracketed": bracketed })))
     }
 
     fn point(&mut self, request: &Value) -> Result<(f32, f32), String> {
@@ -537,7 +600,7 @@ impl Engine {
         Ok((x as f32, y as f32))
     }
 
-    fn mouse_op(&mut self, request: &Value) -> Result<Value, String> {
+    fn mouse_op(&mut self, request: &Value) -> Result<(Vec<(Vec<u8>, Duration)>, Value), String> {
         let action = text_param(request, "action").unwrap_or_else(|| "click".into());
         let (x, y) = self.point(request)?;
         let button = match text_param(request, "button").as_deref() {
@@ -620,11 +683,11 @@ impl Engine {
             other => return Err(format!("unknown mouse action \"{other}\" (move, down, up, click, dblclick, wheel)")),
         }
         let sent = !bytes.is_empty();
-        self.pty.write(&bytes);
         let metrics = self.painter.metrics();
         let col = ((x - pad).max(0.0) / metrics.width as f32) as u32;
         let row = ((y - pad).max(0.0) / metrics.height as f32) as u32;
-        Ok(json!({ "sent": sent, "col": col, "row": row, "mouseTracking": self.terminal.mouse_tracking_enabled().unwrap_or(false) }))
+        let value = json!({ "sent": sent, "col": col, "row": row, "mouseTracking": self.terminal.mouse_tracking_enabled().unwrap_or(false) });
+        Ok((vec![(bytes, KEY_GAP)], value))
     }
 
     fn resize(&mut self, request: &Value) -> Result<Value, String> {
@@ -647,11 +710,9 @@ impl Engine {
         } else if let Some(text) = text_param(request, "gone") {
             Condition::Gone(text)
         } else if let Some(pattern) = text_param(request, "regex") {
-            let flags = text_param(request, "flags").unwrap_or_default();
-            let source = if flags.contains('i') { format!("(?i){pattern}") } else { pattern };
-            match regex_lite::Regex::new(&source) {
+            match self::pattern(pattern, &text_param(request, "flags").unwrap_or_default()) {
                 Ok(regex) => Condition::Regex(regex),
-                Err(error) => return self.reply(client, id, Err(format!("bad regex: {error}"))),
+                Err(error) => return self.reply(client, id, Err(error)),
             }
         } else if let Some(idle) = ms("idle") {
             Condition::Idle(idle)
@@ -861,7 +922,7 @@ impl Engine {
     fn start_recording(&mut self, path: &str, fps: u32) -> Result<(), String> {
         if self.recorder.is_some() {
             // fixme: placeholder copy
-            return Err("already recording; stop the current recording first".into());
+            return Err(format!("already recording to {}; stop that recording first", self.recorder.as_ref().unwrap().path));
         }
         let (width, height) = self.painter.size(self.config.cols, self.config.rows);
         self.recorder = Some(Recorder::start(path, width, height, fps.clamp(1, 60))?);
@@ -873,9 +934,14 @@ impl Engine {
         // fixme: placeholder copy
         let recorder = self.recorder.take().ok_or("not recording")?;
         let mut recorder = recorder;
-        let frame = self.render(true, self.config.cursor);
-        recorder.push(&frame, Instant::now());
-        let (path, duration) = recorder.finish()?;
+        let cap = self.exited_at.map(|at| at + Duration::from_millis(1000));
+        let now = Instant::now();
+        let at = cap.map_or(now, |cap| cap.min(now));
+        if recorder.last_push.is_none_or(|last| at > last) {
+            let frame = self.render(true, self.config.cursor);
+            recorder.push(&frame, at);
+        }
+        let (path, duration) = recorder.finish(cap)?;
         Ok(json!({ "path": path, "durationMs": duration }))
     }
 
@@ -897,9 +963,9 @@ impl Engine {
     fn profile_op(&mut self, request: &Value) -> Result<Value, String> {
         match text_param(request, "action").as_deref() {
             Some("start") => {
-                if self.profile.is_some() {
+                if let Some(profile) = &self.profile {
                     // fixme: placeholder copy
-                    return Err("already profiling".into());
+                    return Err(format!("already profiling to {}; stop that profile first", profile.path));
                 }
                 // fixme: placeholder copy
                 let path = text_param(request, "path").ok_or("profile start needs a path")?;
@@ -934,20 +1000,7 @@ impl Engine {
     }
 
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
-        let mut index = 0;
-        while index < self.typing.len() {
-            let typing = &mut self.typing[index];
-            while typing.queue.last().is_some_and(|(at, _)| *at <= now) {
-                let (_, bytes) = typing.queue.pop().unwrap();
-                self.pty.write(&bytes);
-            }
-            if typing.queue.is_empty() {
-                let done = self.typing.remove(index);
-                self.reply(done.client, done.id, Ok(json!({})));
-            } else {
-                index += 1;
-            }
-        }
+        self.flush_inputs(now);
         if self.finished() && !self.exit_announced {
             self.exit_announced = true;
             let (code, signal) = self.exit.clone().unwrap_or((None, None));
@@ -984,10 +1037,8 @@ impl Engine {
                 _ => {}
             }
         }
-        for typing in &self.typing {
-            if let Some((at, _)) = typing.queue.last() {
-                next.push(*at);
-            }
+        if let Some(queued) = self.inputs.front() {
+            next.push(queued.at);
         }
         if let Some(recorder) = &self.recorder {
             if self.recorded != self.version || animating {
@@ -1012,6 +1063,22 @@ impl Engine {
     pub fn version(&self) -> u64 {
         self.version
     }
+}
+
+fn signal_name(text: &str) -> String {
+    let number = text.rsplit(|c: char| !c.is_ascii_digit()).find(|part| !part.is_empty()).and_then(|n| n.parse::<i32>().ok());
+    let name = match number {
+        Some(1) => "SIGHUP",
+        Some(2) => "SIGINT",
+        Some(3) => "SIGQUIT",
+        Some(6) => "SIGABRT",
+        Some(9) => "SIGKILL",
+        Some(11) => "SIGSEGV",
+        Some(13) => "SIGPIPE",
+        Some(15) => "SIGTERM",
+        _ => return text.to_string(),
+    };
+    name.to_string()
 }
 
 fn decode_png(bytes: &[u8]) -> Option<Vec<u8>> {

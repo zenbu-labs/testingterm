@@ -46,7 +46,7 @@ pub struct Recorder {
     started: Instant,
     pub width: u32,
     pub height: u32,
-    last_push: Option<Instant>,
+    pub last_push: Option<Instant>,
     interval_ms: u64,
 }
 
@@ -94,8 +94,9 @@ impl Recorder {
         }
     }
 
-    pub fn finish(mut self) -> Result<(String, u64), String> {
-        let end = self.started.elapsed().as_millis() as u64;
+    pub fn finish(mut self, cap: Option<Instant>) -> Result<(String, u64), String> {
+        let now = Instant::now();
+        let end = cap.map_or(now, |cap| cap.min(now)).max(self.started).duration_since(self.started).as_millis() as u64;
         if let Some(sender) = self.sender.take() {
             let _ = sender.send(Message::Finish(end));
         }
@@ -155,6 +156,9 @@ fn encode(path: std::path::PathBuf, width: u32, height: u32, fps: u32, receiver:
     let mut sps = Vec::new();
     let mut pps = Vec::new();
     let mut end = 0;
+    let fps = fps.max(1) as u64;
+    let frame_of = |ms: u64| (ms * fps + 500) / 1000;
+    let mut next_free = 0u64;
     let write = |writer: &mut Mp4Writer<BufWriter<File>>, sample: Pending, until: u64| -> Result<(), String> {
         let duration = until.saturating_sub(sample.start).max(1) as u32;
         writer
@@ -194,13 +198,13 @@ fn encode(path: std::path::PathBuf, width: u32, height: u32, fps: u32, receiver:
                 major_brand: "isom".parse().unwrap(),
                 minor_version: 512,
                 compatible_brands: ["isom", "iso2", "avc1", "mp41"].iter().map(|b| b.parse().unwrap()).collect(),
-                timescale: 1000,
+                timescale: fps as u32,
             };
             let mut created = Mp4Writer::write_start(BufWriter::new(file), &mp4_config).map_err(|e| e.to_string())?;
             created
                 .add_track(&TrackConfig {
                     track_type: TrackType::Video,
-                    timescale: 1000,
+                    timescale: fps as u32,
                     language: "und".into(),
                     media_conf: MediaConfig::AvcConfig(AvcConfig {
                         width: width as u16,
@@ -213,14 +217,16 @@ fn encode(path: std::path::PathBuf, width: u32, height: u32, fps: u32, receiver:
             writer = Some(created);
         }
         let w = writer.as_mut().unwrap();
+        let start = frame_of(ms).max(next_free);
         if let Some(previous) = pending.take() {
-            write(w, previous, ms)?;
+            write(w, previous, start)?;
         }
-        pending = Some(Pending { bytes: sample, start: ms, sync });
+        next_free = start + 1;
+        pending = Some(Pending { bytes: sample, start, sync });
     }
     if let Some(w) = writer.as_mut() {
         if let Some(last) = pending.take() {
-            let until = end.max(last.start + 1000 / fps.max(1) as u64);
+            let until = frame_of(end).max(last.start + 1);
             write(w, last, until)?;
         }
         w.write_end().map_err(|e| e.to_string())?;

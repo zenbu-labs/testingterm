@@ -27,7 +27,8 @@
   },
   "files": [
     "dist",
-    "skill"
+    "skill",
+    "AGENT-DOCS.md"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
