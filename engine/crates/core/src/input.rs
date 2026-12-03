@@ -147,9 +147,9 @@ pub fn encode(terminal: &Terminal, encoder: &mut KeyEncoder, key: &Key) -> Resul
         event.set_action(action);
         event.set_key(key.key);
         event.set_mods(key.mods);
-        let ctrl_or_alt = key.mods & (ffi::GHOSTTY_MODS_CTRL | ffi::GHOSTTY_MODS_ALT | ffi::GHOSTTY_MODS_SUPER) as u16 != 0;
+        let ctrl_or_super = key.mods & (ffi::GHOSTTY_MODS_CTRL | ffi::GHOSTTY_MODS_SUPER) as u16 != 0;
         if let Some(text) = &key.text {
-            if !ctrl_or_alt || key.key == ffi::GhosttyKey_GHOSTTY_KEY_UNIDENTIFIED {
+            if !ctrl_or_super || key.key == ffi::GhosttyKey_GHOSTTY_KEY_UNIDENTIFIED {
                 event.set_utf8(text);
             }
         }
@@ -158,9 +158,13 @@ pub fn encode(terminal: &Terminal, encoder: &mut KeyEncoder, key: &Key) -> Resul
         }
         bytes.extend(encoder.encode(&event).map_err(|e| e.to_string())?);
     }
-    if bytes.is_empty() {
-        if let Some(text) = &key.text {
+    let alt_only = key.mods & ffi::GHOSTTY_MODS_ALT as u16 != 0 && key.mods & (ffi::GHOSTTY_MODS_CTRL | ffi::GHOSTTY_MODS_SUPER) as u16 == 0;
+    if let Some(text) = &key.text {
+        if bytes.is_empty() {
             bytes.extend(text.as_bytes());
+        }
+        if alt_only && bytes == text.as_bytes() {
+            bytes.insert(0, 0x1b);
         }
     }
     Ok(bytes)
