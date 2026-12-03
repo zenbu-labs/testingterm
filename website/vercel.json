@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "pnpm install --no-frozen-lockfile --filter testingterm-website",
   "rewrites": [
     { "source": "/install", "destination": "https://testingterm-releases.zenbu-labs.workers.dev/v1/stable/install.sh" },
     { "source": "/install/:channel(stable|alpha)", "destination": "https://testingterm-releases.zenbu-labs.workers.dev/v1/:channel/install.sh" },
