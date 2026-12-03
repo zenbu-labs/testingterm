@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/install", "destination": "https://testingterm-releases.zenbu-labs.workers.dev/v1/stable/install.sh" },
+    { "source": "/install/:channel(stable|alpha)", "destination": "https://testingterm-releases.zenbu-labs.workers.dev/v1/:channel/install.sh" },
+    { "source": "/install/:path*", "destination": "https://testingterm-releases.zenbu-labs.workers.dev/:path*" }
+  ],
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [{ "type": "host", "value": "www.testingterm.com" }],
+      "destination": "https://testingterm.com/:path*",
+      "permanent": true
+    }
+  ]
+}
