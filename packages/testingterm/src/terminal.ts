@@ -28,10 +28,13 @@ interface Geometry {
   height: number;
 }
 
+const SHELL_BUILTINS = new Set(["exit", "cd", "export", "source", ".", "set", "unset", "alias", "eval", "exec", "read", "trap", "wait", "ulimit", "umask", "shift", "return", "break", "continue", "readonly", "local", "type", "hash", "jobs", "fg", "bg"]);
+
 function argv(command: LaunchOptions["command"]): string[] {
   if (command === undefined) return [];
   if (Array.isArray(command)) return command;
-  if (/^[\w@%+=:,./-]+(\s+[\w@%+=:,./-]+)*$/.test(command.trim())) return command.trim().split(/\s+/);
+  const words = command.trim().split(/\s+/);
+  if (/^[\w@%+=:,./-]+(\s+[\w@%+=:,./-]+)*$/.test(command.trim()) && !SHELL_BUILTINS.has(words[0])) return words;
   return ["/bin/sh", "-c", command];
 }
 

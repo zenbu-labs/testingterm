@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+
+const cli = path.join(import.meta.dirname, "..", "dist", "cli", "main.js");
+const state = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-cli-"));
+const env = { ...process.env, TESTINGTERM_STATE_DIR: state };
+const tt = (...args) => execFileSync(process.execPath, [cli, ...args], { env, encoding: "utf8" });
+const ttStatus = (...args) => spawnSync(process.execPath, [cli, ...args], { env, encoding: "utf8" });
+const menu = path.join(import.meta.dirname, "fixtures", "menu.mjs");
+
+test("help lists commands", () => {
+  assert.match(tt("--help"), /Usage: testingterm <command>/);
+  assert.match(tt("press", "--help"), /ctrl\+c/);
+});
+
+test("step by step session", () => {
+  const id = tt("new", "--name", "menu", "--", "node", menu).split("\n")[0].trim();
+  try {
+    assert.match(tt("wait", "--text", "demo menu"), /^ok after/);
+    assert.match(tt("screen"), /alt screen · mouse on/);
+    assert.match(tt("ls"), new RegExp(id));
+    tt("press", "Down", "Enter");
+    tt("wait", "--text", "You picked Run tests");
+    assert.match(tt("find", "Deploy"), /row 4 col 4/);
+    assert.match(tt("click", "--text", "Deploy"), /clicked "Deploy"/);
+    tt("wait", "--text", "You picked Deploy");
+    const shot = path.join(state, "shot.png");
+    assert.match(tt("screenshot", shot), /shot\.png/);
+    assert.ok(fs.statSync(shot).size > 1000);
+    const failed = ttStatus("wait", "--text", "not there", "--timeout", "100");
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /timed out/);
+  } finally {
+    tt("close", "--id", id);
+  }
+  assert.match(tt("ls"), /no terminals running/);
+});
+
+test("run reports passes, failures and artifacts", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-run-"));
+  const file = path.join(dir, "cases.test.mjs");
+  fs.writeFileSync(
+    file,
+    `import { test, expect } from "testingterm";
+test("passes", async ({ launch }) => {
+  const t = launch("echo ready");
+  await expect(t).toHaveText("ready");
+});
+test("fails", async ({ launch }) => {
+  const t = launch("echo something else; sleep 5", { timeout: 200 });
+  await expect(t).toHaveText("ready");
+});
+test.skip("skipped", async () => {});
+`,
+  );
+  const result = spawnSync(process.execPath, [cli, "run", file, "--json", "--out", path.join(dir, "out")], { env, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  const report = JSON.parse(result.stdout);
+  const byName = Object.fromEntries(report.tests.map((t) => [t.name, t]));
+  assert.equal(byName.passes.status, "passed");
+  assert.equal(byName.fails.status, "failed");
+  assert.equal(byName.skipped.status, "skipped");
+  assert.match(byName.fails.error, /expected the terminal to show "ready"/);
+  assert.ok(byName.fails.artifacts.some((f) => f.endsWith("failure.png")));
+});
+
+test("run -e evaluates inline code", () => {
+  const output = tt("run", "-e", 'const t = launch("echo inline"); await expect(t).toHaveText("inline"); await t.screenshot();');
+  assert.match(output, /1 passed/);
+  assert.match(output, /\.png/);
+});

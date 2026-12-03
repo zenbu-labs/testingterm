@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { connectSocket, type Connection, type EngineConfig, type Reply } from "../engine.ts";
-import { describe, findInstance, listInstances, newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
+import { DESCRIBE_HEADER, describe, findInstance, listInstances, newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
 import { STATE_DIR, engineBinary } from "../paths.ts";
 import type { Args } from "./args.ts";
 import { UsageError } from "./args.ts";
@@ -161,7 +161,7 @@ async function lsCommand(args: Args): Promise<number> {
   const all = listInstances();
   if (json) print(all);
   // fixme: placeholder copy
-  else print(all.length ? `  id    name           size     age  owner  command\n${all.map(describe).join("\n")}` : "no terminals running");
+  else print(all.length ? `${DESCRIBE_HEADER}\n${all.map(describe).join("\n")}` : "no terminals running");
   return 0;
 }
 
@@ -197,7 +197,8 @@ async function screenCommand(args: Args): Promise<number> {
       print(`${String(row).padStart(3)}: ${meaningful.map((s) => {
         const { text, col: ___, ...style } = s;
         const tags = Object.entries(style).map(([k, v]) => (v === true ? k : `${k}=${v}`)).join(" ");
-        return tags ? `[${tags}]${JSON.stringify(text)}` : JSON.stringify(text);
+        const shown = JSON.stringify(String(text).trimEnd() || " ");
+        return tags ? `[${tags}]${shown}` : shown;
       }).join(" ")}`);
     });
     return 0;

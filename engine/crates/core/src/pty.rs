@@ -48,25 +48,68 @@ impl Pty {
         for (key, value) in &config.env {
             command.env(key, value);
         }
-        let child = pair.slave.spawn_command(command).map_err(|e| format!("could not start {}: {e}", argv[0]))?;
+        let child = pair.slave.spawn_command(command).map_err(|e| {
+            let detail = e.to_string();
+            if detail.contains("No viable candidates") || detail.contains("No such file") {
+                // fixme: placeholder copy
+                format!("{}: command not found", argv[0])
+            } else {
+                // fixme: placeholder copy
+                format!("could not start {}: {detail}", argv[0])
+            }
+        })?;
         mark("spawn");
-        drop(pair.slave);
+        let slave = pair.slave;
         let pid = child.process_id();
         let killer = child.clone_killer();
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let master_fd = pair.master.as_raw_fd().ok_or("the pty has no file descriptor")?;
+        let mut exit_pipe = [0i32; 2];
+        if unsafe { libc::pipe(exit_pipe.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let [exit_read, exit_write] = exit_pipe;
 
         let output = events.clone();
         std::thread::Builder::new()
             .name("pty-reader".into())
             .spawn(move || {
                 let mut buffer = vec![0u8; 256 * 1024];
+                let readable = |fd: i32, timeout: i32| {
+                    let mut fds = [libc::pollfd { fd, events: libc::POLLIN, revents: 0 }];
+                    unsafe { libc::poll(fds.as_mut_ptr(), 1, timeout) > 0 && fds[0].revents != 0 }
+                };
                 loop {
-                    match reader.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => output.send(Event::Output(buffer[..n].to_vec())),
+                    let mut fds = [
+                        libc::pollfd { fd: master_fd, events: libc::POLLIN, revents: 0 },
+                        libc::pollfd { fd: exit_read, events: libc::POLLIN, revents: 0 },
+                    ];
+                    if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+                        if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        break;
+                    }
+                    if fds[0].revents != 0 {
+                        match reader.read(&mut buffer) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => output.send(Event::Output(buffer[..n].to_vec())),
+                        }
+                        continue;
+                    }
+                    if fds[1].revents != 0 {
+                        while readable(master_fd, 2) {
+                            match reader.read(&mut buffer) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => output.send(Event::Output(buffer[..n].to_vec())),
+                            }
+                        }
+                        break;
                     }
                 }
+                drop(slave);
+                unsafe { libc::close(exit_read) };
                 output.send(Event::OutputEnd);
             })
             .map_err(|e| e.to_string())?;
@@ -81,6 +124,10 @@ impl Pty {
                     Err(_) => (None, None),
                 };
                 events.send(Event::Exited(code, signal));
+                unsafe {
+                    libc::write(exit_write, [1u8].as_ptr().cast(), 1);
+                    libc::close(exit_write);
+                }
             })
             .map_err(|e| e.to_string())?;
 
