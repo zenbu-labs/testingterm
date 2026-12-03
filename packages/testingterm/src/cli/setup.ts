@@ -84,6 +84,7 @@ export async function setupCommand(args: Args): Promise<number> {
   if (!yes) {
     // fixme: placeholder copy
     const answer = ask("Install the testingterm skill so your coding agents know how to test terminal apps (recommended)? [Y/n] ");
+    if (answer === null && quietIfDeclined) return 0;
     if (answer !== null && !/^(y|yes|)$/i.test(answer.trim())) {
       fs.mkdirSync(STATE_DIR, { recursive: true });
       fs.writeFileSync(path.join(STATE_DIR, "skill-choice"), "no\n");
