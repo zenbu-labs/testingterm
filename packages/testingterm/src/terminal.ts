@@ -1,0 +1,495 @@
+import fs from "node:fs";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { currentScope, safeName, settings, type Scope } from "./context.ts";
+import { EngineError, startEngine, type Connection, type Engine, type EngineConfig, type Reply } from "./engine.ts";
+import { newId, removeInstance, socketPath, writeInstance } from "./instances.ts";
+import { Locator, type TextQuery } from "./locator.ts";
+import type {
+  Box,
+  ClickOptions,
+  ExitStatus,
+  LaunchOptions,
+  Point,
+  Screen,
+  Shot,
+  StyledSpan,
+  VerifyOptions,
+  VerifyResult,
+  WaitOptions,
+} from "./types.ts";
+
+interface Geometry {
+  cellWidth: number;
+  cellHeight: number;
+  padding: number;
+  width: number;
+  height: number;
+}
+
+function argv(command: LaunchOptions["command"]): string[] {
+  if (command === undefined) return [];
+  if (Array.isArray(command)) return command;
+  if (/^[\w@%+=:,./-]+(\s+[\w@%+=:,./-]+)*$/.test(command.trim())) return command.trim().split(/\s+/);
+  return ["/bin/sh", "-c", command];
+}
+
+function label(command: string[]): string {
+  if (command.length === 0) return "shell";
+  if (command[0] === "/bin/sh" && command[1] === "-c") return command[2].split(/\s+/)[0];
+  return path.basename(command[0]);
+}
+
+function regexParams(query: TextQuery, key: "text" | "gone" = "text"): Record<string, unknown> {
+  if (query instanceof RegExp) return { regex: query.source, flags: query.flags };
+  return { [key]: query };
+}
+
+export class Terminal {
+  readonly id: string;
+  readonly name: string;
+  readonly artifacts: string;
+  readonly command: string[];
+  // fixme: placeholder copy
+  /** Default timeout for waits, locators and assertions, in milliseconds. */
+  timeout: number;
+  private readonly connection: Connection;
+  private readonly engine: Engine;
+  private readonly scope: Scope;
+  private readonly slowMo: number;
+  private readonly videoMode: string;
+  private geometry: Geometry | null = null;
+  private shots = 0;
+  private closing: Promise<{ video?: string; profile?: string }> | null = null;
+  private home: string | null = null;
+  private recordingPath: string | null = null;
+
+  private constructor(options: LaunchOptions, scope: Scope) {
+    this.scope = scope;
+    this.id = newId();
+    this.command = argv(options.command);
+    this.name = safeName(options.name ?? label(this.command));
+    this.artifacts = path.resolve(options.artifacts ?? scope.artifacts);
+    this.timeout = options.timeout ?? settings.timeout;
+    this.slowMo = options.slowMo ?? settings.slowMo;
+    const env: Record<string, string> = {};
+    const removed: string[] = [];
+    for (const [key, value] of Object.entries(options.env ?? {})) {
+      if (value === undefined) removed.push(key);
+      else env[key] = value;
+    }
+    if (options.isolate) {
+      this.home = fs.mkdtempSync(path.join(this.artifacts, `.home-${this.name}-`));
+      Object.assign(env, {
+        HOME: this.home,
+        XDG_CONFIG_HOME: path.join(this.home, ".config"),
+        XDG_DATA_HOME: path.join(this.home, ".local", "share"),
+        XDG_STATE_HOME: path.join(this.home, ".local", "state"),
+        XDG_CACHE_HOME: path.join(this.home, ".cache"),
+        ZDOTDIR: this.home,
+      });
+    }
+    this.videoMode = options.record ? "on" : settings.video;
+    const record =
+      typeof options.record === "string"
+        ? path.resolve(options.record)
+        : this.videoMode !== "off"
+          ? this.file("mp4")
+          : undefined;
+    this.recordingPath = record ?? null;
+    const profile = typeof options.profile === "string" ? path.resolve(options.profile) : options.profile || settings.profile ? this.file("profile.json") : undefined;
+    const headed = options.headed ?? settings.headed;
+    const config: EngineConfig = {
+      command: this.command,
+      cwd: options.cwd ? path.resolve(options.cwd) : process.cwd(),
+      env,
+      cols: options.cols ?? 100,
+      rows: options.rows ?? 30,
+      fontSize: options.fontSize ?? 13,
+      scale: options.scale ?? 2,
+      padding: options.padding ?? 8,
+      theme: options.theme ?? "dark",
+      headed,
+      stdio: true,
+      listen: socketPath(this.id),
+      record,
+      fps: options.fps ?? 30,
+      overlay: options.overlay ?? true,
+      profile,
+      keepAlive: false,
+      cursor: options.cursor ?? true,
+      title: options.name ? `testingterm — ${options.name}` : undefined,
+    };
+    const saved: Record<string, string | undefined> = {};
+    for (const key of removed) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    try {
+      this.engine = startEngine(config);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) if (value !== undefined) process.env[key] = value;
+    }
+    this.connection = this.engine.connection;
+    writeInstance({
+      id: this.id,
+      name: this.name,
+      pid: this.engine.process.pid ?? 0,
+      socket: config.listen!,
+      command: this.command,
+      cwd: config.cwd!,
+      cols: config.cols,
+      rows: config.rows,
+      createdAt: Date.now(),
+      owner: "script",
+      ownerPid: process.pid,
+      artifacts: this.artifacts,
+      headed,
+    });
+    this.engine.process.once("exit", () => removeInstance(this.id));
+  }
+
+  // fixme: placeholder copy
+  /** Start a program in a new terminal. See {@link launch}. */
+  static launch(options: LaunchOptions = {}): Terminal {
+    const scope = currentScope();
+    fs.mkdirSync(path.resolve(options.artifacts ?? scope.artifacts), { recursive: true });
+    const terminal = new Terminal(options, scope);
+    scope.terminals.add(terminal);
+    return terminal;
+  }
+
+  private file(extension: string, stem?: string): string {
+    return path.join(this.artifacts, `${stem ?? `${this.name}-${this.id}`}.${extension}`);
+  }
+
+  private step(action: string) {
+    this.scope.steps.push({ at: Date.now() - this.scope.started, action, terminal: this.name });
+  }
+
+  private async act<T extends Reply>(op: string, params: Record<string, unknown>, action: string): Promise<T> {
+    this.step(action);
+    const reply = await this.connection.request<T>(op, params);
+    if (this.slowMo > 0) await sleep(this.slowMo);
+    return reply;
+  }
+
+  private async geometryInfo(): Promise<Geometry> {
+    if (!this.geometry) this.geometry = (await this.connection.request("info")) as unknown as Geometry;
+    return this.geometry;
+  }
+
+  // fixme: placeholder copy
+  /** The engine's own process id, the program's process id, sizes and recording state. */
+  async info(): Promise<Record<string, unknown>> {
+    const { id: _, ok: __, ...rest } = await this.connection.request("info");
+    return rest;
+  }
+
+  // fixme: placeholder copy
+  /** Read the visible screen: text, lines, cursor, title and terminal modes. */
+  async screen(): Promise<Screen> {
+    const { id: _, ok: __, version: ___, ...screen } = await this.connection.request("screen");
+    return screen as unknown as Screen;
+  }
+
+  // fixme: placeholder copy
+  /** The visible screen as plain text. */
+  async text(): Promise<string> {
+    return (await this.screen()).text;
+  }
+
+  // fixme: placeholder copy
+  /** Every line the program printed, including lines scrolled off the top. */
+  async scrollback(): Promise<string> {
+    return (await this.connection.request<{ text: string }>("scrollback")).text;
+  }
+
+  // fixme: placeholder copy
+  /** The screen as rows of styled spans with colors and attributes, for checking how text looks. */
+  async styles(): Promise<StyledSpan[][]> {
+    return (await this.connection.request<{ styles: StyledSpan[][] }>("screen", { styles: true })).styles;
+  }
+
+  // fixme: placeholder copy
+  /** Type text like a person at a keyboard. `\n` presses Enter. */
+  async type(text: string, options: { delay?: number } = {}): Promise<void> {
+    await this.act("type", { text, delay: options.delay ?? 0 }, `type ${JSON.stringify(text)}`);
+  }
+
+  // fixme: placeholder copy
+  /** Press keys: "Enter", "ctrl+c", "shift+Tab", "Up", "F5", "a". Pass several to press them in order. */
+  async press(keys: string | string[], options: { count?: number } = {}): Promise<void> {
+    const list = Array.isArray(keys) ? keys : [keys];
+    await this.act("press", { keys: list, count: options.count ?? 1 }, `press ${list.join(" ")}${options.count ? ` ×${options.count}` : ""}`);
+  }
+
+  // fixme: placeholder copy
+  /** Paste text, wrapped in bracketed paste when the program asked for it. */
+  async paste(text: string): Promise<void> {
+    await this.act("paste", { text }, `paste ${text.length} chars`);
+  }
+
+  private point(point: Point): Record<string, unknown> {
+    return "col" in point ? { x: point.col, y: point.row, unit: "cell" } : { x: point.x, y: point.y };
+  }
+
+  private describePoint(point: Point): string {
+    return "col" in point ? `cell ${point.col},${point.row}` : `${Math.round(point.x)},${Math.round(point.y)}`;
+  }
+
+  // fixme: placeholder copy
+  /** Click at a point in screenshot pixels, or at a cell with `{ col, row }`. Only programs that turned on mouse reporting see clicks. */
+  async click(point: Point, options: ClickOptions = {}): Promise<{ sent: boolean }> {
+    return this.act("mouse", { action: "click", ...this.point(point), button: options.button, count: options.count ?? 1, mods: options.modifiers }, `click ${this.describePoint(point)}`);
+  }
+
+  // fixme: placeholder copy
+  /** Double click at a point. */
+  async dblclick(point: Point, options: Omit<ClickOptions, "count"> = {}): Promise<{ sent: boolean }> {
+    return this.click(point, { ...options, count: 2 });
+  }
+
+  // fixme: placeholder copy
+  /** Move the mouse to a point (hover). */
+  async move(point: Point): Promise<void> {
+    await this.act("mouse", { action: "move", ...this.point(point) }, `move ${this.describePoint(point)}`);
+  }
+
+  // fixme: placeholder copy
+  /** Press a mouse button down at a point. */
+  async down(point: Point, options: { button?: ClickOptions["button"] } = {}): Promise<void> {
+    await this.act("mouse", { action: "down", ...this.point(point), button: options.button }, `mouse down ${this.describePoint(point)}`);
+  }
+
+  // fixme: placeholder copy
+  /** Release a mouse button at a point. */
+  async up(point: Point, options: { button?: ClickOptions["button"] } = {}): Promise<void> {
+    await this.act("mouse", { action: "up", ...this.point(point), button: options.button }, `mouse up ${this.describePoint(point)}`);
+  }
+
+  // fixme: placeholder copy
+  /** Drag from one point to another with the left button held. */
+  async drag(from: Point, to: Point, options: { steps?: number } = {}): Promise<void> {
+    await this.down(from);
+    const steps = Math.max(1, options.steps ?? 5);
+    const geometry = await this.geometryInfo();
+    const pixel = (p: Point) => ("col" in p ? { x: geometry.padding + (p.col + 0.5) * geometry.cellWidth, y: geometry.padding + (p.row + 0.5) * geometry.cellHeight } : p);
+    const a = pixel(from);
+    const b = pixel(to);
+    for (let i = 1; i <= steps; i++) {
+      await this.connection.request("mouse", { action: "move", x: a.x + ((b.x - a.x) * i) / steps, y: a.y + ((b.y - a.y) * i) / steps });
+    }
+    await this.up(to);
+  }
+
+  // fixme: placeholder copy
+  /** Scroll the mouse wheel. Positive lines scroll down. */
+  async wheel(lines: number, at?: Point): Promise<void> {
+    const geometry = await this.geometryInfo();
+    const point = at ?? { x: geometry.width / 2, y: geometry.height / 2 };
+    await this.act("mouse", { action: "wheel", deltaY: lines, ...this.point(point) }, `wheel ${lines}`);
+  }
+
+  // fixme: placeholder copy
+  /** Find text on the screen. The locator waits for the text before acting on it. */
+  getByText(text: TextQuery, options: { exact?: boolean } = {}): Locator {
+    return new Locator(this, text, options.exact ?? false, null);
+  }
+
+  // fixme: placeholder copy
+  /** Every place `text` appears on the screen right now, with pixel and cell positions. */
+  async find(text: TextQuery): Promise<Box[]> {
+    const reply = await this.connection.request<{ matches: Box[] }>("find", text instanceof RegExp ? { regex: text.source, flags: text.flags } : { text });
+    return reply.matches;
+  }
+
+  private wait(params: Record<string, unknown>, options: WaitOptions, action: string): Promise<Reply> {
+    this.step(action);
+    return this.connection.request("wait", { ...params, timeout: options.timeout ?? this.timeout, scrollback: options.scrollback ?? false });
+  }
+
+  // fixme: placeholder copy
+  /** Wait until the text (or a regex match) is on the screen. Resolves with the matched text. */
+  async waitForText(text: TextQuery, options: WaitOptions = {}): Promise<string> {
+    const reply = await this.wait(regexParams(text), options, `wait for ${String(text)}`);
+    return (reply.match as string | undefined) ?? String(text);
+  }
+
+  // fixme: placeholder copy
+  /** Wait until the text is no longer on the screen. */
+  async waitForGone(text: string, options: WaitOptions = {}): Promise<void> {
+    await this.wait({ gone: text }, options, `wait for ${JSON.stringify(text)} to disappear`);
+  }
+
+  // fixme: placeholder copy
+  /** Wait until the program has printed nothing for `ms` milliseconds. */
+  async waitForIdle(ms = 100, options: WaitOptions = {}): Promise<void> {
+    await this.wait({ idle: ms }, options, `wait for ${ms}ms of quiet`);
+  }
+
+  // fixme: placeholder copy
+  /** Wait until the screen has not changed for `ms` milliseconds. Useful after animations and spinners. */
+  async waitForStable(ms = 150, options: WaitOptions = {}): Promise<void> {
+    await this.wait({ stable: ms }, options, `wait for the screen to settle for ${ms}ms`);
+  }
+
+  // fixme: placeholder copy
+  /** Wait until the window title contains `title`. */
+  async waitForTitle(title: string, options: WaitOptions = {}): Promise<void> {
+    await this.wait({ title }, options, `wait for title ${JSON.stringify(title)}`);
+  }
+
+  // fixme: placeholder copy
+  /** Wait for the program to exit and return its exit code. */
+  async waitForExit(options: WaitOptions = {}): Promise<ExitStatus> {
+    const reply = await this.wait({ exit: true }, options, "wait for exit");
+    return { exitCode: (reply.exitCode as number | null) ?? null, signal: (reply.signal as string | null) ?? null };
+  }
+
+  // fixme: placeholder copy
+  /** Save a PNG of the terminal exactly as a person would see it. */
+  async screenshot(options: { path?: string; name?: string; cursor?: boolean } = {}): Promise<Shot> {
+    const file = options.path ? path.resolve(options.path) : this.file("png", `${this.name}-${this.id}-${options.name ? safeName(options.name) : String(++this.shots).padStart(2, "0")}`);
+    const reply = await this.connection.request<Shot & Reply>("screenshot", { path: file, cursor: options.cursor });
+    this.scope.produced.push(file);
+    this.step(`screenshot ${file}`);
+    return { path: reply.path, width: reply.width, height: reply.height };
+  }
+
+  // fixme: placeholder copy
+  /** Start recording a video. Stop it with {@link stopRecording}. */
+  async startRecording(options: { path?: string; fps?: number } = {}): Promise<string> {
+    const file = options.path ? path.resolve(options.path) : this.file("mp4", `${this.name}-${this.id}-${Date.now()}`);
+    await this.connection.request("record", { action: "start", path: file, fps: options.fps });
+    this.recordingPath = file;
+    return file;
+  }
+
+  // fixme: placeholder copy
+  /** Stop the video and return its path. */
+  async stopRecording(): Promise<{ path: string; durationMs: number }> {
+    const reply = await this.connection.request<{ path: string; durationMs: number } & Reply>("record", { action: "stop" });
+    this.recordingPath = null;
+    this.scope.produced.push(reply.path);
+    return { path: reply.path, durationMs: reply.durationMs };
+  }
+
+  // fixme: placeholder copy
+  /** Start a performance profile: program output, CPU and memory, frames, and every action. */
+  async startProfile(options: { path?: string } = {}): Promise<string> {
+    const file = options.path ? path.resolve(options.path) : this.file("profile.json", `${this.name}-${this.id}-${Date.now()}`);
+    await this.connection.request("profile", { action: "start", path: file });
+    return file;
+  }
+
+  // fixme: placeholder copy
+  /** Stop the profile and return its path. Open it at https://ui.perfetto.dev. */
+  async stopProfile(): Promise<string> {
+    const reply = await this.connection.request<{ path: string } & Reply>("profile", { action: "stop" });
+    this.scope.produced.push(reply.path);
+    return reply.path;
+  }
+
+  // fixme: placeholder copy
+  /** Change the grid size; the program gets SIGWINCH. */
+  async resize(cols: number, rows: number): Promise<void> {
+    this.geometry = null;
+    await this.act("resize", { cols, rows }, `resize ${cols}x${rows}`);
+  }
+
+  // fixme: placeholder copy
+  /** Send a signal to the program, like "SIGINT" or "SIGTERM". */
+  async signal(signal: string): Promise<void> {
+    await this.act("signal", { signal }, `signal ${signal}`);
+  }
+
+  // fixme: placeholder copy
+  /** Tell the program the terminal gained or lost focus (if it asked to know). */
+  async focus(focused = true): Promise<void> {
+    await this.act("focus", { focused }, focused ? "focus" : "blur");
+  }
+
+  // fixme: placeholder copy
+  /** Scroll the terminal's own view into history (negative is up). Changes screenshots, not the program. */
+  async scroll(lines: number): Promise<void> {
+    await this.act("scroll", { lines }, `scroll ${lines}`);
+  }
+
+  // fixme: placeholder copy
+  /**
+   * Experimental: ask a coding agent (Claude Code or Codex, through ACP) to look at the terminal and check
+   * something that is hard to assert in code. Throws when the agent says the check failed.
+   */
+  async verify(expectation: string, options: VerifyOptions = {}): Promise<VerifyResult> {
+    const { verify } = await import("./ai.ts");
+    this.step(`verify ${JSON.stringify(expectation)}`);
+    const result = await verify(this, expectation, options, this.scope, new Error().stack ?? "");
+    this.scope.produced.push(...result.artifacts);
+    if (!result.pass && !options.soft) {
+      // fixme: placeholder copy
+      const error = new Error(`verify failed: ${expectation}\n${result.agent} says: ${result.reason}${result.artifacts.length ? `\nartifacts:\n  ${result.artifacts.join("\n  ")}` : ""}`);
+      error.name = "VerifyError";
+      throw error;
+    }
+    return result;
+  }
+
+  // fixme: placeholder copy
+  /** Results that agents and other tools reported with `testingterm report`. */
+  async reports(): Promise<unknown[]> {
+    return (await this.connection.request<{ reports: unknown[] }>("reports")).reports;
+  }
+
+  // fixme: placeholder copy
+  /** The socket other processes (the testingterm CLI, agents) use to reach this terminal. */
+  get socket(): string {
+    return socketPath(this.id);
+  }
+
+  async failureArtifacts(): Promise<string[]> {
+    const files: string[] = [];
+    try {
+      files.push((await this.screenshot({ name: "failure" })).path);
+      const text = this.file("txt", `${this.name}-${this.id}-failure`);
+      fs.writeFileSync(text, await this.scrollback().catch(() => ""));
+      files.push(text);
+    } catch {}
+    return files;
+  }
+
+  // fixme: placeholder copy
+  /** Stop the program and the terminal. Finishes any video and profile and returns their paths. */
+  close(options: { keepVideo?: boolean } = {}): Promise<{ video?: string; profile?: string }> {
+    this.closing ??= (async () => {
+      let summary: { video?: string; profile?: string } = {};
+      try {
+        const reply = await this.connection.request<{ video?: string; profile?: string } & Reply>("close");
+        summary = { video: reply.video, profile: reply.profile };
+      } catch (error) {
+        if (!(error instanceof EngineError)) throw error;
+      }
+      this.connection.close();
+      removeInstance(this.id);
+      this.scope.terminals.delete(this);
+      if (summary.video && this.videoMode === "retain-on-failure" && !options.keepVideo) {
+        fs.rmSync(summary.video, { force: true });
+        summary.video = undefined;
+      }
+      if (summary.video) this.scope.produced.push(summary.video);
+      if (summary.profile) this.scope.produced.push(summary.profile);
+      if (this.home) fs.rmSync(this.home, { recursive: true, force: true });
+      return summary;
+    })();
+    return this.closing;
+  }
+
+  get recording(): string | null {
+    return this.recordingPath;
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.close();
+  }
+}

@@ -1,0 +1,503 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { connectSocket, type Connection, type EngineConfig, type Reply } from "../engine.ts";
+import { describe, findInstance, listInstances, newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
+import { STATE_DIR, engineBinary } from "../paths.ts";
+import type { Args } from "./args.ts";
+import { UsageError } from "./args.ts";
+
+type Handler = (args: Args) => Promise<number>;
+
+function print(value: unknown) {
+  process.stdout.write(typeof value === "string" ? (value.endsWith("\n") ? value : `${value}\n`) : `${JSON.stringify(value, null, 2)}\n`);
+}
+
+async function open(args: Args): Promise<{ record: InstanceRecord; connection: Connection }> {
+  const record = findInstance(args.value("--id"));
+  try {
+    return { record, connection: await connectSocket(record.socket) };
+  } catch {
+    removeInstance(record.id);
+    // fixme: placeholder copy
+    throw new Error(`terminal ${record.id} is not responding; it was removed from the list`);
+  }
+}
+
+async function call(args: Args, op: string, params: Record<string, unknown> = {}): Promise<Reply> {
+  const { connection } = await open(args);
+  try {
+    return await connection.request(op, params);
+  } finally {
+    connection.close();
+  }
+}
+
+function artifactsDir(id: string): string {
+  const dir = path.join(os.tmpdir(), "testingterm", id);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function point(values: string[], cell: boolean): Record<string, unknown> {
+  const [x, y] = values.map(Number);
+  // fixme: placeholder copy
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new UsageError("needs <x> <y> as numbers");
+  return cell ? { x, y, unit: "cell" } : { x, y };
+}
+
+function parseSize(size: string | undefined): { cols: number; rows: number } {
+  if (!size) return { cols: 100, rows: 30 };
+  const match = /^(\d+)x(\d+)$/.exec(size);
+  // fixme: placeholder copy
+  if (!match) throw new UsageError("--size must look like 100x30");
+  return { cols: Number(match[1]), rows: Number(match[2]) };
+}
+
+function commandOf(passthrough: string[]): string[] {
+  if (passthrough.length === 1 && /\s/.test(passthrough[0])) return ["/bin/sh", "-c", passthrough[0]];
+  return passthrough;
+}
+
+async function newCommand(args: Args): Promise<number> {
+  const name = args.value("--name");
+  const { cols, rows } = parseSize(args.value("--size"));
+  const cwd = path.resolve(args.value("--cwd") ?? process.cwd());
+  const env = Object.fromEntries(
+    args.values("--env").map((pair) => {
+      const at = pair.indexOf("=");
+      // fixme: placeholder copy
+      if (at < 1) throw new UsageError("--env must look like KEY=VALUE");
+      return [pair.slice(0, at), pair.slice(at + 1)];
+    }),
+  );
+  const theme = args.value("--theme") ?? "dark";
+  const headed = args.flag("--headed");
+  const record = args.optional("--record");
+  const profile = args.optional("--profile");
+  const isolate = args.flag("--isolate");
+  const json = args.flag("--json");
+  args.positional();
+  const command = commandOf(args.passthrough);
+  const id = newId();
+  const artifacts = artifactsDir(id);
+  if (isolate) {
+    const home = path.join(artifacts, "home");
+    fs.mkdirSync(home, { recursive: true });
+    Object.assign(env, { HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local/share"), XDG_STATE_HOME: path.join(home, ".local/state"), XDG_CACHE_HOME: path.join(home, ".cache"), ZDOTDIR: home });
+  }
+  const socket = socketPath(id);
+  const config: EngineConfig = {
+    command,
+    cwd,
+    env,
+    cols,
+    rows,
+    fontSize: 13,
+    scale: 2,
+    padding: 8,
+    theme,
+    headed,
+    stdio: false,
+    listen: socket,
+    record: record === undefined ? undefined : record === true ? path.join(artifacts, `${id}.mp4`) : path.resolve(record),
+    fps: 30,
+    overlay: true,
+    profile: profile === undefined ? undefined : profile === true ? path.join(artifacts, `${id}.profile.json`) : path.resolve(profile),
+    keepAlive: true,
+    cursor: true,
+    title: name ? `testingterm — ${name}` : undefined,
+  };
+  const logs = path.join(STATE_DIR, "logs");
+  fs.mkdirSync(logs, { recursive: true });
+  const log = fs.openSync(path.join(logs, `${id}.log`), "a");
+  const child = spawn(engineBinary(headed), ["--config", JSON.stringify(config)], { detached: true, stdio: ["ignore", "ignore", log] });
+  child.unref();
+  fs.closeSync(log);
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try {
+      const connection = await connectSocket(socket);
+      connection.close();
+      break;
+    } catch {
+      if (child.exitCode !== null || Date.now() > deadline) {
+        const detail = fs.readFileSync(path.join(logs, `${id}.log`), "utf8").trim().split("\n").at(-1);
+        // fixme: placeholder copy
+        throw new Error(`the terminal did not start${detail ? `: ${detail}` : ""}`);
+      }
+      await sleep(3);
+    }
+  }
+  const label = command.length ? (command[0] === "/bin/sh" ? command[2].split(/\s+/)[0] : path.basename(command[0])) : "shell";
+  const instance: InstanceRecord = {
+    id,
+    name: name ?? label,
+    pid: child.pid ?? 0,
+    socket,
+    command,
+    cwd,
+    cols,
+    rows,
+    createdAt: Date.now(),
+    owner: "cli",
+    ownerPid: process.pid,
+    artifacts,
+    headed,
+  };
+  writeInstance(instance);
+  if (json) print(instance);
+  // fixme: placeholder copy
+  else print(`${id}\n(testingterm screen --id ${id} to read it, testingterm close --id ${id} when done)`);
+  return 0;
+}
+
+async function lsCommand(args: Args): Promise<number> {
+  const json = args.flag("--json");
+  args.positional();
+  const all = listInstances();
+  if (json) print(all);
+  // fixme: placeholder copy
+  else print(all.length ? `  id    name           size     age  owner  command\n${all.map(describe).join("\n")}` : "no terminals running");
+  return 0;
+}
+
+function header(screen: Reply): string {
+  const parts: string[] = [];
+  const cursor = screen.cursor as { col: number; row: number; visible: boolean } | null;
+  parts.push(cursor ? `cursor ${cursor.col},${cursor.row}${cursor.visible ? "" : " (hidden)"}` : "cursor off screen");
+  parts.push(`${screen.cols}x${screen.rows}`);
+  if (screen.title) parts.push(`title ${JSON.stringify(screen.title)}`);
+  if (screen.altScreen) parts.push("alt screen");
+  if (screen.mouseTracking) parts.push("mouse on");
+  if (screen.kittyKeyboard) parts.push(`kitty keys ${screen.kittyKeyboard}`);
+  if (screen.exited) parts.push(`exited ${screen.exitCode ?? screen.signal ?? ""}`.trim());
+  return `[${parts.join(" · ")}]`;
+}
+
+async function screenCommand(args: Args): Promise<number> {
+  const styles = args.flag("--styles");
+  const json = args.flag("--json");
+  args.positional();
+  const screen = await call(args, "screen", { styles });
+  const { id: _, ok: __, ...rest } = screen;
+  if (json) {
+    print(rest);
+    return 0;
+  }
+  if (styles) {
+    const rows = screen.styles as Array<Array<Record<string, unknown>>>;
+    print(header(screen));
+    rows.forEach((spans, row) => {
+      const meaningful = spans.filter((s) => Object.keys(s).length > 2 || String(s.text).trim());
+      if (!meaningful.length) return;
+      print(`${String(row).padStart(3)}: ${meaningful.map((s) => {
+        const { text, col: ___, ...style } = s;
+        const tags = Object.entries(style).map(([k, v]) => (v === true ? k : `${k}=${v}`)).join(" ");
+        return tags ? `[${tags}]${JSON.stringify(text)}` : JSON.stringify(text);
+      }).join(" ")}`);
+    });
+    return 0;
+  }
+  print(`${header(screen)}\n${screen.text}`);
+  return 0;
+}
+
+async function scrollbackCommand(args: Args): Promise<number> {
+  args.positional();
+  print(String((await call(args, "scrollback")).text ?? ""));
+  return 0;
+}
+
+async function findCommand(args: Args): Promise<number> {
+  const regex = args.flag("--regex");
+  const json = args.flag("--json");
+  const [text] = args.positional();
+  // fixme: placeholder copy
+  if (!text) throw new UsageError("needs the text to find");
+  const reply = await call(args, "find", regex ? { regex: text } : { text });
+  const matches = reply.matches as Array<{ row: number; col: number; width: number; text: string; center: { x: number; y: number } }>;
+  if (json) print(matches);
+  // fixme: placeholder copy
+  else print(matches.length ? matches.map((m) => `row ${m.row} col ${m.col} (${m.width} cells)  center ${Math.round(m.center.x)},${Math.round(m.center.y)}  ${JSON.stringify(m.text)}`).join("\n") : "not on screen");
+  return matches.length ? 0 : 1;
+}
+
+function unescape(text: string): string {
+  return text.replace(/\\(n|r|t|e|\\)/g, (_, c: string) => ({ n: "\n", r: "\r", t: "\t", e: "\x1b", "\\": "\\" })[c]!);
+}
+
+async function typeCommand(args: Args): Promise<number> {
+  const delay = args.number("--delay");
+  const text = args.positional().join(" ");
+  await call(args, "type", { text: unescape(text), delay });
+  return 0;
+}
+
+async function pressCommand(args: Args): Promise<number> {
+  const count = args.number("--count");
+  const keys = args.positional();
+  // fixme: placeholder copy
+  if (!keys.length) throw new UsageError("needs at least one key, like Enter or ctrl+c");
+  await call(args, "press", { keys, count });
+  return 0;
+}
+
+async function pasteCommand(args: Args): Promise<number> {
+  const text = args.positional().join(" ");
+  await call(args, "paste", { text: unescape(text) });
+  return 0;
+}
+
+async function clickCommand(args: Args): Promise<number> {
+  const cell = args.flag("--cell");
+  const text = args.value("--text");
+  const nth = args.number("--nth");
+  const button = args.flag("--right") ? "right" : args.flag("--middle") ? "middle" : "left";
+  const double = args.flag("--double");
+  const timeout = args.number("--timeout") ?? 5000;
+  const values = args.positional();
+  const { connection } = await open(args);
+  try {
+    let target: Record<string, unknown>;
+    let label: string;
+    if (text !== undefined) {
+      await connection.request("wait", { text, timeout });
+      const matches = (await connection.request("find", { text })).matches as Array<{ row: number; col: number; center: { x: number; y: number } }>;
+      if (matches.length > 1 && nth === undefined) {
+        // fixme: placeholder copy
+        throw new Error(`"${text}" is on screen ${matches.length} times; pass --nth <n>:\n${matches.map((m, i) => `  ${i}: row ${m.row} col ${m.col}`).join("\n")}`);
+      }
+      const match = matches[nth ?? 0];
+      // fixme: placeholder copy
+      if (!match) throw new Error(`no match ${nth} for "${text}"`);
+      target = match.center;
+      label = `"${text}" at row ${match.row} col ${match.col}`;
+    } else {
+      target = point(values, cell);
+      label = cell ? `cell ${values[0]},${values[1]}` : `${values[0]},${values[1]}`;
+    }
+    const reply = await connection.request("mouse", { action: double ? "dblclick" : "click", ...target, button });
+    // fixme: placeholder copy
+    print(reply.sent ? `clicked ${label}` : `clicked ${label}, but the program has mouse reporting off, so it got nothing`);
+  } finally {
+    connection.close();
+  }
+  return 0;
+}
+
+async function moveCommand(args: Args): Promise<number> {
+  const cell = args.flag("--cell");
+  await call(args, "mouse", { action: "move", ...point(args.positional(), cell) });
+  return 0;
+}
+
+async function dragCommand(args: Args): Promise<number> {
+  const cell = args.flag("--cell");
+  const [x1, y1, x2, y2] = args.positional();
+  const { connection } = await open(args);
+  try {
+    await connection.request("mouse", { action: "down", ...point([x1, y1], cell) });
+    for (let i = 1; i <= 5; i++) {
+      const x = Number(x1) + ((Number(x2) - Number(x1)) * i) / 5;
+      const y = Number(y1) + ((Number(y2) - Number(y1)) * i) / 5;
+      await connection.request("mouse", { action: "move", ...point([String(x), String(y)], cell) });
+    }
+    await connection.request("mouse", { action: "up", ...point([x2, y2], cell) });
+  } finally {
+    connection.close();
+  }
+  return 0;
+}
+
+async function wheelCommand(args: Args): Promise<number> {
+  const [lines, x, y] = args.positional();
+  const info = await call(args, "info");
+  await call(args, "mouse", { action: "wheel", deltaY: Number(lines), x: x ? Number(x) : Number(info.width) / 2, y: y ? Number(y) : Number(info.height) / 2 });
+  return 0;
+}
+
+async function waitCommand(args: Args): Promise<number> {
+  const timeout = args.number("--timeout") ?? 5000;
+  const scrollback = args.flag("--scrollback");
+  const params: Record<string, unknown> = { timeout, scrollback };
+  const text = args.value("--text");
+  const regex = args.value("--regex");
+  const gone = args.value("--gone");
+  const idle = args.number("--idle");
+  const stable = args.number("--stable");
+  const title = args.value("--title");
+  const exit = args.flag("--exit");
+  const positional = args.positional();
+  if (text !== undefined) params.text = text;
+  else if (regex !== undefined) params.regex = regex;
+  else if (gone !== undefined) params.gone = gone;
+  else if (idle !== undefined) params.idle = idle;
+  else if (stable !== undefined) params.stable = stable;
+  else if (title !== undefined) params.title = title;
+  else if (exit) params.exit = true;
+  else if (positional.length) params.text = positional.join(" ");
+  // fixme: placeholder copy
+  else throw new UsageError("needs a condition: --text, --regex, --gone, --idle, --stable, --title or --exit");
+  const reply = await call(args, "wait", params);
+  // fixme: placeholder copy
+  if (exit) print(`exited with code ${reply.exitCode ?? "?"}${reply.signal ? ` (${reply.signal})` : ""} after ${reply.elapsedMs}ms`);
+  else print(`ok after ${reply.elapsedMs}ms${reply.match ? `: ${JSON.stringify(reply.match)}` : ""}`);
+  return 0;
+}
+
+async function screenshotCommand(args: Args): Promise<number> {
+  const cursor = !args.flag("--no-cursor");
+  const [file] = args.positional();
+  const { record, connection } = await open(args);
+  try {
+    const target = file ? path.resolve(file) : path.join(record.artifacts, `${record.id}-${Date.now()}.png`);
+    const reply = await connection.request("screenshot", { path: target, cursor });
+    print(`${reply.path}  (${reply.width}x${reply.height})`);
+  } finally {
+    connection.close();
+  }
+  return 0;
+}
+
+async function recordCommand(args: Args): Promise<number> {
+  const fps = args.number("--fps");
+  const [action, file] = args.positional();
+  const { record, connection } = await open(args);
+  try {
+    if (action === "start") {
+      const target = file ? path.resolve(file) : path.join(record.artifacts, `${record.id}-${Date.now()}.mp4`);
+      await connection.request("record", { action: "start", path: target, fps });
+      // fixme: placeholder copy
+      print(`recording to ${target} (testingterm record stop to finish)`);
+    } else if (action === "stop") {
+      const reply = await connection.request("record", { action: "stop" });
+      print(`${reply.path}  (${((reply.durationMs as number) / 1000).toFixed(1)}s)`);
+    } else {
+      // fixme: placeholder copy
+      throw new UsageError("needs start or stop");
+    }
+  } finally {
+    connection.close();
+  }
+  return 0;
+}
+
+async function profileCommand(args: Args): Promise<number> {
+  const [action, file] = args.positional();
+  const { record, connection } = await open(args);
+  try {
+    if (action === "start") {
+      const target = file ? path.resolve(file) : path.join(record.artifacts, `${record.id}-${Date.now()}.profile.json`);
+      await connection.request("profile", { action: "start", path: target });
+      // fixme: placeholder copy
+      print(`profiling to ${target} (testingterm profile stop to finish)`);
+    } else if (action === "stop") {
+      const reply = await connection.request("profile", { action: "stop" });
+      // fixme: placeholder copy
+      print(`${reply.path}\nopen it at https://ui.perfetto.dev`);
+    } else {
+      // fixme: placeholder copy
+      throw new UsageError("needs start or stop");
+    }
+  } finally {
+    connection.close();
+  }
+  return 0;
+}
+
+async function resizeCommand(args: Args): Promise<number> {
+  const [cols, rows] = args.positional().map(Number);
+  // fixme: placeholder copy
+  if (!cols || !rows) throw new UsageError("needs <cols> <rows>");
+  await call(args, "resize", { cols, rows });
+  return 0;
+}
+
+async function signalCommand(args: Args): Promise<number> {
+  const [signal] = args.positional();
+  await call(args, "signal", { signal: signal ?? "SIGINT" });
+  return 0;
+}
+
+async function scrollCommand(args: Args): Promise<number> {
+  const [lines] = args.positional();
+  await call(args, "scroll", { lines: Number(lines) });
+  return 0;
+}
+
+async function closeOne(record: InstanceRecord): Promise<string[]> {
+  try {
+    const connection = await connectSocket(record.socket);
+    const reply = await connection.request("close").catch(() => ({}) as Reply);
+    connection.close();
+    return [reply.video, reply.profile].filter((v): v is string => typeof v === "string");
+  } catch {
+    try {
+      process.kill(record.pid, "SIGTERM");
+    } catch {}
+    return [];
+  } finally {
+    removeInstance(record.id);
+  }
+}
+
+async function closeCommand(args: Args): Promise<number> {
+  const all = args.flag("--all");
+  const id = args.value("--id");
+  args.positional();
+  const targets = all ? listInstances() : [findInstance(id)];
+  for (const record of targets) {
+    const files = await closeOne(record);
+    // fixme: placeholder copy
+    print(`closed ${record.id}${files.length ? `\n${files.join("\n")}` : ""}`);
+  }
+  return 0;
+}
+
+async function reportCommand(args: Args): Promise<number> {
+  const pass = args.value("--pass");
+  const failed = args.value("--fail");
+  args.positional();
+  // fixme: placeholder copy
+  if (pass === undefined && failed === undefined) throw new UsageError("needs --pass <reason> or --fail <reason>");
+  await call(args, "report", { result: { pass: pass !== undefined, reason: pass ?? failed } });
+  // fixme: placeholder copy
+  print("reported");
+  return 0;
+}
+
+async function infoCommand(args: Args): Promise<number> {
+  args.positional();
+  const { id: _, ok: __, ...info } = await call(args, "info");
+  print(info);
+  return 0;
+}
+
+export const COMMANDS: Record<string, Handler> = {
+  new: newCommand,
+  ls: lsCommand,
+  screen: screenCommand,
+  scrollback: scrollbackCommand,
+  find: findCommand,
+  type: typeCommand,
+  press: pressCommand,
+  paste: pasteCommand,
+  click: clickCommand,
+  move: moveCommand,
+  drag: dragCommand,
+  wheel: wheelCommand,
+  wait: waitCommand,
+  screenshot: screenshotCommand,
+  record: recordCommand,
+  profile: profileCommand,
+  resize: resizeCommand,
+  signal: signalCommand,
+  scroll: scrollCommand,
+  close: closeCommand,
+  report: reportCommand,
+  info: infoCommand,
+};

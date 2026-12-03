@@ -1,0 +1,125 @@
+---
+name: testingterm
+description: Test terminal apps (CLIs, TUIs, REPLs, anything that runs in a terminal) by running them in a real headless terminal. Read the screen, press keys, type, click pixel coordinates, wait for text, and capture screenshots, MP4 videos and performance profiles as evidence. Use it to check that a terminal program works, reproduce a bug with a video, verify a UI change visually, or write automated end to end tests for a CLI or TUI.
+---
+
+<!-- fixme: placeholder copy -->
+
+`testingterm` runs a program inside a real terminal emulator (libghostty) that
+you control. Nothing opens on the human's screen unless you pass `--headed`.
+Everything is fast: a launch, a wait and a screenshot take tens of milliseconds.
+
+There are two ways to use it. Pick the scripted one whenever you can.
+
+## 1. Scripts: one call, all the results
+
+Write a script with the `testingterm` library and run it with `testingterm run`.
+The import resolves automatically; nothing needs installing.
+
+```js
+// check-menu.mjs
+import { launch, expect } from "testingterm";
+
+const term = launch("node menu.js", { cols: 100, rows: 30 });
+await expect(term).toHaveText("Main menu");
+await term.press("Down");
+await term.press("Enter");
+await expect(term).toHaveText("You picked Run tests");
+await term.getByText("Quit").click();
+await expect(term).toHaveExited({ code: 0 });
+await term.screenshot();
+```
+
+```sh
+testingterm run check-menu.mjs
+testingterm run check-menu.mjs --video on        # keep an MP4 of the whole run
+testingterm run -e 'const t = launch("ls -la"); await expect(t).toHaveText("package.json"); await t.screenshot()'
+```
+
+The output lists what passed and failed, the screen at the moment of failure,
+and the paths of every screenshot, video and profile. On failure it saves a
+screenshot and the full scrollback automatically. Read the PNGs to see the
+result.
+
+Several cases go in one file with `test()`; each gets fresh terminals:
+
+```js
+import { test, expect } from "testingterm";
+
+test("shows help", async ({ launch }) => {
+  const term = launch(["mycli", "--help"]);
+  await expect(term).toHaveText("Usage:");
+});
+
+test("rejects bad input", async ({ launch }) => {
+  const term = launch("mycli frobnicate");
+  await expect(term).toHaveExited({ code: 2 });
+  await expect(term).toHaveText(/unknown command/i, { scrollback: true });
+});
+```
+
+## 2. Step by step: drive a terminal across commands
+
+When you don't know the steps up front, start a terminal and act one command
+at a time, reading the screen after each step, like a person would.
+
+```sh
+testingterm new --name app -- npm run dev      # prints the terminal id
+testingterm wait --text "ready"
+testingterm screen                              # text, cursor, title, modes
+testingterm press Down Down Enter
+testingterm type "hello\n"
+testingterm click --text "Save"                 # waits for the text, clicks its center
+testingterm click 412 230                       # pixels, as measured on a screenshot
+testingterm screenshot                          # prints the PNG path; read it to look
+testingterm record start   ...   testingterm record stop
+testingterm close
+```
+
+With one terminal running, commands use it; with several, pass `--id <id>`
+(`testingterm ls` lists them). Always `testingterm close` when done.
+
+## Rules that keep tests reliable
+
+- Never sleep. Wait for what you expect: `waitForText` / `--text`, `--gone`,
+  `waitForStable(ms)` / `--stable` after animations and spinners, `--idle` for
+  output to stop, `waitForExit` / `--exit`.
+- `expect(term)` assertions retry until they pass or time out (default 5s), so
+  they never race the program.
+- `getByText()` is strict: if the text appears more than once it errors; pick
+  one with `.first()`, `.last()` or `.nth(i)`.
+- Clicks only reach programs that turned on mouse reporting; `testingterm
+  screen` shows `mouse on` when they did, and click output says when a click
+  went nowhere. Use keys otherwise.
+- Pixel coordinates are screenshot pixels (default scale 2). `{ col, row }`
+  or `--cell` address cells instead.
+- `launch("a string")` runs through `sh -c` when it has shell syntax; pass an
+  array to run a program directly. Use `{ isolate: true }` / `--isolate` to
+  give the program an empty HOME so local config can't change results.
+- Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`,
+  `Home`, `End`, `PageUp`, `PageDown`, `F1`-`F12`, `space`, characters, and
+  modifiers: `ctrl+c`, `shift+Tab`, `alt+x`, `cmd+s`.
+
+## Evidence for the human
+
+- Screenshots: `term.screenshot()` / `testingterm screenshot`.
+- Videos: `launch(cmd, { record: true })`, `--video on` on `run`, or `testingterm
+  record start|stop`. Videos show the pointer, clicks and keys pressed.
+- Let the human watch live: `--headed` on `run` or `new` opens a window, and
+  `--slow-mo 300` makes it easy to follow.
+- Profiles: `{ profile: true }`, `--profile`, or `testingterm profile
+  start|stop` record output timing, CPU and memory, frames and every action.
+  Open them at https://ui.perfetto.dev.
+
+## Checks that are hard to write in code (experimental)
+
+`await term.verify("the table is aligned and the header is bold")` or
+`testingterm verify "<statement>"` asks Claude Code or Codex (whichever is
+installed, with its own sign-in) to inspect the terminal and decide. It fails
+the test with the agent's reason and saves a screenshot and notes. Prefer
+plain assertions; use this for visual or fuzzy checks.
+
+## Reference
+
+`testingterm --help` and `testingterm <command> --help` list every command and
+option. The library is typed: every method has documentation in its `.d.ts`.

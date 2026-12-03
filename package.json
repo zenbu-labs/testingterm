@@ -1,0 +1,14 @@
+{
+  "name": "testingterm-repo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.13.1",
+  "scripts": {
+    "engine": "cargo build --release --manifest-path engine/Cargo.toml",
+    "build": "pnpm engine && pnpm --filter testingterm build",
+    "typecheck": "pnpm --filter testingterm typecheck",
+    "test": "pnpm --filter testingterm test",
+    "release": "node scripts/release.ts",
+    "website": "pnpm --filter testingterm-website dev"
+  }
+}

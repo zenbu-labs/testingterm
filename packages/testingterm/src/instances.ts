@@ -1,0 +1,87 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import { INSTANCES_DIR, SOCKETS_DIR } from "./paths.ts";
+
+export interface InstanceRecord {
+  id: string;
+  name: string;
+  pid: number;
+  socket: string;
+  command: string[];
+  cwd: string;
+  cols: number;
+  rows: number;
+  createdAt: number;
+  owner: "cli" | "script";
+  ownerPid: number;
+  artifacts: string;
+  headed: boolean;
+}
+
+export function newId(): string {
+  return Math.random().toString(36).slice(2, 6);
+}
+
+export function socketPath(id: string): string {
+  return path.join(SOCKETS_DIR, `${id}.sock`);
+}
+
+export function writeInstance(record: InstanceRecord) {
+  fs.mkdirSync(INSTANCES_DIR, { recursive: true });
+  fs.writeFileSync(path.join(INSTANCES_DIR, `${record.id}.json`), JSON.stringify(record));
+}
+
+export function removeInstance(id: string) {
+  fs.rmSync(path.join(INSTANCES_DIR, `${id}.json`), { force: true });
+  fs.rmSync(socketPath(id), { force: true });
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+export function listInstances(): InstanceRecord[] {
+  let names: string[];
+  try {
+    names = fs.readdirSync(INSTANCES_DIR);
+  } catch {
+    return [];
+  }
+  const records: InstanceRecord[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const record = JSON.parse(fs.readFileSync(path.join(INSTANCES_DIR, name), "utf8")) as InstanceRecord;
+      if (alive(record.pid)) records.push(record);
+      else removeInstance(record.id);
+    } catch {}
+  }
+  return records.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export function findInstance(selector: string | undefined): InstanceRecord {
+  const all = listInstances();
+  const chosen = selector ?? process.env.TESTINGTERM_ID;
+  if (chosen) {
+    const match = all.find((record) => record.id === chosen) ?? all.filter((record) => record.name === chosen).at(-1);
+    // fixme: placeholder copy
+    if (!match) throw new Error(`no terminal ${chosen}${all.length ? `\n\nrunning:\n${all.map(describe).join("\n")}` : " (none are running; start one with testingterm new)"}`);
+    return match;
+  }
+  // fixme: placeholder copy
+  if (all.length === 0) throw new Error("no terminals are running; start one with: testingterm new -- <command>");
+  if (all.length === 1) return all[0];
+  // fixme: placeholder copy
+  throw new Error(`several terminals are running; pass --id <id>\n\nrunning:\n${all.map(describe).join("\n")}`);
+}
+
+export function describe(record: InstanceRecord): string {
+  const age = Math.round((Date.now() - record.createdAt) / 1000);
+  return `  ${record.id}  ${record.name.padEnd(14)} ${record.cols}x${record.rows}  ${age}s  ${record.owner}  ${record.command.join(" ")}`;
+}

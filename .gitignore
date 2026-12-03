@@ -1,0 +1,15 @@
+node_modules/
+dist/
+out/
+target/
+.zig-cache/
+zig-out/
+/engine/vendor/libghostty-vt/zig-pkg/
+/packages/testingterm/skill/
+/packages/testingterm/engine/
+.next/
+.vercel/
+.wrangler/
+.env*
+*.tsbuildinfo
+.DS_Store

@@ -1,0 +1,8 @@
+- Do not proactively write comments in code. We prefer code to be self explanatory. When we write comments its because there is something locally unintuitive that a future reader should know. Comments should be understandable to someone who was just dropped into the codebase for the first time, and concise (1-2 lines)
+- When writing copy, write a comment directly above it: "fixme: placeholder copy", so a human can grep for copy that needs review. Copy includes doc comments on functions and types, CLI help text, error messages, usage strings, empty states and tooltips
+- Do not leave markdown files in the codebase meant to deliver information to the human; write them to a temporary file and share the path instead
+- Never write code that is explicitly backwards compatible; assume unreleased code has never run anywhere
+- Commits never include an agent (Claude or otherwise) as a co-author
+- PRs are draft PRs with a single commit and an empty body; ask the human for the title
+- Speed is a feature: a trivial `testingterm run` (launch, wait for text, screenshot) should stay under 100ms. Measure before and after changes on the hot path (engine startup, pty spawn, screen reads, screenshot encoding, node module loading)
+- To reproduce a bug in a terminal app, use testingterm itself and attach the screenshot or video it produces

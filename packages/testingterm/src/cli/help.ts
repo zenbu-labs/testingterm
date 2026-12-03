@@ -1,0 +1,314 @@
+interface CommandHelp {
+  summary: string;
+  usage: string;
+  body: string;
+}
+
+// fixme: placeholder copy
+const COMMANDS: Record<string, CommandHelp> = {
+  run: {
+    summary: "Run test scripts and print the results",
+    usage: "testingterm run <file...> [options]\n       testingterm run -e '<code>'",
+    body: `
+Runs JavaScript or TypeScript files that use the testingterm library, then
+prints what passed, what failed, and where the screenshots, videos and
+profiles are. A file can be a plain script (top level await) or declare
+tests with test(). "testingterm" resolves automatically, nothing to install.
+
+Options:
+  -e, --eval <code>     Run code directly; launch, expect and test are in scope
+  --headed              Show every terminal in a window while it runs
+  --slow-mo <ms>        Pause after every action (pairs well with --headed)
+  --video <mode>        on, off or retain-on-failure (default off)
+  --profile             Record a performance profile for every terminal
+  --out <dir>           Where artifacts go (default a fresh temp folder)
+  --timeout <ms>        Default timeout for waits and assertions (default 5000)
+  --test-timeout <ms>   Timeout for each test (default 30000)
+  --retries <n>         Retry failed tests n times
+  --workers <n>         Files to run at once (default: number of CPUs)
+  --grep <pattern>      Only run tests whose name matches
+  --json                Print results as JSON
+
+Examples:
+  testingterm run tests/menu.test.mjs
+  testingterm run -e 'const t = launch("ls"); await expect(t).toHaveText("package.json"); await t.screenshot()'
+  testingterm run tests/*.mjs --video retain-on-failure --headed
+`,
+  },
+  new: {
+    summary: "Start a program in a new terminal and print its id",
+    usage: "testingterm new [options] [-- <command...>]",
+    body: `
+Starts a terminal that stays open between commands, so you can drive it step
+by step: screen, press, type, click, screenshot. Without a command it runs
+your shell. Close it with testingterm close.
+
+Options:
+  --name <name>         A name to find it by (also used in file names)
+  --size <cols>x<rows>  Grid size (default 100x30)
+  --cwd <dir>           Working directory (default the current one)
+  --env KEY=VALUE       Extra environment variable (repeatable)
+  --theme <theme>       dark or light (default dark)
+  --headed              Show the terminal in a window
+  --record [file]       Record a video from the start
+  --profile [file]      Record a profile from the start
+  --isolate             Give the program a fresh, empty HOME
+  --json                Print the terminal's details as JSON
+
+Examples:
+  testingterm new -- htop
+  testingterm new --name app --size 120x40 -- npm run dev
+  testingterm new --headed --record -- python3 tui.py
+`,
+  },
+  ls: {
+    summary: "List running terminals",
+    usage: "testingterm ls [--json]",
+    body: `
+Lists terminals started with testingterm new and terminals that running
+scripts opened, with the ids the other commands take.
+`,
+  },
+  screen: {
+    summary: "Print the screen's text, cursor and modes",
+    usage: "testingterm screen [--id <id>] [options]",
+    body: `
+Prints the visible screen as text. The header line has the cursor position,
+title and modes (alternate screen, mouse tracking) that decide how the
+program reacts to input.
+
+Options:
+  --styles              Include colors and bold/underline for each span
+  --json                Everything as JSON
+`,
+  },
+  scrollback: {
+    summary: "Print everything the program printed, including scrolled-off lines",
+    usage: "testingterm scrollback [--id <id>]",
+    body: "",
+  },
+  find: {
+    summary: "Show where text is on screen, in cells and screenshot pixels",
+    usage: "testingterm find [--id <id>] <text> [--regex]",
+    body: `
+Prints each match with its row, column and the pixel center you can pass to
+testingterm click.
+`,
+  },
+  type: {
+    summary: "Type text like a person at a keyboard",
+    usage: "testingterm type [--id <id>] <text> [--delay <ms>]",
+    body: `
+Types the text. \\n presses Enter. --delay types one character at a time.
+
+Examples:
+  testingterm type "hello world"
+  testingterm type 'ls -la\\n'
+`,
+  },
+  press: {
+    summary: "Press keys",
+    usage: "testingterm press [--id <id>] <key...> [--count <n>]",
+    body: `
+Presses each key in order. Keys: Enter, Tab, Escape, Backspace, Up, Down,
+Left, Right, Home, End, PageUp, PageDown, F1-F12, space, or a character,
+with modifiers like ctrl+c, shift+Tab, alt+x, cmd+s.
+
+Examples:
+  testingterm press Enter
+  testingterm press Down Down Enter
+  testingterm press ctrl+c
+  testingterm press j --count 5
+`,
+  },
+  paste: {
+    summary: "Paste text (bracketed paste when the program supports it)",
+    usage: "testingterm paste [--id <id>] <text>",
+    body: "",
+  },
+  click: {
+    summary: "Click at a pixel, a cell, or on text",
+    usage: "testingterm click [--id <id>] <x> <y> [options]\n       testingterm click [--id <id>] --text <text> [options]",
+    body: `
+Coordinates are pixels in screenshot space, so a point read off a screenshot
+clicks that spot. --cell takes a column and row instead. --text waits for the
+text and clicks its center. Programs only see clicks when they turned on mouse
+reporting; the output says whether the click was sent.
+
+Options:
+  --cell                x and y are column and row
+  --text <text>         Click this text (waits for it)
+  --nth <n>             Which match when the text appears more than once
+  --right / --middle    Another button
+  --double              Double click
+  --timeout <ms>        How long --text waits (default 5000)
+
+Examples:
+  testingterm click 412 230
+  testingterm click --cell 10 4
+  testingterm click --text "Save"
+`,
+  },
+  move: {
+    summary: "Move the mouse (hover)",
+    usage: "testingterm move [--id <id>] <x> <y> [--cell]",
+    body: "",
+  },
+  drag: {
+    summary: "Drag with the left button from one point to another",
+    usage: "testingterm drag [--id <id>] <x1> <y1> <x2> <y2> [--cell]",
+    body: "",
+  },
+  wheel: {
+    summary: "Scroll the mouse wheel (positive is down)",
+    usage: "testingterm wheel [--id <id>] <lines> [<x> <y>]",
+    body: "",
+  },
+  wait: {
+    summary: "Wait for text, quiet, a steady screen, or exit",
+    usage: "testingterm wait [--id <id>] <condition> [--timeout <ms>]",
+    body: `
+Waits until the condition holds and exits 0, or prints the screen and exits
+1 after the timeout (default 5000ms). Prefer this to sleeping.
+
+Conditions:
+  --text <text>         The text is on screen
+  --regex <pattern>     A regex matches the screen
+  --gone <text>         The text is no longer on screen
+  --idle <ms>           The program printed nothing for this long
+  --stable <ms>         The screen did not change for this long
+  --title <text>        The title contains the text
+  --exit                The program exited (prints the exit code)
+  --scrollback          Search the whole history, not just the screen
+
+Examples:
+  testingterm wait --text "Ready"
+  testingterm wait --stable 300
+  testingterm wait --exit --timeout 60000
+`,
+  },
+  screenshot: {
+    summary: "Save a PNG of the terminal",
+    usage: "testingterm screenshot [--id <id>] [file]",
+    body: `
+Saves a pixel-exact PNG and prints its path. Without a file it goes in the
+terminal's artifacts folder.
+
+Options:
+  --no-cursor           Leave the cursor out
+`,
+  },
+  record: {
+    summary: "Record a video",
+    usage: "testingterm record [--id <id>] start [file] [--fps <n>]\n       testingterm record [--id <id>] stop",
+    body: `
+Records an MP4 of the terminal, with the mouse pointer, clicks and key
+presses drawn in. stop prints the file path.
+`,
+  },
+  profile: {
+    summary: "Record a performance profile",
+    usage: "testingterm profile [--id <id>] start [file]\n       testingterm profile [--id <id>] stop",
+    body: `
+Records what the program printed and when, its CPU and memory, every action
+and wait, and render times. stop prints the path of a trace you can open at
+https://ui.perfetto.dev.
+`,
+  },
+  resize: {
+    summary: "Change the grid size",
+    usage: "testingterm resize [--id <id>] <cols> <rows>",
+    body: "",
+  },
+  signal: {
+    summary: "Send a signal to the program",
+    usage: "testingterm signal [--id <id>] <signal>",
+    body: `
+Examples:
+  testingterm signal SIGINT
+  testingterm signal TERM
+`,
+  },
+  close: {
+    summary: "Close a terminal",
+    usage: "testingterm close [--id <id>] [--all]",
+    body: `
+Stops the program and the terminal, finishing any video or profile, and
+prints their paths.
+`,
+  },
+  verify: {
+    summary: "Experimental: have Claude Code or Codex check the terminal",
+    usage: "testingterm verify [--id <id>] <what should be true> [options]",
+    body: `
+Starts a coding agent over ACP (Claude Code if installed, otherwise Codex,
+with their own sign-in) to look at the terminal and decide whether the
+statement is true. Exits 0 on pass and 1 on fail, printing the agent's reason
+and, on failure, a screenshot and notes.
+
+Options:
+  --agent <name>        claude or codex
+  --model <model>       Model for the agent
+  --effort <level>      Reasoning effort, if the agent supports it
+  --interact            Let the agent press keys and click
+  --timeout <ms>        Default 180000
+  --json                Print the result as JSON
+`,
+  },
+  report: {
+    summary: "Record a check result (used by agents during verify)",
+    usage: "testingterm report [--id <id>] --pass <reason>\n       testingterm report [--id <id>] --fail <reason>",
+    body: "",
+  },
+  setup: {
+    summary: "Install the testingterm skill for coding agents",
+    usage: "testingterm setup [--yes]",
+    body: `
+Installs the testingterm skill for Claude Code, Codex, Cursor and Gemini so
+they know how to test terminal apps with testingterm.
+`,
+  },
+  upgrade: {
+    summary: "Upgrade to the latest release",
+    usage: "testingterm upgrade [--check]",
+    body: `
+Downloads and installs the latest release of this install's channel. Does
+nothing when already up to date. --check only reports whether there is one.
+`,
+  },
+  version: {
+    summary: "Print the version",
+    usage: "testingterm version",
+    body: "",
+  },
+};
+
+function block(text: string): string {
+  return `${text.trim()}\n`;
+}
+
+export function rootHelp(): string {
+  const width = Math.max(...Object.keys(COMMANDS).map((name) => name.length));
+  const lines = Object.entries(COMMANDS).map(([name, help]) => `  ${name.padEnd(width)}  ${help.summary}`);
+  // fixme: placeholder copy
+  return block(`
+Usage: testingterm <command> [args]
+
+Test terminal apps: run them in a real terminal, drive them with keys and
+mouse, read the screen, and capture screenshots, videos and profiles.
+
+Commands:
+${lines.join("\n")}
+
+Commands that act on a terminal take --id <id> (see testingterm ls); with one
+terminal running they use it.
+
+Run testingterm <command> --help for details.
+`);
+}
+
+export function commandHelp(name: string): string | null {
+  const help = COMMANDS[name];
+  if (!help) return null;
+  return block(`${help.summary}\n\nUsage: ${help.usage}\n${help.body ? `\n${help.body.trim()}\n` : ""}`);
+}

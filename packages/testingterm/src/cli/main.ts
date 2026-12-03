@@ -1,0 +1,76 @@
+#!/usr/bin/env node
+import module from "node:module";
+
+(module as unknown as { enableCompileCache?: () => void }).enableCompileCache?.();
+
+const argv = process.argv.slice(2);
+const command = argv[0];
+
+async function main(): Promise<number> {
+  const { commandHelp, rootHelp } = await import("./help.ts");
+  if (!command || command === "help" || command === "--help" || command === "-h") {
+    const topic = command === "help" ? argv[1] : undefined;
+    process.stdout.write((topic && commandHelp(topic)) || rootHelp());
+    return 0;
+  }
+  if (command === "--version" || command === "-v" || command === "version") {
+    const { version } = await import("../paths.ts");
+    process.stdout.write(`${version()}\n`);
+    return 0;
+  }
+  const rest = argv.slice(1);
+  const idAt = rest.indexOf("--id");
+  if (idAt !== -1 && rest[idAt + 1] !== undefined && command !== "run") {
+    process.env.TESTINGTERM_ID = rest[idAt + 1];
+    rest.splice(idAt, 2);
+  }
+  if (rest.includes("--help") || rest.includes("-h")) {
+    const help = commandHelp(command);
+    if (help) {
+      process.stdout.write(help);
+      return 0;
+    }
+  }
+  const { Args, UsageError } = await import("./args.ts");
+  try {
+    const args = new Args(rest);
+    switch (command) {
+      case "run":
+        return (await import("./run.ts")).runCommand(args);
+      case "setup":
+        return (await import("./setup.ts")).setupCommand(args);
+      case "upgrade":
+        return (await import("./upgrade.ts")).upgradeCommand(args);
+      case "verify":
+        return (await import("./verify.ts")).verifyCommand(args);
+      default: {
+        const commands = await import("./commands.ts");
+        const handler = commands.COMMANDS[command];
+        if (!handler) {
+          // fixme: placeholder copy
+          process.stderr.write(`testingterm: unknown command ${command}\n\n${rootHelp()}`);
+          return 2;
+        }
+        return await handler(args);
+      }
+    }
+  } catch (error) {
+    if (error instanceof UsageError) {
+      process.stderr.write(`testingterm ${command}: ${error.message}\n\n${commandHelp(command) ?? ""}`);
+      return 2;
+    }
+    const screen = (error as { screen?: string }).screen;
+    process.stderr.write(`testingterm ${command}: ${(error as Error).message}\n${screen ? `\nscreen:\n${screen}\n` : ""}`);
+    return 1;
+  }
+}
+
+main().then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (error) => {
+    process.stderr.write(`testingterm: ${(error as Error).stack ?? error}\n`);
+    process.exitCode = 1;
+  },
+);

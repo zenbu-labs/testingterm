@@ -1,0 +1,219 @@
+import { isDeepStrictEqual, inspect } from "node:util";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { Locator, type TextQuery } from "./locator.ts";
+import { Terminal } from "./terminal.ts";
+
+const POLL_MS = 30;
+
+export class AssertionError extends Error {
+  readonly screen: string | undefined;
+  constructor(message: string, screen?: string) {
+    super(message);
+    this.name = "AssertionError";
+    this.screen = screen;
+  }
+}
+
+function show(query: TextQuery): string {
+  return query instanceof RegExp ? String(query) : JSON.stringify(query);
+}
+
+function excerpt(screen: string): string {
+  const lines = screen.split("\n");
+  return lines.length > 40 ? [...lines.slice(0, 40), `… ${lines.length - 40} more lines`].join("\n") : screen;
+}
+
+function fail(message: string, screen?: string): never {
+  throw new AssertionError(screen === undefined ? message : `${message}\n\nscreen:\n${excerpt(screen)}`, screen);
+}
+
+function matches(text: string, query: TextQuery): boolean {
+  return query instanceof RegExp ? query.test(text) : text.includes(query);
+}
+
+async function poll(check: () => Promise<boolean>, timeout: number): Promise<boolean> {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    if (await check()) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(POLL_MS);
+  }
+}
+
+export interface TerminalAssertions {
+  readonly not: TerminalAssertions;
+  // fixme: placeholder copy
+  /** Waits until the screen contains the text (or matches the regex). */
+  toHaveText(text: TextQuery, options?: { timeout?: number; scrollback?: boolean }): Promise<void>;
+  // fixme: placeholder copy
+  /** Waits until the whole visible screen equals `text`, ignoring trailing whitespace. */
+  toHaveScreen(text: string, options?: { timeout?: number }): Promise<void>;
+  // fixme: placeholder copy
+  /** Waits until the title contains `title`. */
+  toHaveTitle(title: TextQuery, options?: { timeout?: number }): Promise<void>;
+  // fixme: placeholder copy
+  /** Waits until the cursor is at the cell. */
+  toHaveCursorAt(cell: { col: number; row: number }, options?: { timeout?: number }): Promise<void>;
+  // fixme: placeholder copy
+  /** Waits for the program to exit, with `code` if given. */
+  toHaveExited(options?: { code?: number; timeout?: number }): Promise<void>;
+}
+
+export interface LocatorAssertions {
+  readonly not: LocatorAssertions;
+  // fixme: placeholder copy
+  /** Waits until the locator matches somewhere on screen. */
+  toBeVisible(options?: { timeout?: number }): Promise<void>;
+  // fixme: placeholder copy
+  /** Waits until the locator matches exactly `count` places. */
+  toHaveCount(count: number, options?: { timeout?: number }): Promise<void>;
+}
+
+export interface ValueAssertions<T> {
+  readonly not: ValueAssertions<T>;
+  toBe(expected: T): void;
+  toEqual(expected: unknown): void;
+  toBeTruthy(): void;
+  toContain(expected: unknown): void;
+  toMatch(pattern: RegExp | string): void;
+  toBeGreaterThan(value: number): void;
+  toBeLessThan(value: number): void;
+}
+
+function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAssertions {
+  const timeoutOf = (options?: { timeout?: number }) => options?.timeout ?? terminal.timeout;
+  return {
+    get not() {
+      return terminalAssertions(terminal, !negated);
+    },
+    async toHaveText(text, options) {
+      const timeout = timeoutOf(options);
+      if (!negated) {
+        try {
+          await terminal.waitForText(text, { timeout, scrollback: options?.scrollback });
+        } catch (error) {
+          // fixme: placeholder copy
+          fail(`expected the terminal to show ${show(text)} within ${timeout}ms`, (error as { screen?: string }).screen ?? (await terminal.text()));
+        }
+        return;
+      }
+      const read = () => (options?.scrollback ? terminal.scrollback() : terminal.text());
+      const ok = await poll(async () => !matches(await read(), text), timeout);
+      // fixme: placeholder copy
+      if (!ok) fail(`expected the terminal not to show ${show(text)} within ${timeout}ms`, await read());
+    },
+    async toHaveScreen(expected, options) {
+      const timeout = timeoutOf(options);
+      const normalize = (s: string) => s.split("\n").map((l) => l.trimEnd()).join("\n").trimEnd();
+      const ok = await poll(async () => (normalize(await terminal.text()) === normalize(expected)) !== negated, timeout);
+      // fixme: placeholder copy
+      if (!ok) fail(`expected the screen ${negated ? "not " : ""}to equal:\n${expected}`, await terminal.text());
+    },
+    async toHaveTitle(title, options) {
+      const timeout = timeoutOf(options);
+      let last = "";
+      const ok = await poll(async () => {
+        last = (await terminal.screen()).title;
+        return matches(last, title) !== negated;
+      }, timeout);
+      // fixme: placeholder copy
+      if (!ok) fail(`expected the title ${negated ? "not " : ""}to match ${show(title)}, but it is ${JSON.stringify(last)}`);
+    },
+    async toHaveCursorAt(cell, options) {
+      const timeout = timeoutOf(options);
+      let last: { col: number; row: number } | null = null;
+      const ok = await poll(async () => {
+        last = (await terminal.screen()).cursor;
+        return (last?.col === cell.col && last?.row === cell.row) !== negated;
+      }, timeout);
+      // fixme: placeholder copy
+      if (!ok) fail(`expected the cursor ${negated ? "not " : ""}at col ${cell.col}, row ${cell.row}, but it is at ${last ? `col ${(last as { col: number }).col}, row ${(last as { row: number }).row}` : "no cell"}`, await terminal.text());
+    },
+    async toHaveExited(options) {
+      const timeout = timeoutOf(options);
+      if (negated) {
+        const screen = await terminal.screen();
+        // fixme: placeholder copy
+        if (screen.exited) fail(`expected the program to still be running, but it exited with code ${screen.exitCode}`, screen.text);
+        return;
+      }
+      let status;
+      try {
+        status = await terminal.waitForExit({ timeout });
+      } catch (error) {
+        // fixme: placeholder copy
+        fail(`expected the program to exit within ${timeout}ms`, (error as { screen?: string }).screen);
+      }
+      if (options?.code !== undefined && status.exitCode !== options.code) {
+        // fixme: placeholder copy
+        fail(`expected exit code ${options.code}, got ${status.exitCode}${status.signal ? ` (${status.signal})` : ""}`, await terminal.scrollback());
+      }
+    },
+  };
+}
+
+function locatorAssertions(locator: Locator, negated: boolean): LocatorAssertions {
+  const timeoutOf = (options?: { timeout?: number }) => options?.timeout ?? locator.terminal.timeout;
+  return {
+    get not() {
+      return locatorAssertions(locator, !negated);
+    },
+    async toBeVisible(options) {
+      const timeout = timeoutOf(options);
+      try {
+        await locator.waitFor({ state: negated ? "hidden" : "visible", timeout });
+      } catch (error) {
+        // fixme: placeholder copy
+        fail(`expected ${locator} ${negated ? "not " : ""}to be visible within ${timeout}ms`, (error as { screen?: string }).screen ?? (await locator.terminal.text()));
+      }
+    },
+    async toHaveCount(count, options) {
+      const timeout = timeoutOf(options);
+      let last = 0;
+      const ok = await poll(async () => {
+        last = await locator.count();
+        return (last === count) !== negated;
+      }, timeout);
+      // fixme: placeholder copy
+      if (!ok) fail(`expected ${locator} ${negated ? "not " : ""}to match ${count} places, found ${last}`, await locator.terminal.text());
+    },
+  };
+}
+
+function valueAssertions<T>(value: T, negated: boolean): ValueAssertions<T> {
+  const check = (ok: boolean, message: string) => {
+    if (ok === negated) fail(negated ? message.replace("expected", "expected not") : message);
+  };
+  const show = (v: unknown) => inspect(v, { depth: 4, breakLength: 100 });
+  return {
+    get not() {
+      return valueAssertions(value, !negated);
+    },
+    toBe: (expected) => check(Object.is(value, expected), `expected ${show(value)} to be ${show(expected)}`),
+    toEqual: (expected) => check(isDeepStrictEqual(value, expected), `expected ${show(value)} to equal ${show(expected)}`),
+    toBeTruthy: () => check(Boolean(value), `expected ${show(value)} to be truthy`),
+    toContain: (expected) =>
+      check(
+        typeof value === "string" ? value.includes(String(expected)) : Array.isArray(value) ? value.includes(expected) : false,
+        `expected ${show(value)} to contain ${show(expected)}`,
+      ),
+    toMatch: (pattern) => check(typeof value === "string" && (pattern instanceof RegExp ? pattern.test(value) : value.includes(pattern)), `expected ${show(value)} to match ${show(pattern)}`),
+    toBeGreaterThan: (n) => check(typeof value === "number" && value > n, `expected ${show(value)} to be greater than ${n}`),
+    toBeLessThan: (n) => check(typeof value === "number" && value < n, `expected ${show(value)} to be less than ${n}`),
+  };
+}
+
+// fixme: placeholder copy
+/**
+ * Assertions that retry until they pass or time out, so tests don't need sleeps.
+ * `expect(terminal)` and `expect(locator)` wait; `expect(value)` checks once.
+ */
+export function expect(target: Terminal): TerminalAssertions;
+export function expect(target: Locator): LocatorAssertions;
+export function expect<T>(target: T): ValueAssertions<T>;
+export function expect(target: unknown): TerminalAssertions | LocatorAssertions | ValueAssertions<unknown> {
+  if (target instanceof Terminal) return terminalAssertions(target, false);
+  if (target instanceof Locator) return locatorAssertions(target, false);
+  return valueAssertions(target, false);
+}
