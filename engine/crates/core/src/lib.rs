@@ -11,7 +11,6 @@ mod screen;
 mod transport;
 
 use std::sync::mpsc;
-use std::sync::Arc;
 use std::time::Instant;
 
 use config::Config;
