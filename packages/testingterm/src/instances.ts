@@ -81,7 +81,17 @@ export function findInstance(selector: string | undefined): InstanceRecord {
   throw new Error(`several terminals are running; pass --id <id>\n\nrunning:\n${all.map(describe).join("\n")}`);
 }
 
-export function describe(record: InstanceRecord): string {
-  const age = Math.round((Date.now() - record.createdAt) / 1000);
-  return `  ${record.id}  ${record.name.padEnd(14)} ${record.cols}x${record.rows}  ${age}s  ${record.owner}  ${record.command.join(" ")}`;
+function age(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  return `${Math.round(s / 3600)}h`;
 }
+
+export function describe(record: InstanceRecord): string {
+  const size = `${record.cols}x${record.rows}`;
+  return `  ${record.id.padEnd(6)}${record.name.slice(0, 14).padEnd(16)}${size.padEnd(9)}${age(Date.now() - record.createdAt).padEnd(6)}${record.owner.padEnd(8)}${record.command.join(" ") || "shell"}`;
+}
+
+// fixme: placeholder copy
+export const DESCRIBE_HEADER = `  ${"id".padEnd(6)}${"name".padEnd(16)}${"size".padEnd(9)}${"age".padEnd(6)}${"owner".padEnd(8)}command`;

@@ -67,7 +67,13 @@ function callerFile(): string {
     const match = /\(?((?:file:\/\/)?\/[^():]+):\d+:\d+\)?\s*$/.exec(frame);
     if (!match) continue;
     const file = match[1].startsWith("file://") ? fileURLToPath(match[1]) : match[1];
-    if (!file.startsWith(OWN)) return file;
+    if (!file.startsWith(OWN)) {
+      try {
+        return fs.realpathSync(file);
+      } catch {
+        return file;
+      }
+    }
   }
   return "unknown";
 }
@@ -192,7 +198,7 @@ export interface RunOptions {
 }
 
 async function runFile(file: string, options: RunOptions): Promise<TestResult[]> {
-  const absolute = path.resolve(file);
+  const absolute = fs.realpathSync(path.resolve(file));
   const base = path.basename(absolute).replace(/\.[^.]+$/, "");
   const scope = scopeFor(base, absolute, path.join(options.artifacts, safeName(base)));
   fs.mkdirSync(scope.artifacts, { recursive: true });

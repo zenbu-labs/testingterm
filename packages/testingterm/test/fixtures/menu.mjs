@@ -33,23 +33,25 @@ process.title = "menu";
 out("\x1b]0;demo menu\x07");
 draw();
 
-process.stdin.on("data", (data) => {
-  const text = data.toString("latin1");
-  const mouse = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/.exec(text);
+function handle(token) {
+  const mouse = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(token);
   if (mouse) {
     const [, button, , y, kind] = mouse;
-    const row = Number(y) - 1;
-    const index = row - 2;
+    const index = Number(y) - 1 - 2;
     if (button === "0" && kind === "M" && index >= 0 && index < items.length) {
       selected = index;
       pick();
     }
     return;
   }
-  if (text === "\x03") process.exit(130);
-  if (text === "\x1b[A" || text === "k") selected = (selected + items.length - 1) % items.length;
-  else if (text === "\x1b[B" || text === "j") selected = (selected + 1) % items.length;
-  else if (text === "\r") return pick();
+  if (token === "\x03") process.exit(130);
+  if (token === "\x1b[A" || token === "k") selected = (selected + items.length - 1) % items.length;
+  else if (token === "\x1b[B" || token === "j") selected = (selected + 1) % items.length;
+  else if (token === "\r") return pick();
   draw();
+}
+
+process.stdin.on("data", (data) => {
+  for (const token of data.toString("latin1").match(/\x1b\[<[\d;]+[Mm]|\x1b\[[A-D]|[\s\S]/g) ?? []) handle(token);
 });
 process.stdout.on("resize", draw);

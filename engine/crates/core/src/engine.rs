@@ -494,14 +494,13 @@ impl Engine {
             _ => return Err("press needs keys, like \"Enter\" or \"ctrl+c\"".into()),
         };
         let count = param(request, "count").and_then(|v| v.as_u64()).unwrap_or(1).max(1);
-        let mut bytes = Vec::new();
         for _ in 0..count {
             for key in &keys {
                 let parsed = input::parse_key(key)?;
-                bytes.extend(input::encode(&self.terminal, &mut self.keys, &parsed)?);
+                let bytes = input::encode(&self.terminal, &mut self.keys, &parsed)?;
+                self.pty.write(&bytes);
             }
         }
-        self.pty.write(&bytes);
         let label = if count > 1 { format!("{} ×{count}", keys.join(" ")) } else { keys.join(" ") };
         self.show_caption(label);
         Ok(json!({}))
