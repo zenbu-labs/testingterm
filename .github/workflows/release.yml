@@ -99,6 +99,10 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "NPM_TOKEN is not set; skipping npm" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           node scripts/npm-packages.ts --engines engines --targets darwin-arm64,darwin-x64,linux-x64,linux-arm64 > out/npm-dirs.txt
           while read -r dir; do
             name="$(node -p "require('$dir/package.json').name")"
