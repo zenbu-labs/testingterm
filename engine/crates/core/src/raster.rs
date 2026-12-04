@@ -254,7 +254,7 @@ impl Painter {
                 }
                 let (mut fg, bg) = colors(cell);
                 if block.is_some_and(|c| c.col == col && c.row == row) {
-                    fg = bg.unwrap_or(screen.background);
+                    fg = screen.cursor_text.unwrap_or(bg.unwrap_or(screen.background));
                 }
                 let x = pad + col as i32 * cw;
                 let y = pad + row as i32 * ch;

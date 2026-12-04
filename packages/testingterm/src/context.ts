@@ -31,6 +31,7 @@ export const settings = {
   video: (process.env.TESTINGTERM_VIDEO ?? "off") as VideoMode,
   profile: process.env.TESTINGTERM_PROFILE === "1",
   timeout: Number(process.env.TESTINGTERM_TIMEOUT ?? 5000),
+  theme: process.env.TESTINGTERM_THEME as string | undefined,
 };
 
 export const rootScope: Scope = {

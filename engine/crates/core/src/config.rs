@@ -38,6 +38,7 @@ pub struct Theme {
     pub background: Rgb,
     pub foreground: Rgb,
     pub cursor: Rgb,
+    pub cursor_text: Option<Rgb>,
     pub palette: Vec<Rgb>,
 }
 
@@ -47,6 +48,7 @@ impl Theme {
             background: Rgb::new(0x0c, 0x0c, 0x0d),
             foreground: Rgb::new(0xe4, 0xe4, 0xe7),
             cursor: Rgb::new(0xe4, 0xe4, 0xe7),
+            cursor_text: None,
             palette: [
                 "#1d1f21", "#e5534b", "#6bc46d", "#e2c08d", "#539bf5", "#b083f0", "#39c5cf", "#d4d4d8",
                 "#5c5f66", "#ff7b72", "#7ee787", "#f2cc60", "#79c0ff", "#d2a8ff", "#56d4dd", "#fafafa",
@@ -62,6 +64,7 @@ impl Theme {
             background: Rgb::new(0xfb, 0xfb, 0xfa),
             foreground: Rgb::new(0x1f, 0x23, 0x28),
             cursor: Rgb::new(0x1f, 0x23, 0x28),
+            cursor_text: None,
             palette: [
                 "#24292f", "#cf222e", "#116329", "#7d4e00", "#0969da", "#8250df", "#1b7c83", "#6e7781",
                 "#57606a", "#a40e26", "#1a7f37", "#633c01", "#218bff", "#a475f9", "#3192aa", "#8c959f",
@@ -86,30 +89,65 @@ pub enum ThemeSpec {
         foreground: Option<String>,
         #[serde(default)]
         cursor: Option<String>,
+        #[serde(default, rename = "cursorText")]
+        cursor_text: Option<String>,
         #[serde(default)]
-        palette: Option<Vec<String>>,
+        palette: Option<serde_json::Value>,
     },
 }
 
 impl ThemeSpec {
-    pub fn resolve(&self) -> Theme {
-        let base = |name: Option<&str>| if name == Some("light") { Theme::light() } else { Theme::dark() };
+    pub fn resolve(&self) -> Result<Theme, String> {
         match self {
-            ThemeSpec::Named(name) => base(Some(name)),
-            ThemeSpec::Custom { base: name, background, foreground, cursor, palette } => {
-                let mut theme = base(name.as_deref());
-                let pick = |value: &Option<String>, fallback: Rgb| value.as_deref().and_then(Rgb::parse).unwrap_or(fallback);
-                theme.background = pick(background, theme.background);
-                theme.foreground = pick(foreground, theme.foreground);
-                theme.cursor = pick(cursor, theme.foreground);
-                if let Some(colors) = palette {
-                    for (slot, color) in theme.palette.iter_mut().zip(colors) {
-                        if let Some(rgb) = Rgb::parse(color) {
-                            *slot = rgb;
+            ThemeSpec::Named(name) => crate::themes::find(name),
+            ThemeSpec::Custom { base, background, foreground, cursor, cursor_text, palette } => {
+                let mut theme = crate::themes::find(base.as_deref().unwrap_or("dark"))?;
+                let color = |value: &Option<String>, what: &str| -> Result<Option<Rgb>, String> {
+                    // fixme: placeholder copy
+                    value.as_deref().map(|v| Rgb::parse(v).ok_or_else(|| format!("theme {what} must look like #rrggbb, got {v:?}"))).transpose()
+                };
+                if let Some(c) = color(background, "background")? {
+                    theme.background = c;
+                }
+                if let Some(c) = color(foreground, "foreground")? {
+                    theme.foreground = c;
+                }
+                if let Some(c) = color(cursor, "cursor")? {
+                    theme.cursor = c;
+                }
+                if let Some(c) = color(cursor_text, "cursorText")? {
+                    theme.cursor_text = Some(c);
+                }
+                let mut set = |index: usize, value: &serde_json::Value| -> Result<(), String> {
+                    let text = value.as_str().unwrap_or_default();
+                    // fixme: placeholder copy
+                    let rgb = Rgb::parse(text).ok_or_else(|| format!("palette color {index} must look like #rrggbb, got {value}"))?;
+                    if theme.palette.len() <= index {
+                        let defaults = ghostty_vt::default_palette();
+                        while theme.palette.len() <= index {
+                            let c = defaults[theme.palette.len()];
+                            theme.palette.push(Rgb::new(c.r, c.g, c.b));
                         }
                     }
+                    theme.palette[index] = rgb;
+                    Ok(())
+                };
+                match palette {
+                    Some(serde_json::Value::Array(list)) => {
+                        for (i, value) in list.iter().enumerate() {
+                            set(i, value)?;
+                        }
+                    }
+                    Some(serde_json::Value::Object(map)) => {
+                        for (key, value) in map {
+                            // fixme: placeholder copy
+                            let index = key.parse::<usize>().ok().filter(|i| *i < 256).ok_or_else(|| format!("palette index must be 0-255, got {key}"))?;
+                            set(index, value)?;
+                        }
+                    }
+                    _ => {}
                 }
-                theme
+                Ok(theme)
             }
         }
     }

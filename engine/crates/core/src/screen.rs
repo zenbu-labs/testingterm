@@ -67,6 +67,7 @@ pub struct Screen {
     pub background: Rgb,
     pub foreground: Rgb,
     pub cursor_color: Rgb,
+    pub cursor_text: Option<Rgb>,
 }
 
 impl Screen {
@@ -240,6 +241,7 @@ impl Reader {
             background: Rgb::new(colors.background.r, colors.background.g, colors.background.b),
             foreground,
             cursor_color: cursor_color.unwrap_or(foreground),
+            cursor_text: None,
         })
     }
 }

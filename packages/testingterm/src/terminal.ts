@@ -15,6 +15,7 @@ import type {
   Screen,
   Shot,
   StyledSpan,
+  Theme,
   VerifyOptions,
   VerifyResult,
   WaitOptions,
@@ -111,7 +112,7 @@ export class Terminal {
       fontSize: options.fontSize ?? 13,
       scale: options.scale ?? 2,
       padding: options.padding ?? 8,
-      theme: options.theme ?? "dark",
+      theme: options.theme ?? settings.theme ?? "dark",
       headed,
       stdio: true,
       listen: socketPath(this.id),
@@ -405,6 +406,12 @@ export class Terminal {
     const reply = await this.connection.request<{ path: string } & Reply>("profile", { action: "stop" });
     this.scope.produced.push(reply.path);
     return reply.path;
+  }
+
+  // fixme: placeholder copy
+  /** Switch to another theme while the program runs: a name like "Dracula", or colors like `{ base: "Nord", background: "#000000" }`. */
+  async setTheme(theme: Theme): Promise<void> {
+    await this.act("theme", { theme }, `theme ${typeof theme === "string" ? theme : JSON.stringify(theme)}`);
   }
 
   // fixme: placeholder copy

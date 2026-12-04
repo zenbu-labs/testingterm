@@ -475,6 +475,37 @@ async function reportCommand(args: Args): Promise<number> {
   return 0;
 }
 
+async function themeCommand(args: Args): Promise<number> {
+  const base = args.value("--base");
+  const custom = Object.fromEntries(
+    [
+      ["background", args.value("--background")],
+      ["foreground", args.value("--foreground")],
+      ["cursor", args.value("--cursor")],
+      ["cursorText", args.value("--cursor-text")],
+    ].filter(([, v]) => v !== undefined),
+  );
+  const [name] = args.positional();
+  const theme = Object.keys(custom).length || base ? { base: base ?? name, ...custom } : name;
+  // fixme: placeholder copy
+  if (!theme) throw new UsageError("needs a theme name (testingterm themes lists them) or colors like --background #000000");
+  const reply = await call(args, "theme", { theme });
+  // fixme: placeholder copy
+  print(`theme set (background ${reply.background}, foreground ${reply.foreground})`);
+  return 0;
+}
+
+async function themesCommand(args: Args): Promise<number> {
+  const json = args.flag("--json");
+  const filter = args.positional().join(" ").toLowerCase();
+  const { GHOSTTY_THEMES } = await import("../themes.gen.ts");
+  const names = ["dark", "light", ...GHOSTTY_THEMES].filter((name) => name.toLowerCase().includes(filter));
+  if (json) print(names);
+  // fixme: placeholder copy
+  else print(names.length ? names.join("\n") : `no theme matches "${filter}"`);
+  return names.length ? 0 : 1;
+}
+
 async function infoCommand(args: Args): Promise<number> {
   args.positional();
   const { id: _, ok: __, ...info } = await call(args, "info");
@@ -505,4 +536,6 @@ export const COMMANDS: Record<string, Handler> = {
   close: closeCommand,
   report: reportCommand,
   info: infoCommand,
+  theme: themeCommand,
+  themes: themesCommand,
 };

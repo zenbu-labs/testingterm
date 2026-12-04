@@ -109,3 +109,21 @@ test("isolate gives the program an empty home", async () => {
   assert.match(text, /^\s*0$/m);
   await term.close();
 });
+
+test("themes by name, custom colors, and switching live", async () => {
+  const red = "printf '\\033[31mred\\033[0m\\n'; sleep 5";
+  const term = launch(red, { artifacts: out, theme: "Dracula" });
+  await expect(term).toHaveText("red");
+  assert.equal((await term.styles())[0][0].fg, "#ff5555");
+  await term.setTheme("catppuccin mocha");
+  assert.equal((await term.styles())[0][0].fg, "#f38ba8");
+  await term.setTheme({ base: "Dracula", palette: { 1: "#123456" } });
+  assert.equal((await term.styles())[0][0].fg, "#123456");
+  await assert.rejects(term.setTheme("draculaa"), /did you mean "Dracula"/);
+  await term.close();
+});
+
+test("an unknown theme at launch fails clearly", async () => {
+  const term = launch("echo hi", { artifacts: out, theme: "not a real theme at all" });
+  await assert.rejects(term.waitForText("hi"), /unknown theme/);
+});

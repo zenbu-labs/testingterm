@@ -27,6 +27,7 @@ Options:
   --retries <n>         Retry failed tests n times
   --workers <n>         Files to run at once (default: number of CPUs)
   --grep <pattern>      Only run tests whose name matches
+  --theme <name>        Theme for every terminal (testingterm themes lists them)
   --json                Print results as JSON
 
 Examples:
@@ -48,7 +49,7 @@ Options:
   --size <cols>x<rows>  Grid size (default 100x30)
   --cwd <dir>           Working directory (default the current one)
   --env KEY=VALUE       Extra environment variable (repeatable)
-  --theme <theme>       dark or light (default dark)
+  --theme <name>        dark, light, or any Ghostty theme (testingterm themes)
   --headed              Show the terminal in a window
   --record [file]       Record a video from the start
   --profile [file]      Record a profile from the start
@@ -213,6 +214,31 @@ presses drawn in. stop prints the file path.
 Records what the program printed and when, its CPU and memory, every action
 and wait, and render times. stop prints the path of a trace you can open at
 https://ui.perfetto.dev.
+`,
+  },
+  theme: {
+    summary: "Switch a running terminal to another theme",
+    usage: "testingterm theme [--id <id>] <name>\n       testingterm theme [--id <id>] [--base <name>] [--background <#hex>] [--foreground <#hex>] [--cursor <#hex>] [--cursor-text <#hex>]",
+    body: `
+Applies a theme right away: dark, light, or any of Ghostty's themes by name
+(case and spaces don't matter). Pass colors to override parts of a theme.
+
+Examples:
+  testingterm theme Dracula
+  testingterm theme "Catppuccin Mocha"
+  testingterm theme --base Nord --background "#000000"
+`,
+  },
+  themes: {
+    summary: "List the themes testingterm knows",
+    usage: "testingterm themes [filter] [--json]",
+    body: `
+Lists dark, light and every bundled Ghostty theme. A filter keeps names that
+contain it.
+
+Examples:
+  testingterm themes
+  testingterm themes catppuccin
 `,
   },
   resize: {

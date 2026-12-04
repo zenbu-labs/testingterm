@@ -110,6 +110,17 @@ fn pattern(source: String, flags: &str) -> Result<regex_lite::Regex, String> {
     regex_lite::Regex::new(&source).map_err(|e| format!("bad regex: {e}"))
 }
 
+fn apply_theme(terminal: &mut Terminal, theme: &Theme) {
+    let mut palette = ghostty_vt::default_palette();
+    for (slot, color) in palette.iter_mut().zip(&theme.palette) {
+        *slot = ghostty_vt::RgbColor { r: color.r, g: color.g, b: color.b };
+    }
+    let _ = terminal.set_default_palette(&palette);
+    set_color(terminal, ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, theme.foreground);
+    set_color(terminal, ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, theme.background);
+    set_color(terminal, ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, theme.cursor);
+}
+
 fn param<'a>(request: &'a Value, key: &str) -> Option<&'a Value> {
     request.get(key).filter(|v| !v.is_null())
 }
@@ -123,7 +134,7 @@ impl Engine {
         let debug = std::env::var_os("TESTINGTERM_DEBUG").is_some();
         let t0 = Instant::now();
         let mark = |label: &str| if debug { eprintln!("[engine] {label} {:.2}ms", t0.elapsed().as_secs_f64() * 1000.0) };
-        let theme = config.theme.resolve();
+        let theme = config.theme.resolve()?;
         let mut painter = Painter::new(config.font_size, config.scale, config.padding);
         let metrics = painter.metrics();
         let cell = (metrics.width, metrics.height);
@@ -132,14 +143,7 @@ impl Engine {
         mark("pty");
         let mut terminal = Terminal::new(config.cols, config.rows, config.scrollback).map_err(|e| e.to_string())?;
         terminal.resize(config.cols, config.rows, cell.0, cell.1).map_err(|e| e.to_string())?;
-        let mut palette = ghostty_vt::default_palette();
-        for (slot, color) in palette.iter_mut().zip(&theme.palette) {
-            *slot = ghostty_vt::RgbColor { r: color.r, g: color.g, b: color.b };
-        }
-        let _ = terminal.set_default_palette(&palette);
-        set_color(&terminal, ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, theme.foreground);
-        set_color(&terminal, ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, theme.background);
-        set_color(&terminal, ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, theme.cursor);
+        apply_theme(&mut terminal, &theme);
         let _ = terminal.enable_kitty_graphics();
         let _ = terminal.set_kitty_source_forwarding(false);
         let writer = pty.writer.clone();
@@ -319,6 +323,15 @@ impl Engine {
             "screenshot" => self.screenshot(&request),
             "record" => self.record_op(&request),
             "profile" => self.profile_op(&request),
+            "theme" => match serde_json::from_value::<crate::config::ThemeSpec>(request.get("theme").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string()).and_then(|spec| spec.resolve()) {
+                Ok(theme) => {
+                    apply_theme(&mut self.terminal, &theme);
+                    self.theme = theme;
+                    self.version += 1;
+                    Ok(json!({ "background": self.theme.background.hex(), "foreground": self.theme.foreground.hex() }))
+                }
+                Err(error) => Err(error),
+            },
             "report" => {
                 self.reports.push(request.get("result").cloned().unwrap_or(Value::Null));
                 Ok(json!({}))
@@ -354,12 +367,15 @@ impl Engine {
                 background: self.theme.background,
                 foreground: self.theme.foreground,
                 cursor_color: self.theme.cursor,
+                cursor_text: None,
             });
             let hash = hash_screen(&screen);
             if hash != self.hash {
                 self.hash = hash;
                 self.last_change = Instant::now();
             }
+            let mut screen = screen;
+            screen.cursor_text = self.theme.cursor_text;
             self.screen = Some((self.version, screen));
         }
         &self.screen.as_ref().unwrap().1

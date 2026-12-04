@@ -96,6 +96,11 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 - `launch("a string")` runs through `sh -c` when it has shell syntax; pass an
   array to run a program directly. Use `{ isolate: true }` / `--isolate` to
   give the program an empty HOME so local config can't change results.
+- Themes: `theme: "Dracula"` (or any of Ghostty's ~600 themes by name, plus
+  `dark`/`light`), custom colors with `theme: { base: "Nord", background:
+  "#000000", palette: { 1: "#ff5555" } }`, and `term.setTheme(...)` to switch
+  while it runs. CLI: `--theme <name>` on `new` and `run`, `testingterm theme
+  <name>`, `testingterm themes [filter]`.
 - Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`,
   `Home`, `End`, `PageUp`, `PageDown`, `F1`-`F12`, `space`, characters, and
   modifiers: `ctrl+c`, `shift+Tab`, `alt+x`, `cmd+s`.

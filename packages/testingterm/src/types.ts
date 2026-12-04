@@ -1,16 +1,29 @@
+import type { GhosttyTheme } from "./themes.gen.ts";
+
+export type { GhosttyTheme };
+
 // fixme: placeholder copy
-/** Colors for the terminal. Any color left out comes from the base theme. */
+/** testingterm's own "dark" and "light", or any of Ghostty's themes by name (case and spaces don't matter). */
+export type ThemeName = "dark" | "light" | GhosttyTheme | (string & {});
+
+// fixme: placeholder copy
+/** Colors for the terminal as #rrggbb. Anything left out comes from `base`. */
 export interface ThemeColors {
   // fixme: placeholder copy
-  /** Start from the dark or light theme. Default: dark. */
-  base?: "dark" | "light";
+  /** The theme to start from. Default: dark. */
+  base?: ThemeName;
   background?: string;
   foreground?: string;
   cursor?: string;
   // fixme: placeholder copy
-  /** Up to 16 colors as #rrggbb, for ANSI colors 0-15. */
-  palette?: string[];
+  /** Color of the character under a block cursor. */
+  cursorText?: string;
+  // fixme: placeholder copy
+  /** ANSI colors: an array for 0, 1, 2, ... or an object like `{ 1: "#ff0000", 208: "#ff8700" }` for any of the 256. */
+  palette?: string[] | Record<number, string>;
 }
+
+export type Theme = ThemeName | ThemeColors;
 
 // fixme: placeholder copy
 /** When to keep a video of the terminal. */
@@ -42,8 +55,8 @@ export interface LaunchOptions {
   /** Space around the grid in points. Default: 8. */
   padding?: number;
   // fixme: placeholder copy
-  /** Default: dark. */
-  theme?: "dark" | "light" | ThemeColors;
+  /** A theme name like "Dracula" or "Catppuccin Mocha" (see `themes`), or custom colors. Default: dark. */
+  theme?: Theme;
   // fixme: placeholder copy
   /** Show the terminal in a window so a person can watch. Default: false, or true under `testingterm run --headed`. */
   headed?: boolean;

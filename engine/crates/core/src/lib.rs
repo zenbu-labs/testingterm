@@ -8,6 +8,7 @@ mod profile;
 mod pty;
 pub mod raster;
 mod screen;
+pub mod themes;
 mod transport;
 
 use std::sync::mpsc;

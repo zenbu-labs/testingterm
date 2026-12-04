@@ -42,6 +42,7 @@ export async function runCommand(args: Args): Promise<number> {
   const workers = args.number("--workers") ?? defaultWorkers();
   const grep = args.value("--grep");
   const json = args.flag("--json");
+  const theme = args.value("--theme");
   const files = args.positional();
   // fixme: placeholder copy
   if (video && !["on", "off", "retain-on-failure"].includes(video)) throw new UsageError("--video must be on, off or retain-on-failure");
@@ -53,6 +54,7 @@ export async function runCommand(args: Args): Promise<number> {
   if (video) settings.video = video as typeof settings.video;
   if (profile) settings.profile = true;
   if (timeout !== undefined) settings.timeout = timeout;
+  if (theme) settings.theme = theme;
   const targets = code ? [evalFile(code, path.join(os.tmpdir(), "testingterm", "eval"))] : files.map((f) => path.resolve(f));
   const single = targets.length === 1;
   const result = await runFiles(targets, {
