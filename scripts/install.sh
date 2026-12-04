@@ -88,6 +88,30 @@ verify "$TMP/app.tar.gz" "$APP_SHA256"
 unpack "$TMP/app.tar.gz" "$BUILD"
 ln -s "../../runtimes/$NODE" "$BUILD/runtime"
 
+if [ "$(uname -s)" = Linux ] && command -v ldd >/dev/null 2>&1; then
+  MISSING="$(ldd "$BUILD/runtime/bin/node" "$BUILD/engine/testingterm-engine" 2>/dev/null | awk '/not found/{print $1}' | sort -u)"
+  if printf '%s\n' "$MISSING" | grep -q libatomic; then
+    if [ "$(id -u)" = 0 ] && command -v apt-get >/dev/null 2>&1; then
+      # fixme: placeholder copy
+      echo "installing libatomic1, which node needs"
+      apt-get install -y -qq libatomic1 >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq libatomic1 >/dev/null 2>&1; } || true
+    elif [ "$(id -u)" = 0 ] && command -v apk >/dev/null 2>&1; then
+      apk add -q libatomic >/dev/null 2>&1 || true
+    elif [ "$(id -u)" = 0 ] && command -v dnf >/dev/null 2>&1; then
+      dnf install -y -q libatomic >/dev/null 2>&1 || true
+    fi
+    MISSING="$(ldd "$BUILD/runtime/bin/node" "$BUILD/engine/testingterm-engine" 2>/dev/null | awk '/not found/{print $1}' | sort -u)"
+  fi
+  if [ -n "$MISSING" ]; then
+    # fixme: placeholder copy
+    echo "testingterm needs these system libraries, which are missing:" >&2
+    printf '  %s\n' $MISSING >&2
+    # fixme: placeholder copy
+    echo "on Debian or Ubuntu: sudo apt-get install libatomic1" >&2
+    exit 1
+  fi
+fi
+
 "$BUILD/runtime/bin/node" "$BUILD/dist/cli/main.js" version >/dev/null
 
 OLD="$(cat "$DATA/current" 2>/dev/null || true)"

@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      force:
+        description: Republish a version that is already published
+        type: boolean
+        default: false
 
 concurrency:
   group: release
@@ -94,7 +99,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-        run: node scripts/release.ts --to r2 --engines engines --no-build --targets darwin-arm64,darwin-x64,linux-x64,linux-arm64
+        run: node scripts/release.ts --to r2 --engines engines --no-build --targets darwin-arm64,darwin-x64,linux-x64,linux-arm64 ${{ inputs.force && '--force' || '' }}
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
