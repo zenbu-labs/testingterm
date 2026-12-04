@@ -20,8 +20,6 @@ const LINES = [
   // fixme: placeholder copy
   { cmd: "testingterm profile start|stop", note: "records output timing, CPU and memory for Perfetto" },
   // fixme: placeholder copy
-  { cmd: "testingterm verify <claim>", note: "experimental: Claude Code or Codex checks the screen" },
-  // fixme: placeholder copy
   { cmd: "testingterm setup", note: "installs the skill that teaches agents to use testingterm" },
   // fixme: placeholder copy
   { cmd: "testingterm upgrade", note: "upgrades to the latest release" },

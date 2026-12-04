@@ -1,5 +1,7 @@
 import Link from "next/link";
+import Benchmarks from "./components/benchmarks";
 import Code from "./components/code";
+import InfoTip from "./components/info-tip";
 import Install from "./components/install";
 import Usage from "./components/usage";
 import { GithubMark } from "./components/icons";
@@ -27,6 +29,27 @@ $ testingterm run -e '
     await expect(t).toHaveText("package.json")
     await t.screenshot()'
 `;
+
+// fixme: placeholder copy
+const BENCHMARK_SOURCE =
+  "Each number is the median of 1,000 samples from 10 separate runs, on an Apple M4 Mac mini (32 GB, macOS 27.2) with testingterm 0.0.2.";
+
+const BENCHMARKS = [
+  // fixme: placeholder copy
+  { label: "read the screen as text", ms: 0.22 },
+  // fixme: placeholder copy
+  { label: "find text on screen", ms: 0.31 },
+  // fixme: placeholder copy
+  { label: "close a terminal", ms: 0.67 },
+  // fixme: placeholder copy
+  { label: "keypress until it's on screen", ms: 5.45 },
+  // fixme: placeholder copy
+  { label: "take a screenshot", ms: 8.79 },
+  // fixme: placeholder copy
+  { label: "launch a program until its output", ms: 28.55 },
+  // fixme: placeholder copy
+  { label: "launch, wait for output, screenshot", ms: 39.52 },
+];
 
 export default function Home() {
   return (
@@ -78,29 +101,33 @@ export default function Home() {
           </section>
 
           <section className="hairline mt-24">
-            {/* fixme: placeholder copy */}
-            <h2 className="text-[15px] font-medium tracking-[-0.01em] text-text">Write a script</h2>
-            {/* fixme: placeholder copy */}
-            <p className="mt-3 max-w-[560px] text-[13px] leading-[1.75] text-muted">
-              Assertions wait for the screen instead of sleeping, and text locators click the right cell. Run it and get
-              the results, plus every screenshot and video, in one call.
-            </p>
+            <Usage />
+          </section>
+
+          <section className="hairline mt-24">
+            <h2 className="text-[15px] font-medium tracking-[-0.01em] text-text">Solidify tests into code</h2>
             <div className="mt-5 flex flex-col gap-3">
               <Code code={SCRIPT} lang="js" title="check.mjs" />
               <Code code={RUN} lang="sh" />
               <Code code={ONE_CALL} lang="sh" />
             </div>
-            {/* fixme: placeholder copy */}
-            <p className="mt-4 max-w-[560px] text-[13px] leading-[1.75] text-muted">
-              It is fast: a trivial run that launches a program, waits for its output and takes a screenshot finishes in
-              well under 100ms.
-            </p>
           </section>
 
           <section className="hairline mt-24">
-            <Usage />
+            <h2 className="flex items-center gap-2 text-[15px] font-medium tracking-[-0.01em] text-text">
+              {/* fixme: placeholder copy */}
+              Benchmarks
+              <InfoTip
+                // fixme: placeholder copy
+                label="Where these numbers come from"
+              >
+                {BENCHMARK_SOURCE}
+              </InfoTip>
+            </h2>
+            <div className="mt-6">
+              <Benchmarks items={BENCHMARKS} />
+            </div>
           </section>
-
         </main>
 
         <footer className="hairline mt-24 flex items-center justify-between pb-12">
