@@ -1,8 +1,8 @@
 import Code from "./components/code";
+import Explainer from "./components/explainer";
 import Install from "./components/install";
 import SiteHeader from "./components/site-header";
 import Usage from "./components/usage";
-import VideoPlayer from "./components/video-player";
 import { GithubMark } from "./components/icons";
 
 const SCRIPT = `
@@ -55,10 +55,8 @@ export default function Home() {
               <span className="caret" aria-hidden />
             </span>
           </h1>
-          {/* fixme: placeholder copy */}
           <p className="mt-4 max-w-[540px] text-[13.5px] leading-[1.7] text-muted">
-            Run any CLI or TUI in a real headless terminal, press keys, click, read the screen, and get back
-            screenshots, videos and profiles. Script it in one call, or drive it step by step.
+            Let your agent test terminal apps inside its own fast headless terminal. NPM package available for usage in CI.
           </p>
 
           <div className="mt-9 w-[480px] max-w-full">
@@ -68,15 +66,9 @@ export default function Home() {
 
         <div className="rule" aria-hidden />
 
-        <Section className="py-12 sm:py-14">
-          <VideoPlayer
-            dark={{ src: "/demo-dark.mp4", poster: "/demo-dark-poster.webp", durationHint: 9.2 }}
-            light={{ src: "/demo-light.mp4", poster: "/demo-light-poster.webp", durationHint: 9.6 }}
-            ratio="1184 / 576"
-          />
-          {/* fixme: placeholder copy */}
-          <p className="mt-2 text-[12px] text-faint">This video was recorded by testingterm while the script below ran.</p>
-        </Section>
+        <div className="py-12 sm:py-14">
+          <Explainer />
+        </div>
 
         <div className="rule" aria-hidden />
 

@@ -13,8 +13,7 @@ const mono = JetBrains_Mono({
 export const metadata: Metadata = {
   metadataBase: new URL("https://testingterm.com"),
   title: "testingterm",
-  // fixme: placeholder copy
-  description: "A terminal for agents to test terminal apps: drive any CLI or TUI, read the screen, and record screenshots and videos.",
+  description: "Let your agent test terminal apps inside its own fast headless terminal. NPM package available for usage in CI.",
   twitter: {
     card: "summary_large_image",
   },

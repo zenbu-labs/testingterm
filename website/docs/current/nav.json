@@ -1,0 +1,40 @@
+[
+  {
+    "title": "Getting started",
+    "pages": [
+      { "slug": "introduction", "title": "Introduction" },
+      { "slug": "installation", "title": "Installation" },
+      { "slug": "quick-start", "title": "Quick start" }
+    ]
+  },
+  {
+    "title": "Guides",
+    "pages": [
+      { "slug": "writing-tests", "title": "Writing tests" },
+      { "slug": "driving-the-terminal", "title": "Keys, typing and mouse" },
+      { "slug": "waiting-and-assertions", "title": "Waiting and assertions" },
+      { "slug": "artifacts", "title": "Screenshots, video, profiles" },
+      { "slug": "step-by-step", "title": "Step by step from the CLI" },
+      { "slug": "themes", "title": "Themes" },
+      { "slug": "capabilities", "title": "Terminal capabilities" },
+      { "slug": "ci", "title": "Running in CI" },
+      { "slug": "agents", "title": "Using it from an agent" }
+    ]
+  },
+  {
+    "title": "Experimental",
+    "pages": [
+      { "slug": "verify", "title": "AI checks (verify)", "badge": "beta" },
+      { "slug": "headed", "title": "Headed mode", "badge": "beta" }
+    ]
+  },
+  {
+    "title": "Reference",
+    "pages": [
+      { "slug": "library-api", "title": "Library API" },
+      { "slug": "cli", "title": "CLI" },
+      { "slug": "environment-variables", "title": "Environment variables" },
+      { "slug": "changelog", "title": "Changelog" }
+    ]
+  }
+]
