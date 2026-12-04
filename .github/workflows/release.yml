@@ -106,7 +106,7 @@ jobs:
               echo "$name@${{ steps.version.outputs.version }} is already on npm"
               continue
             fi
-            npm publish "$dir" --provenance --access public
+            npm publish "$dir" --access public
           done < out/npm-dirs.txt
       - name: GitHub release
         if: github.ref_type == 'tag'
