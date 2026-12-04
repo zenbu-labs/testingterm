@@ -609,3 +609,49 @@ export const GHOSTTY_THEMES = [
 ] as const;
 
 export type GhosttyTheme = (typeof GHOSTTY_THEMES)[number];
+
+export const REX_THEMES = [
+  "Abyssal Trench",
+  "Alpine Milk",
+  "Basalt Shore",
+  "Buttercream Diner",
+  "Cathode Amber",
+  "Charcoal Atelier",
+  "Cinder Peak",
+  "Coastal Linen",
+  "Cobalt Foundry",
+  "Ember Hollow",
+  "Glacier Mint",
+  "Heliotrope Haze",
+  "Ink Meridian",
+  "Ivory Gallery",
+  "Juniper Smoke",
+  "Lavender Postcard",
+  "Merino Dark",
+  "Merino Light",
+  "Midnight Tundra",
+  "Misty Forest",
+  "Moss Cathedral",
+  "Neon Arcade",
+  "Newsprint Fog",
+  "Nocturne Rose",
+  "Orchard Breeze",
+  "Oxblood Library",
+  "Peach Veranda",
+  "Petrol Lagoon",
+  "Phosphor Archive",
+  "Polar Aurora",
+  "Porcelain Morning",
+  "Roasted Umber",
+  "Saffron Nightfall",
+  "Silver Point Dark",
+  "Silver Point Light",
+  "Sonoran Dusk",
+  "Static Noir",
+  "Sunlit Parchment",
+  "Terracotta Noon",
+  "Velvet Dusk",
+  "Whitby Bay"
+] as const;
+
+export type RexTheme = (typeof REX_THEMES)[number];

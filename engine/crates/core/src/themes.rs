@@ -1,6 +1,22 @@
 use crate::config::{Rgb, Theme};
 
 static GHOSTTY: &str = include_str!("../../../themes/ghostty.tsv");
+static REX: &str = include_str!("../../../themes/rex.tsv");
+
+fn tables(name: &str) -> (Vec<&'static str>, &str) {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("rex:") {
+        (vec![REX], &name[4..])
+    } else if lower.starts_with("ghostty:") {
+        (vec![GHOSTTY], &name[8..])
+    } else {
+        (vec![GHOSTTY, REX], name)
+    }
+}
+
+fn lines<'a>(tables: &'a [&'static str]) -> impl Iterator<Item = &'static str> + 'a {
+    tables.iter().flat_map(|t| t.lines())
+}
 
 fn normalize(name: &str) -> String {
     name.chars().filter(|c| c.is_alphanumeric() || *c == '+').flat_map(char::to_lowercase).collect()
@@ -25,7 +41,7 @@ fn parse(line: &str) -> Option<(&str, Theme)> {
 }
 
 pub fn names() -> impl Iterator<Item = &'static str> {
-    GHOSTTY.lines().filter_map(|line| line.split('\t').next())
+    GHOSTTY.lines().chain(REX.lines()).filter_map(|line| line.split('\t').next())
 }
 
 pub fn find(name: &str) -> Result<Theme, String> {
@@ -34,9 +50,12 @@ pub fn find(name: &str) -> Result<Theme, String> {
         "light" => return Ok(Theme::light()),
         _ => {}
     }
+    let (tables, name) = tables(name);
     let wanted = normalize(name);
-    let exact = GHOSTTY.lines().filter_map(parse).find(|(n, _)| *n == name);
-    if let Some((_, theme)) = exact.or_else(|| GHOSTTY.lines().filter_map(parse).find(|(n, _)| normalize(n) == wanted)) {
+    let id_of = |line: &str| line.split('\t').nth(6).map(normalize);
+    let exact = lines(&tables).filter_map(parse).find(|(n, _)| *n == name);
+    let loose = || lines(&tables).find(|line| line.split('\t').next().map(normalize).as_deref() == Some(wanted.as_str()) || id_of(line).as_deref() == Some(wanted.as_str())).and_then(parse);
+    if let Some((_, theme)) = exact.or_else(loose) {
         return Ok(theme);
     }
     let close: Vec<&str> = names().filter(|n| normalize(n).contains(&wanted) || wanted.contains(&normalize(n))).take(5).collect();

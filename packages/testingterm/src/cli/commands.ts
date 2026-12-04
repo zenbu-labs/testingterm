@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { connectSocket, type Connection, type EngineConfig, type Reply } from "../engine.ts";
 import { DESCRIBE_HEADER, describe, findInstance, listInstances, newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
 import { STATE_DIR, engineBinary } from "../paths.ts";
+import { syncTheme } from "../sync.ts";
 import type { Args } from "./args.ts";
 import { UsageError } from "./args.ts";
 
@@ -74,7 +75,9 @@ async function newCommand(args: Args): Promise<number> {
       return [pair.slice(0, at), pair.slice(at + 1)];
     }),
   );
-  const theme = args.value("--theme") ?? "dark";
+  const requested = args.value("--theme") ?? process.env.TESTINGTERM_THEME ?? "dark";
+  const synced = syncTheme(requested);
+  const theme = synced?.theme ?? requested;
   const headed = args.flag("--headed");
   const record = args.optional("--record");
   const profile = args.optional("--profile");
@@ -96,7 +99,7 @@ async function newCommand(args: Args): Promise<number> {
     env,
     cols,
     rows,
-    fontSize: 13,
+    fontSize: synced?.fontSize ?? 13,
     scale: 2,
     padding: 8,
     theme,
@@ -489,7 +492,7 @@ async function themeCommand(args: Args): Promise<number> {
   const theme = Object.keys(custom).length || base ? { base: base ?? name, ...custom } : name;
   // fixme: placeholder copy
   if (!theme) throw new UsageError("needs a theme name (testingterm themes lists them) or colors like --background #000000");
-  const reply = await call(args, "theme", { theme });
+  const reply = await call(args, "theme", { theme: syncTheme(theme)?.theme ?? theme });
   // fixme: placeholder copy
   print(`theme set (background ${reply.background}, foreground ${reply.foreground})`);
   return 0;
@@ -498,8 +501,8 @@ async function themeCommand(args: Args): Promise<number> {
 async function themesCommand(args: Args): Promise<number> {
   const json = args.flag("--json");
   const filter = args.positional().join(" ").toLowerCase();
-  const { GHOSTTY_THEMES } = await import("../themes.gen.ts");
-  const names = ["dark", "light", ...GHOSTTY_THEMES].filter((name) => name.toLowerCase().includes(filter));
+  const { GHOSTTY_THEMES, REX_THEMES } = await import("../themes.gen.ts");
+  const names = ["dark", "light", "ghostty", "rex", ...GHOSTTY_THEMES, ...REX_THEMES].filter((name) => name.toLowerCase().includes(filter));
   if (json) print(names);
   // fixme: placeholder copy
   else print(names.length ? names.join("\n") : `no theme matches "${filter}"`);

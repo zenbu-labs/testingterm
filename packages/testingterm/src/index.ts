@@ -13,7 +13,7 @@ export { EngineError } from "./errors.ts";
 export type * from "./types.ts";
 // fixme: placeholder copy
 /** Every Ghostty theme name you can pass as `theme`, besides "dark" and "light". */
-export { GHOSTTY_THEMES as themes } from "./themes.gen.ts";
+export { GHOSTTY_THEMES as ghosttyThemes, REX_THEMES as rexThemes } from "./themes.gen.ts";
 
 // fixme: placeholder copy
 /**

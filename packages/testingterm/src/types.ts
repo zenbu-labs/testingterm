@@ -1,10 +1,13 @@
-import type { GhosttyTheme } from "./themes.gen.ts";
+import type { GhosttyTheme, RexTheme } from "./themes.gen.ts";
 
-export type { GhosttyTheme };
+export type { GhosttyTheme, RexTheme };
 
 // fixme: placeholder copy
-/** testingterm's own "dark" and "light", or any of Ghostty's themes by name (case and spaces don't matter). */
-export type ThemeName = "dark" | "light" | GhosttyTheme | (string & {});
+/**
+ * testingterm's own "dark" and "light", any Ghostty or Rex theme by name (case and spaces don't matter),
+ * or "ghostty" / "rex" to use the theme your Ghostty config or Rex settings pick (add ":light" or ":dark" to choose one side).
+ */
+export type ThemeName = "dark" | "light" | "ghostty" | "ghostty:light" | "ghostty:dark" | "rex" | "rex:light" | "rex:dark" | GhosttyTheme | RexTheme | (string & {});
 
 // fixme: placeholder copy
 /** Colors for the terminal as #rrggbb. Anything left out comes from `base`. */

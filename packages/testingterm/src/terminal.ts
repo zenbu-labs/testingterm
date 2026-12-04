@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { currentScope, safeName, settings, type Scope } from "./context.ts";
 import { EngineError, startEngine, type Connection, type Engine, type EngineConfig, type Reply } from "./engine.ts";
 import { newId, removeInstance, socketPath, writeInstance } from "./instances.ts";
+import { syncTheme } from "./sync.ts";
 import { Locator, type TextQuery } from "./locator.ts";
 import type {
   Box,
@@ -103,16 +104,18 @@ export class Terminal {
     this.recordingPath = record ?? null;
     const profile = typeof options.profile === "string" ? path.resolve(options.profile) : options.profile || settings.profile ? this.file("profile.json") : undefined;
     const headed = options.headed ?? settings.headed;
+    const requested = options.theme ?? settings.theme ?? "dark";
+    const synced = syncTheme(requested);
     const config: EngineConfig = {
       command: this.command,
       cwd: options.cwd ? path.resolve(options.cwd) : process.cwd(),
       env,
       cols: options.cols ?? 100,
       rows: options.rows ?? 30,
-      fontSize: options.fontSize ?? 13,
+      fontSize: options.fontSize ?? synced?.fontSize ?? 13,
       scale: options.scale ?? 2,
       padding: options.padding ?? 8,
-      theme: options.theme ?? settings.theme ?? "dark",
+      theme: synced?.theme ?? requested,
       headed,
       stdio: true,
       listen: socketPath(this.id),
@@ -411,7 +414,7 @@ export class Terminal {
   // fixme: placeholder copy
   /** Switch to another theme while the program runs: a name like "Dracula", or colors like `{ base: "Nord", background: "#000000" }`. */
   async setTheme(theme: Theme): Promise<void> {
-    await this.act("theme", { theme }, `theme ${typeof theme === "string" ? theme : JSON.stringify(theme)}`);
+    await this.act("theme", { theme: syncTheme(theme)?.theme ?? theme }, `theme ${typeof theme === "string" ? theme : JSON.stringify(theme)}`);
   }
 
   // fixme: placeholder copy

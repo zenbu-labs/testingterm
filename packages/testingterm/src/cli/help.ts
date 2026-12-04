@@ -49,7 +49,7 @@ Options:
   --size <cols>x<rows>  Grid size (default 100x30)
   --cwd <dir>           Working directory (default the current one)
   --env KEY=VALUE       Extra environment variable (repeatable)
-  --theme <name>        dark, light, or any Ghostty theme (testingterm themes)
+  --theme <name>        dark, light, ghostty, rex, or any theme from testingterm themes
   --headed              Show the terminal in a window
   --record [file]       Record a video from the start
   --profile [file]      Record a profile from the start
@@ -220,12 +220,16 @@ https://ui.perfetto.dev.
     summary: "Switch a running terminal to another theme",
     usage: "testingterm theme [--id <id>] <name>\n       testingterm theme [--id <id>] [--base <name>] [--background <#hex>] [--foreground <#hex>] [--cursor <#hex>] [--cursor-text <#hex>]",
     body: `
-Applies a theme right away: dark, light, or any of Ghostty's themes by name
-(case and spaces don't matter). Pass colors to override parts of a theme.
+Applies a theme right away: dark, light, or any Ghostty or Rex theme by name
+(case and spaces don't matter). "ghostty" and "rex" use the theme your
+Ghostty config or Rex settings pick (add :light or :dark to choose a side).
+Pass colors to override parts of a theme.
 
 Examples:
   testingterm theme Dracula
   testingterm theme "Catppuccin Mocha"
+  testingterm theme ghostty
+  testingterm theme rex:light
   testingterm theme --base Nord --background "#000000"
 `,
   },
@@ -233,8 +237,8 @@ Examples:
     summary: "List the themes testingterm knows",
     usage: "testingterm themes [filter] [--json]",
     body: `
-Lists dark, light and every bundled Ghostty theme. A filter keeps names that
-contain it.
+Lists dark, light, ghostty, rex and every bundled Ghostty and Rex theme. A
+filter keeps names that contain it.
 
 Examples:
   testingterm themes
