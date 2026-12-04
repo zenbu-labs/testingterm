@@ -504,7 +504,4 @@ export class Terminal {
     return this.recordingPath;
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
-    await this.close();
-  }
 }

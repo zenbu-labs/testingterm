@@ -36,8 +36,17 @@ function newer(a: string, b: string): boolean {
   return false;
 }
 
+async function get(url: string): Promise<Response> {
+  try {
+    return await fetch(url);
+  } catch (error) {
+    // fixme: placeholder copy
+    throw new Error(`could not reach ${url}: ${(error as Error).cause instanceof Error ? ((error as Error).cause as Error).message : (error as Error).message}`);
+  }
+}
+
 export async function latest(): Promise<Release | null> {
-  const response = await fetch(`${RELEASES_URL}/v1/${CHANNEL}/latest.json`);
+  const response = await get(`${RELEASES_URL}/v1/${CHANNEL}/latest.json`);
   if (response.status === 404) return null;
   // fixme: placeholder copy
   if (!response.ok) throw new Error(`could not check for updates: ${response.status} ${response.statusText}`);
@@ -45,7 +54,7 @@ export async function latest(): Promise<Release | null> {
 }
 
 async function download(bundle: Bundle, name: string): Promise<string> {
-  const response = await fetch(`${RELEASES_URL}/${bundle.file}`);
+  const response = await get(`${RELEASES_URL}/${bundle.file}`);
   // fixme: placeholder copy
   if (!response.ok || !response.body) throw new Error(`download failed: ${response.status} ${response.statusText}`);
   fs.mkdirSync(installPaths.downloads, { recursive: true });

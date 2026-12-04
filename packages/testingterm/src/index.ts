@@ -9,7 +9,7 @@ export { expect, AssertionError } from "./expect.ts";
 export type { TerminalAssertions, LocatorAssertions, ValueAssertions } from "./expect.ts";
 export { test } from "./runner.ts";
 export type { TestContext, TestOptions, TestFunction, TestResult, RunResult } from "./runner.ts";
-export { EngineError } from "./engine.ts";
+export { EngineError } from "./errors.ts";
 export type * from "./types.ts";
 
 // fixme: placeholder copy

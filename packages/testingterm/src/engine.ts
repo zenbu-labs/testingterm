@@ -1,7 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import net from "node:net";
 
+import { EngineError } from "./errors.ts";
 import { engineBinary } from "./paths.ts";
+
+export { EngineError };
 
 export interface EngineConfig {
   command: string[];
@@ -25,14 +28,6 @@ export interface EngineConfig {
   title?: string;
 }
 
-export class EngineError extends Error {
-  readonly screen: string | undefined;
-  constructor(message: string, screen?: string) {
-    super(message);
-    this.name = "EngineError";
-    this.screen = screen;
-  }
-}
 
 export type Reply = Record<string, unknown> & { ok?: boolean; error?: string; screen?: string };
 

@@ -35,7 +35,7 @@ const { values } = parseArgs({
     base: { type: "string" },
     engines: { type: "string" },
     channel: { type: "string" },
-    node: { type: "string", default: "26.14.0" },
+    node: { type: "string", default: "24.23.0" },
     targets: { type: "string" },
     build: { type: "boolean", default: true },
     force: { type: "boolean", default: false },
