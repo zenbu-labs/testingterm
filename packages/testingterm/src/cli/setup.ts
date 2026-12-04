@@ -95,7 +95,7 @@ export async function setupCommand(args: Args): Promise<number> {
   }
   const { agents, kept } = linkSkill();
   // fixme: placeholder copy
-  process.stdout.write(`installed the testingterm skill${agents.length ? ` for ${agents.join(", ")}` : ""} and in ~/.agents/skills\n`);
+  process.stdout.write(`installed the testingterm skill ${agents.length ? `for ${agents.join(", ")} and ` : ""}in ~/.agents/skills\n`);
   for (const file of kept) {
     // fixme: placeholder copy
     process.stdout.write(`left ${file} alone because it is not a link testingterm made\n`);
