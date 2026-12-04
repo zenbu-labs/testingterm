@@ -100,14 +100,10 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: node scripts/release.ts --to r2 --engines engines --no-build --targets darwin-arm64,darwin-x64,linux-x64,linux-arm64 ${{ inputs.force && '--force' || '' }}
+      - name: npm with trusted publishing
+        run: npm install -g npm@^11.5.1
       - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "NPM_TOKEN is not set; skipping npm" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           node scripts/npm-packages.ts --engines engines --targets darwin-arm64,darwin-x64,linux-x64,linux-arm64 > out/npm-dirs.txt
           while read -r dir; do
             name="$(node -p "require('$dir/package.json').name")"
