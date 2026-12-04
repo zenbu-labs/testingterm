@@ -9,7 +9,7 @@ testingterm runs on macOS and Linux, on both arm64 and x64. Windows is not suppo
 ## Install the CLI
 
 ```sh
-$ curl -fsSL https://testingterm.com/install | sh
+$ curl -fsSL https://testingterm.sh/install | sh
 ```
 
 The installer downloads its own Node runtime and the engine into `~/.local/share/testingterm`, puts a `testingterm` command in `~/.local/bin`, and offers to install the agent skill. It needs only `curl` and `tar`. On minimal Linux images it also installs `libatomic1` when it runs as root.

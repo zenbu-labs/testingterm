@@ -127,7 +127,7 @@ DATA="$DATA"
 BUILD="\$DATA/builds/\$(cat "\$DATA/current" 2>/dev/null)"
 if [ ! -x "\$BUILD/runtime/bin/node" ]; then
   # fixme: placeholder copy
-  echo "testingterm isn't installed properly. Reinstall it: curl -fsSL https://testingterm.com/install | sh" >&2
+  echo "testingterm isn't installed properly. Reinstall it: curl -fsSL https://testingterm.sh/install | sh" >&2
   exit 1
 fi
 export TESTINGTERM_CHANNEL="\${TESTINGTERM_CHANNEL-$CHANNEL}"

@@ -122,5 +122,5 @@ jobs:
       - name: Summary
         run: |
           echo "### testingterm ${{ steps.version.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
-          echo 'curl -fsSL https://testingterm.com/install | sh' >> "$GITHUB_STEP_SUMMARY"
+          echo 'curl -fsSL https://testingterm.sh/install | sh' >> "$GITHUB_STEP_SUMMARY"
           echo 'npm install -g testingterm' >> "$GITHUB_STEP_SUMMARY"

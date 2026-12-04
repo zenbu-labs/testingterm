@@ -17,7 +17,7 @@ This links the testingterm skill into Claude Code, Codex, Cursor and Gemini (whe
 Or paste this into your agent:
 
 ```text
-Install testingterm (curl -fsSL https://testingterm.com/install | sh), run `testingterm setup --yes` to add its skill, then use it to test this project's terminal app and show me the video it records.
+Install testingterm (curl -fsSL https://testingterm.sh/install | sh), run `testingterm setup --yes` to add its skill, then use it to test this project's terminal app and show me the video it records.
 ```
 
 ## Two ways agents use it

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { CheckIcon, CopyIcon } from "./icons";
 
-const CURL = "curl -fsSL https://testingterm.com/install | sh";
+const CURL = "curl -fsSL https://testingterm.sh/install | sh";
 const NPM = "npm i -g testingterm";
 
 const TABS = [
