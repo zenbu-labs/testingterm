@@ -178,7 +178,8 @@ export async function release() {
   const result: Release = { version, channel, node, publishedAt: new Date().toISOString(), targets: {} };
   for (const { target, engines } of targets) {
     const appFile = appTarball(app, version, target, engines);
-    const appBundle = await upload(store, `builds/${version}/${path.basename(appFile)}`, appFile);
+    const digest = sha256(fs.readFileSync(appFile)).slice(0, 12);
+    const appBundle = await upload(store, `builds/${version}/${digest}/${path.basename(appFile)}`, appFile);
     const sidecar = `runtimes/${node}/node-${node}-${target}.json`;
     const existing = await store.get(sidecar);
     let runtime: Bundle;
