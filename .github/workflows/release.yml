@@ -1,0 +1,121 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-latest
+            rust: aarch64-apple-darwin
+          - target: darwin-x64
+            runner: macos-latest
+            rust: x86_64-apple-darwin
+          - target: linux-x64
+            runner: ubuntu-22.04
+            rust: x86_64-unknown-linux-gnu
+          - target: linux-arm64
+            runner: ubuntu-22.04-arm
+            rust: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+          key: ${{ matrix.rust }}
+      - name: Build the engine
+        run: cargo build --release --locked --manifest-path engine/Cargo.toml --target ${{ matrix.rust }} -p testingterm-engine -p testingterm-engine-headed
+      - name: Collect binaries
+        run: |
+          mkdir -p "out/engines/${{ matrix.target }}"
+          cp engine/target/${{ matrix.rust }}/release/testingterm-engine engine/target/${{ matrix.rust }}/release/testingterm-engine-headed "out/engines/${{ matrix.target }}/"
+      - name: Check the engine starts
+        if: matrix.target != 'darwin-x64'
+        run: out/engines/${{ matrix.target }}/testingterm-engine --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engines-${{ matrix.target }}
+          path: out/engines/${{ matrix.target }}
+          if-no-files-found: error
+
+  publish:
+    needs: engine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter testingterm build
+      - id: version
+        name: Check the tag matches the package version
+        run: |
+          VERSION="$(node -p 'require("./packages/testingterm/package.json").version')"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$VERSION" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match packages/testingterm version $VERSION" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: engines-*
+          path: engines
+      - name: Lay out engines by target
+        run: for dir in engines/engines-*; do mv "$dir" "engines/${dir#engines/engines-}"; done
+      - name: Publish the installer and tarballs to R2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: node scripts/release.ts --to r2 --engines engines --no-build --targets darwin-arm64,darwin-x64,linux-x64,linux-arm64
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          node scripts/npm-packages.ts --engines engines --targets darwin-arm64,darwin-x64,linux-x64,linux-arm64 > out/npm-dirs.txt
+          while read -r dir; do
+            name="$(node -p "require('$dir/package.json').name")"
+            if npm view "$name@${{ steps.version.outputs.version }}" version >/dev/null 2>&1; then
+              echo "$name@${{ steps.version.outputs.version }} is already on npm"
+              continue
+            fi
+            npm publish "$dir" --provenance --access public
+          done < out/npm-dirs.txt
+      - name: GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "${GITHUB_REF_NAME}" out/pack/testingterm-*.tar.gz --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag
+      - name: Summary
+        run: |
+          echo "### testingterm ${{ steps.version.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+          echo 'curl -fsSL https://testingterm.com/install | sh' >> "$GITHUB_STEP_SUMMARY"
+          echo 'npm install -g testingterm' >> "$GITHUB_STEP_SUMMARY"

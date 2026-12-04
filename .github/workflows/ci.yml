@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v*"]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm engine
+      - run: pnpm --filter testingterm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Smoke test a launch, a wait, a screenshot and a video
+        working-directory: ${{ runner.temp }}
+        run: |
+          node "$GITHUB_WORKSPACE/packages/testingterm/dist/cli/main.js" run --video on -e '
+            const t = launch("echo hello from ci");
+            await expect(t).toHaveText("hello from ci");
+            const shot = await t.screenshot();
+            if (shot.width < 100) throw new Error("bad screenshot");
+          '
