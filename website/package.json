@@ -7,7 +7,6 @@
     "build": "node scripts/docs.mjs check && next build",
     "start": "next start",
     "lint": "eslint",
-    "demo": "node ../packages/testingterm/dist/cli/main.js run demo/capture.mjs",
     "docs:check": "node scripts/docs.mjs check",
     "docs:release": "node scripts/docs.mjs release"
   },

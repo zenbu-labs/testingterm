@@ -1,7 +1,6 @@
 engine
 .claude
 skill
-website/demo/out
 **/node_modules
 **/.next
 **/target

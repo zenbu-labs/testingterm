@@ -2,34 +2,36 @@
 
 :root {
   color-scheme: dark;
-  --bg: #0c0c0d;
-  --panel: #121214;
-  --panel2: #17171a;
-  --border: #26262a;
-  --border-soft: #1e1e21;
-  --text: #ededf0;
-  --text2: #b8b8c0;
-  --muted: #82828c;
-  --faint: #5a5a63;
+  --bg: #0a0a0a;
+  --panel: #0d0d0d;
+  --panel2: #141414;
+  --border: #262626;
+  --border-soft: #222222;
+  --text: #f5f5f5;
+  --text2: #d4d4d4;
+  --muted: #8a8a8a;
+  --faint: #555555;
   --ok: #39c5cf;
-  --line: rgba(255, 255, 255, 0.055);
+  --line: rgba(255, 255, 255, 0.05);
+  --line-strong: rgba(255, 255, 255, 0.08);
   --radius: 6px;
 }
 
 @media (prefers-color-scheme: light) {
   :root {
     color-scheme: light;
-    --bg: #fbfbfa;
-    --panel: #f4f4f2;
-    --panel2: #eeeeec;
-    --border: #dededa;
-    --border-soft: #e8e8e4;
-    --text: #17171a;
-    --text2: #45454c;
-    --muted: #74747d;
-    --faint: #9a9aa2;
+    --bg: #fafafa;
+    --panel: #f1f1f1;
+    --panel2: #ebebeb;
+    --border: #d9d9d9;
+    --border-soft: #e4e4e4;
+    --text: #111111;
+    --text2: #333333;
+    --muted: #757575;
+    --faint: #9a9a9a;
     --ok: #1b7c83;
-    --line: rgba(0, 0, 0, 0.07);
+    --line: rgba(0, 0, 0, 0.06);
+    --line-strong: rgba(0, 0, 0, 0.1);
   }
 }
 
@@ -266,33 +268,45 @@ pre {
   color: var(--muted);
 }
 
-:root {
-  --term-fg: #e4e4e7;
+
+.rails {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
 }
-@media (prefers-color-scheme: light) {
-  :root {
-    --term-fg: #1f2328;
-  }
+.rails > div {
+  position: relative;
+  max-width: 720px;
+  height: 100%;
+  margin: 0 auto;
+}
+.rails > div::before,
+.rails > div::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line-strong);
+}
+.rails > div::before {
+  left: 0;
+}
+.rails > div::after {
+  right: 0;
 }
 
-.explainer-grid {
-  font-size: calc(100cqw / 72 / 0.6);
-  line-height: 1.5;
-  letter-spacing: 0;
-  font-variant-ligatures: none;
+.hairline {
+  position: relative;
 }
-
-.explainer-caption {
-  animation: explainer-caption 360ms ease-out;
-}
-@keyframes explainer-caption {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .explainer-caption {
-    animation: none;
-  }
+.hairline::before {
+  content: "";
+  position: absolute;
+  top: -48px;
+  left: 50%;
+  width: 100vw;
+  height: 1px;
+  transform: translateX(-50%);
+  background: var(--line);
 }
