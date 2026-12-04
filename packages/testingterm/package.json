@@ -23,7 +23,7 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "testingterm": "./dist/cli/main.js"
+    "testingterm": "dist/cli/main.js"
   },
   "files": [
     "dist",
