@@ -14,5 +14,4 @@ zig-out/
 *.tsbuildinfo
 .DS_Store
 .claude/
-||||||| 5d31b38
 .vercel
