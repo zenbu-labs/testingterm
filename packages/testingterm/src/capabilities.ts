@@ -1,7 +1,8 @@
 import type { Capabilities, CapabilityPreset, CapabilitiesOption } from "./types.ts";
 
-const FULL: Required<Omit<Capabilities, "preset">> = {
-  term: "xterm-256color",
+export type ResolvedCapabilities = Required<Omit<Capabilities, "preset" | "term">> & { term?: string };
+
+const FULL: ResolvedCapabilities = {
   colors: "truecolor",
   mouse: true,
   bracketedPaste: true,
@@ -41,7 +42,7 @@ const PRESETS: Record<CapabilityPreset, Partial<Capabilities>> = {
 
 export const CAPABILITY_PRESETS = Object.keys(PRESETS) as CapabilityPreset[];
 
-export function resolveCapabilities(option: CapabilitiesOption | undefined): Required<Omit<Capabilities, "preset">> {
+export function resolveCapabilities(option: CapabilitiesOption | undefined): ResolvedCapabilities {
   if (option === undefined) return { ...FULL };
   const spec: Capabilities = typeof option === "string" ? { preset: option } : option;
   const preset = spec.preset ?? "full";
@@ -49,5 +50,5 @@ export function resolveCapabilities(option: CapabilitiesOption | undefined): Req
   if (!(preset in PRESETS)) throw new Error(`unknown capabilities preset "${preset}" (${CAPABILITY_PRESETS.join(", ")})`);
   const { preset: _, ...overrides } = spec;
   const defined = Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined));
-  return { ...FULL, ...PRESETS[preset], ...defined } as Required<Omit<Capabilities, "preset">>;
+  return { ...FULL, ...PRESETS[preset], ...defined } as ResolvedCapabilities;
 }
