@@ -20,6 +20,8 @@ function appearance(): "light" | "dark" {
 }
 
 function ghosttyDirs(): string[] {
+  const override = process.env.TESTINGTERM_GHOSTTY_CONFIG_DIRS;
+  if (override) return override.split(path.delimiter).filter(Boolean);
   const xdg = process.env.XDG_CONFIG_HOME && path.isAbsolute(process.env.XDG_CONFIG_HOME) ? process.env.XDG_CONFIG_HOME : path.join(os.homedir(), ".config");
   const dirs = [path.join(xdg, "ghostty")];
   if (process.platform === "darwin") dirs.push(path.join(os.homedir(), "Library", "Application Support", "com.mitchellh.ghostty"));

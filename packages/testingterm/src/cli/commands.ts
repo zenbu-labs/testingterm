@@ -7,7 +7,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { connectSocket, type Connection, type EngineConfig, type Reply } from "../engine.ts";
 import { DESCRIBE_HEADER, describe, findInstance, listInstances, newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
 import { STATE_DIR, engineBinary } from "../paths.ts";
+import { resolveCapabilities } from "../capabilities.ts";
 import { syncTheme } from "../sync.ts";
+import type { Capabilities } from "../types.ts";
 import type { Args } from "./args.ts";
 import { UsageError } from "./args.ts";
 
@@ -58,6 +60,39 @@ function parseSize(size: string | undefined): { cols: number; rows: number } {
   return { cols: Number(match[1]), rows: Number(match[2]) };
 }
 
+const FEATURES: Record<string, keyof Capabilities> = {
+  mouse: "mouse",
+  "bracketed-paste": "bracketedPaste",
+  "focus-events": "focusEvents",
+  "synchronized-output": "synchronizedOutput",
+  "alternate-screen": "alternateScreen",
+  "kitty-keyboard": "kittyKeyboard",
+  "kitty-graphics": "kittyGraphics",
+  clipboard: "clipboard",
+  hyperlinks: "hyperlinks",
+  title: "title",
+  graphemes: "graphemes",
+};
+
+export function capabilitiesFrom(args: Args) {
+  const preset = args.value("--capabilities") ?? process.env.TESTINGTERM_CAPABILITIES;
+  const spec: Record<string, unknown> = { preset };
+  for (const [flag, value] of [["--disable", false], ["--enable", true]] as const) {
+    for (const list of args.values(flag)) {
+      for (const name of list.split(",").map((n) => n.trim()).filter(Boolean)) {
+        // fixme: placeholder copy
+        if (!FEATURES[name]) throw new UsageError(`unknown feature "${name}" (${Object.keys(FEATURES).join(", ")})`);
+        spec[FEATURES[name]] = value;
+      }
+    }
+  }
+  const colors = args.value("--colors");
+  if (colors) spec.colors = /^\d+$/.test(colors) ? Number(colors) : colors;
+  const term = args.value("--term");
+  if (term) spec.term = term;
+  return resolveCapabilities(spec as Capabilities);
+}
+
 function commandOf(passthrough: string[]): string[] {
   if (passthrough.length === 1 && /\s/.test(passthrough[0])) return ["/bin/sh", "-c", passthrough[0]];
   return passthrough;
@@ -82,6 +117,7 @@ async function newCommand(args: Args): Promise<number> {
   const record = args.optional("--record");
   const profile = args.optional("--profile");
   const isolate = args.flag("--isolate");
+  const capabilities = capabilitiesFrom(args);
   const json = args.flag("--json");
   args.positional();
   const command = commandOf(args.passthrough);
@@ -113,6 +149,7 @@ async function newCommand(args: Args): Promise<number> {
     keepAlive: true,
     cursor: true,
     title: name ? `testingterm — ${name}` : undefined,
+    capabilities,
   };
   const logs = path.join(STATE_DIR, "logs");
   fs.mkdirSync(logs, { recursive: true });

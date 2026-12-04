@@ -26,6 +26,7 @@ export interface EngineConfig {
   keepAlive: boolean;
   cursor: boolean;
   title?: string;
+  capabilities?: unknown;
 }
 
 

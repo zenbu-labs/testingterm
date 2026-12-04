@@ -1,0 +1,53 @@
+import type { Capabilities, CapabilityPreset, CapabilitiesOption } from "./types.ts";
+
+const FULL: Required<Omit<Capabilities, "preset">> = {
+  term: "xterm-256color",
+  colors: "truecolor",
+  mouse: true,
+  bracketedPaste: true,
+  focusEvents: true,
+  synchronizedOutput: true,
+  alternateScreen: true,
+  kittyKeyboard: true,
+  kittyGraphics: true,
+  clipboard: true,
+  hyperlinks: true,
+  title: true,
+  graphemes: true,
+};
+
+const PRESETS: Record<CapabilityPreset, Partial<Capabilities>> = {
+  full: {},
+  xterm: { kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, graphemes: false },
+  "apple-terminal": { colors: 256, kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, clipboard: false, hyperlinks: false, graphemes: false },
+  tmux: { term: "tmux-256color", kittyKeyboard: false, kittyGraphics: false, graphemes: false },
+  basic: { term: "xterm", colors: 16, kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, bracketedPaste: false, focusEvents: false, clipboard: false, hyperlinks: false, graphemes: false },
+  dumb: {
+    term: "dumb",
+    colors: "none",
+    mouse: false,
+    bracketedPaste: false,
+    focusEvents: false,
+    synchronizedOutput: false,
+    alternateScreen: false,
+    kittyKeyboard: false,
+    kittyGraphics: false,
+    clipboard: false,
+    hyperlinks: false,
+    title: false,
+    graphemes: false,
+  },
+};
+
+export const CAPABILITY_PRESETS = Object.keys(PRESETS) as CapabilityPreset[];
+
+export function resolveCapabilities(option: CapabilitiesOption | undefined): Required<Omit<Capabilities, "preset">> {
+  if (option === undefined) return { ...FULL };
+  const spec: Capabilities = typeof option === "string" ? { preset: option } : option;
+  const preset = spec.preset ?? "full";
+  // fixme: placeholder copy
+  if (!(preset in PRESETS)) throw new Error(`unknown capabilities preset "${preset}" (${CAPABILITY_PRESETS.join(", ")})`);
+  const { preset: _, ...overrides } = spec;
+  const defined = Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined));
+  return { ...FULL, ...PRESETS[preset], ...defined } as Required<Omit<Capabilities, "preset">>;
+}

@@ -38,8 +38,12 @@ impl Pty {
         if let Some(cwd) = cwd {
             command.cwd(cwd);
         }
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
+        for (key, value) in config.capabilities.env() {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            }
+        }
         command.env("TERM_PROGRAM", "testingterm");
         command.env_remove("TERMINFO");
         if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {

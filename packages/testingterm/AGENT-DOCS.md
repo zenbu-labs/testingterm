@@ -13,6 +13,8 @@ Paths are relative to `packages/testingterm/`. Public exports: `src/index.ts`. E
 | `src/expect.ts` | `expect()`: retrying assertions for terminals and locators, plain checks for values |
 | `src/runner.ts` | `test()`, and how `testingterm run` loads files, retries, and collects artifacts |
 | `src/types.ts` | `LaunchOptions`, `Screen`, `Box`, `VerifyOptions` and the other public types |
+| `src/capabilities.ts` | capability presets; `../../engine/crates/core/src/filter.rs` enforces them on program output |
+| `src/sync.ts` | `theme: "ghostty"` and `theme: "rex"`: reading Ghostty config files and Rex settings |
 | `src/ai.ts` | experimental `verify`: runs Claude Code or Codex over ACP against a terminal |
 | `src/engine.ts` | the JSON-lines protocol to the Rust engine (stdio for scripts, a unix socket for the CLI) |
 | `src/cli/` | the `testingterm` CLI; `help.ts` holds every command's help text |
@@ -65,6 +67,8 @@ test(name, async ({ launch, name, artifacts }) => {}, { timeout, retries })   te
 | `TESTINGTERM_VIDEO` | `on`, `off`, `retain-on-failure` |
 | `TESTINGTERM_PROFILE=1` | profile every terminal |
 | `TESTINGTERM_THEME` | default theme for every terminal |
+| `TESTINGTERM_CAPABILITIES` | default capabilities preset for every terminal |
+| `TESTINGTERM_GHOSTTY_CONFIG_DIRS` | where `theme: "ghostty"` looks for Ghostty config, instead of the usual places |
 | `TESTINGTERM_TIMEOUT` | default timeout for waits and assertions |
 | `TESTINGTERM_ARTIFACTS` | artifacts folder |
 | `TESTINGTERM_ID` | the terminal CLI commands act on |

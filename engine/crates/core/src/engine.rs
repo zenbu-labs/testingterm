@@ -79,6 +79,7 @@ pub struct Engine {
     caption: Option<(String, Instant)>,
     images: HashMap<(u32, u64), Arc<Vec<u8>>>,
     reports: Vec<Value>,
+    filter: Option<crate::filter::Filter>,
     pub quit: bool,
     pub shown: u64,
     started: Instant,
@@ -144,8 +145,13 @@ impl Engine {
         let mut terminal = Terminal::new(config.cols, config.rows, config.scrollback).map_err(|e| e.to_string())?;
         terminal.resize(config.cols, config.rows, cell.0, cell.1).map_err(|e| e.to_string())?;
         apply_theme(&mut terminal, &theme);
-        let _ = terminal.enable_kitty_graphics();
-        let _ = terminal.set_kitty_source_forwarding(false);
+        if config.capabilities.kitty_graphics() {
+            let _ = terminal.enable_kitty_graphics();
+            let _ = terminal.set_kitty_source_forwarding(false);
+        }
+        if !config.capabilities.graphemes() {
+            let _ = terminal.mode_set(2027, false);
+        }
         let writer = pty.writer.clone();
         terminal
             .set_write_pty_callback(move |bytes| {
@@ -192,6 +198,7 @@ impl Engine {
             caption: None,
             images: HashMap::new(),
             reports: Vec::new(),
+            filter: crate::filter::Filter::new(config.capabilities.clone()),
             quit: false,
             shown: 0,
             started: now,
@@ -206,7 +213,16 @@ impl Engine {
     pub fn handle(&mut self, event: Event) {
         match event {
             Event::Output(bytes) => {
-                self.terminal.write(&bytes);
+                match &mut self.filter {
+                    Some(filter) => {
+                        let mut out = Vec::with_capacity(bytes.len());
+                        let mut replies = Vec::new();
+                        filter.process(&bytes, &mut out, &mut replies);
+                        self.terminal.write(&out);
+                        self.pty.write(&replies);
+                    }
+                    None => self.terminal.write(&bytes),
+                }
                 self.last_output = Instant::now();
                 self.version += 1;
                 if let Some(profile) = &mut self.profile {

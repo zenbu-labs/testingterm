@@ -28,6 +28,9 @@ Options:
   --workers <n>         Files to run at once (default: number of CPUs)
   --grep <pattern>      Only run tests whose name matches
   --theme <name>        Theme for every terminal (testingterm themes lists them)
+  --capabilities <preset>
+                        Imitate another terminal for every terminal: full,
+                        xterm, apple-terminal, tmux, basic, dumb
   --json                Print results as JSON
 
 Examples:
@@ -54,12 +57,24 @@ Options:
   --record [file]       Record a video from the start
   --profile [file]      Record a profile from the start
   --isolate             Give the program a fresh, empty HOME
+  --capabilities <preset>
+                        Imitate another terminal: full, xterm, apple-terminal,
+                        tmux, basic, dumb (default full)
+  --disable <features>  Turn features off, comma separated: mouse,
+                        bracketed-paste, focus-events, synchronized-output,
+                        alternate-screen, kitty-keyboard, kitty-graphics,
+                        clipboard, hyperlinks, title, graphemes
+  --enable <features>   Turn features back on after a preset
+  --colors <n>          truecolor, 256, 16, 8 or none
+  --term <name>         The TERM the program sees
   --json                Print the terminal's details as JSON
 
 Examples:
   testingterm new -- htop
   testingterm new --name app --size 120x40 -- npm run dev
   testingterm new --headed --record -- python3 tui.py
+  testingterm new --capabilities apple-terminal -- ./my-tui
+  testingterm new --disable mouse,kitty-keyboard --colors 16 -- ./my-tui
 `,
   },
   ls: {

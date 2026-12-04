@@ -32,6 +32,7 @@ export const settings = {
   profile: process.env.TESTINGTERM_PROFILE === "1",
   timeout: Number(process.env.TESTINGTERM_TIMEOUT ?? 5000),
   theme: process.env.TESTINGTERM_THEME as string | undefined,
+  capabilities: process.env.TESTINGTERM_CAPABILITIES as string | undefined,
 };
 
 export const rootScope: Scope = {

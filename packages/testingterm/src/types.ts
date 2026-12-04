@@ -29,6 +29,56 @@ export interface ThemeColors {
 export type Theme = ThemeName | ThemeColors;
 
 // fixme: placeholder copy
+/**
+ * Terminals to imitate:
+ * - full: everything testingterm supports (default)
+ * - xterm: no kitty keyboard or graphics, no synchronized output
+ * - apple-terminal: 256 colors, no kitty protocols, clipboard, hyperlinks or synchronized output
+ * - tmux: TERM=tmux-256color, no kitty protocols
+ * - basic: TERM=xterm, 16 colors, few extras
+ * - dumb: TERM=dumb, no colors, no mouse, no alternate screen
+ */
+export type CapabilityPreset = "full" | "xterm" | "apple-terminal" | "tmux" | "basic" | "dumb";
+
+// fixme: placeholder copy
+/**
+ * What the terminal supports, to test how a program behaves in other terminals. A disabled feature behaves
+ * like a terminal without it: requests to turn it on are ignored and queries say it isn't supported.
+ */
+export interface Capabilities {
+  // fixme: placeholder copy
+  /** Start from a preset, then apply the other fields. Default: full. */
+  preset?: CapabilityPreset;
+  // fixme: placeholder copy
+  /** The TERM the program sees. Default depends on colors: xterm-256color, xterm, or dumb. */
+  term?: string;
+  // fixme: placeholder copy
+  /** Colors the terminal can show. Fewer colors are approximated, like a real terminal would; COLORTERM is set only for truecolor. */
+  colors?: "truecolor" | 256 | 16 | 8 | "none";
+  mouse?: boolean;
+  bracketedPaste?: boolean;
+  focusEvents?: boolean;
+  synchronizedOutput?: boolean;
+  alternateScreen?: boolean;
+  kittyKeyboard?: boolean;
+  kittyGraphics?: boolean;
+  // fixme: placeholder copy
+  /** OSC 52 clipboard writes. */
+  clipboard?: boolean;
+  // fixme: placeholder copy
+  /** OSC 8 links. */
+  hyperlinks?: boolean;
+  // fixme: placeholder copy
+  /** Setting the window title. */
+  title?: boolean;
+  // fixme: placeholder copy
+  /** Grapheme clustering (mode 2027), which decides how wide emoji and combined characters are. */
+  graphemes?: boolean;
+}
+
+export type CapabilitiesOption = CapabilityPreset | Capabilities;
+
+// fixme: placeholder copy
 /** When to keep a video of the terminal. */
 export type VideoMode = "on" | "off" | "retain-on-failure";
 
@@ -60,6 +110,9 @@ export interface LaunchOptions {
   // fixme: placeholder copy
   /** A theme name like "Dracula" or "Catppuccin Mocha" (see `themes`), or custom colors. Default: dark. */
   theme?: Theme;
+  // fixme: placeholder copy
+  /** What the terminal supports: a preset like "apple-terminal" or "dumb", or individual features like `{ mouse: false, colors: 256 }`. Default: full. */
+  capabilities?: CapabilitiesOption;
   // fixme: placeholder copy
   /** Show the terminal in a window so a person can watch. Default: false, or true under `testingterm run --headed`. */
   headed?: boolean;

@@ -127,3 +127,81 @@ test("an unknown theme at launch fails clearly", async () => {
   const term = launch("echo hi", { artifacts: out, theme: "not a real theme at all" });
   await assert.rejects(term.waitForText("hi"), /unknown theme/);
 });
+
+test("theme: ghostty follows the Ghostty config, includes and theme files", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghostty-config-"));
+  fs.mkdirSync(path.join(dir, "themes"));
+  fs.writeFileSync(path.join(dir, "config"), "config-file = ?extra/theme.ghostty\nfont-size = 15\npalette = 2=#00ff88\n");
+  fs.mkdirSync(path.join(dir, "extra"));
+  fs.writeFileSync(path.join(dir, "extra", "theme.ghostty"), "theme = light:Mine,dark:Dracula\n");
+  fs.writeFileSync(path.join(dir, "themes", "Mine"), "background = #101010\nforeground = #eeeeee\npalette = 1=#abcdef\n");
+  process.env.TESTINGTERM_GHOSTTY_CONFIG_DIRS = dir;
+  try {
+    const colors = "printf '\\033[31mred\\033[32mgreen\\033[0m\\n'; sleep 5";
+    const light = launch(colors, { artifacts: out, theme: "ghostty:light" });
+    await expect(light).toHaveText("redgreen");
+    const [red, green] = (await light.styles())[0];
+    assert.deepEqual([red.fg, green.fg], ["#abcdef", "#00ff88"]);
+    assert.equal((await light.info()).cellHeight > 0, true);
+    await light.close();
+    const dark = launch(colors, { artifacts: out, theme: "ghostty:dark" });
+    await expect(dark).toHaveText("redgreen");
+    assert.equal((await dark.styles())[0][0].fg, "#ff5555");
+    await dark.close();
+  } finally {
+    delete process.env.TESTINGTERM_GHOSTTY_CONFIG_DIRS;
+  }
+});
+
+test("rex themes resolve by name and id", async () => {
+  const term = launch("printf '\\033[31mred\\033[0m\\n'; sleep 5", { artifacts: out, theme: "merino-dark" });
+  await expect(term).toHaveText("red");
+  assert.equal((await term.styles())[0][0].fg, "#ff7b72");
+  await term.setTheme("rex:Alpine Milk");
+  await term.close();
+});
+
+const node = (code) => [process.execPath, "-e", code];
+
+test("capabilities: disabled features are ignored and reported as unsupported", async () => {
+  const term = launch(menu, { artifacts: out, capabilities: { mouse: false, alternateScreen: false } });
+  await expect(term).toHaveText("demo menu");
+  const screen = await term.screen();
+  assert.equal(screen.mouseTracking, false);
+  assert.equal(screen.altScreen, false);
+  assert.equal((await term.click({ col: 5, row: 3 })).sent, false);
+  await term.press("Down");
+  await expect(term).toHaveText("selected: Run tests");
+  await term.close();
+
+  const probe = node(`process.stdin.setRawMode(true); process.stdout.write("\\x1b[?2004$p\\x1b[?u\\x1b[c"); let got = ""; process.stdin.on("data", d => { got += d; if (got.includes("c")) { console.log(JSON.stringify(got)); process.exit(0); } });`);
+  const basic = launch(probe, { artifacts: out, capabilities: "basic" });
+  await basic.waitForExit();
+  const reply = await basic.text();
+  assert.match(reply, /\?2004;0\$y/);
+  assert.doesNotMatch(reply, /\?\d+u/);
+  await basic.close();
+});
+
+test("capabilities: color depth and TERM", async () => {
+  const sgr = "printf '\\033[38;2;250;10;10mX\\033[1;38;5;208mY\\033[0m %s %s\\n' \"$TERM\" \"${COLORTERM:-none}\"; sleep 5";
+  const c256 = launch(sgr, { artifacts: out, capabilities: { colors: 256 } });
+  await expect(c256).toHaveText("xterm-256color none");
+  assert.equal((await c256.styles())[0][0].fg, "#ff0000");
+  await c256.close();
+  const c16 = launch(sgr, { artifacts: out, capabilities: { colors: 16 } });
+  await expect(c16).toHaveText("xterm none");
+  const [x, y] = (await c16.styles())[0];
+  assert.ok(x.fg && y.fg && y.bold);
+  await c16.close();
+  const dumb = launch(sgr, { artifacts: out, capabilities: "dumb" });
+  await expect(dumb).toHaveText("dumb none");
+  const spans = (await dumb.styles())[0];
+  assert.equal(spans[0].fg, undefined);
+  assert.equal(spans.find((s) => s.text.startsWith("Y"))?.bold, true);
+  await dumb.close();
+  const full = launch(sgr, { artifacts: out });
+  await expect(full).toHaveText("xterm-256color truecolor");
+  assert.equal((await full.styles())[0][0].fg, "#fa0a0a");
+  await full.close();
+});

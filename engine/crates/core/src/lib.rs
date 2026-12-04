@@ -1,6 +1,7 @@
 pub mod config;
 pub mod engine;
 pub mod events;
+pub mod filter;
 mod font;
 mod input;
 mod output;

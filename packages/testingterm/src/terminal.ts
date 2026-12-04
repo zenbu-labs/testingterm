@@ -5,10 +5,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { currentScope, safeName, settings, type Scope } from "./context.ts";
 import { EngineError, startEngine, type Connection, type Engine, type EngineConfig, type Reply } from "./engine.ts";
 import { newId, removeInstance, socketPath, writeInstance } from "./instances.ts";
+import { resolveCapabilities } from "./capabilities.ts";
 import { syncTheme } from "./sync.ts";
 import { Locator, type TextQuery } from "./locator.ts";
 import type {
   Box,
+  CapabilitiesOption,
   ClickOptions,
   ExitStatus,
   LaunchOptions,
@@ -68,6 +70,9 @@ export class Terminal {
   private closing: Promise<{ video?: string; profile?: string }> | null = null;
   private home: string | null = null;
   private recordingPath: string | null = null;
+  // fixme: placeholder copy
+  /** What this terminal supports, after presets are applied. */
+  readonly capabilities: ReturnType<typeof resolveCapabilities>;
 
   private constructor(options: LaunchOptions, scope: Scope) {
     this.scope = scope;
@@ -104,6 +109,7 @@ export class Terminal {
     this.recordingPath = record ?? null;
     const profile = typeof options.profile === "string" ? path.resolve(options.profile) : options.profile || settings.profile ? this.file("profile.json") : undefined;
     const headed = options.headed ?? settings.headed;
+    this.capabilities = resolveCapabilities(options.capabilities ?? (settings.capabilities as CapabilitiesOption | undefined));
     const requested = options.theme ?? settings.theme ?? "dark";
     const synced = syncTheme(requested);
     const config: EngineConfig = {
@@ -126,6 +132,7 @@ export class Terminal {
       keepAlive: false,
       cursor: options.cursor ?? true,
       title: options.name ? `testingterm — ${options.name}` : undefined,
+      capabilities: this.capabilities,
     };
     const saved: Record<string, string | undefined> = {};
     for (const key of removed) {
