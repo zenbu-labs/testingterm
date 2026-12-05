@@ -19,7 +19,7 @@ export function Tiles() {
     <div className="grid grid-cols-1 gap-x-10 gap-y-12 sm:grid-cols-2">
       <Tile
         // fixme: placeholder copy
-        label="drive"
+        label="Full terminal control"
         // fixme: placeholder copy
         sub="Press keys, type, paste, click and drag, the way a person would."
       >
@@ -35,7 +35,7 @@ export function Tiles() {
 
       <Tile
         // fixme: placeholder copy
-        label="read"
+        label="Read terminal state"
         // fixme: placeholder copy
         sub="Get the screen back as plain text, with the cursor and every color."
       >
@@ -48,7 +48,7 @@ export function Tiles() {
       </Tile>
 
       <Tile
-        label="built on libghostty"
+        label="Built on libghostty"
         sub="Powered by Ghostty's terminal core"
       >
         <Sprite rows={windowRows(26, 20)} x={2} y={4} />
@@ -60,7 +60,7 @@ export function Tiles() {
 
       <Tile
         // fixme: placeholder copy
-        label="capture"
+        label="Capture what's happening"
         // fixme: placeholder copy
         sub="Save pixel-exact screenshots and an MP4 of the whole run."
       >
@@ -70,7 +70,7 @@ export function Tiles() {
 
       <Tile
         // fixme: placeholder copy
-        label="profile"
+        label="Profile your app"
         // fixme: placeholder copy
         sub="Record output timing, CPU and memory so your agent can find what's slow."
       >
@@ -89,7 +89,7 @@ export function Tiles() {
 
       <Tile
         // fixme: placeholder copy
-        label="simulate any terminal"
+        label="Simulate any terminal"
         // fixme: placeholder copy
         sub="Imitate xterm, tmux, Apple Terminal and more."
       >
