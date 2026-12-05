@@ -14,6 +14,15 @@ impl Rgb {
         Rgb { r, g, b }
     }
 
+    // WCAG relative luminance, the same formula Ghostty uses.
+    pub fn luminance(self) -> f32 {
+        let linear = |c: u8| {
+            let c = c as f32 / 255.0;
+            if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
+    }
+
     pub fn parse(text: &str) -> Option<Rgb> {
         let hex = text.trim().trim_start_matches('#');
         if hex.len() != 6 {
@@ -43,6 +52,10 @@ pub struct Theme {
 }
 
 impl Theme {
+    pub fn is_dark(&self) -> bool {
+        self.background.luminance() < self.foreground.luminance()
+    }
+
     pub fn dark() -> Theme {
         Theme {
             background: Rgb::new(0x0c, 0x0c, 0x0d),
@@ -204,5 +217,19 @@ impl Default for Config {
             title: None,
             capabilities: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dark_means_a_background_darker_than_the_foreground() {
+        let theme = |background: Rgb, foreground: Rgb| Theme { background, foreground, ..Theme::dark() };
+        assert!(Theme::dark().is_dark());
+        assert!(!theme(Rgb::new(250, 250, 250), Rgb::new(20, 20, 20)).is_dark());
+        assert!(!theme(Rgb::new(0, 0, 255), Rgb::new(60, 60, 60)).is_dark());
+        assert!(theme(Rgb::new(60, 60, 60), Rgb::new(0, 0, 255)).is_dark());
     }
 }

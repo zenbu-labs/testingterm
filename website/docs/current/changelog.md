@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.6
+
+- Color scheme reports: `CSI ? 996 n` is answered with dark or light from the theme, and `setTheme` / `testingterm theme` send `CSI ? 997 ; 1|2 n` to programs that turned on mode 2031 when the switch changes between dark and light.
+
 ## 0.0.5
 
 - Kitty unicode placeholder cells (U+10EEEE) draw blank, like in Ghostty and kitty, instead of as missing-glyph boxes under transparent pixels or before the image arrives.

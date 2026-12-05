@@ -52,4 +52,6 @@ await term.setTheme("Tokyo Night");
 await term.setTheme({ base: "Dracula", background: "#101010" });
 ```
 
+Programs that follow the terminal's dark or light mode see the switch the same way they would in Ghostty when the OS appearance changes. A program that turned on mode 2031 gets `CSI ? 997 ; 1 n` (dark) or `CSI ? 997 ; 2 n` (light) when the switch changes the side, and `CSI ? 996 n` is always answered with the current one. A theme counts as dark when its background is darker than its foreground, so custom colors work too.
+
 From the CLI: `testingterm theme "Gruvbox Dark"`, or `testingterm theme --base Nord --background "#000000"`. For a whole run: `testingterm run --theme light` or `TESTINGTERM_THEME=light`.
