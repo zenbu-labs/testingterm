@@ -200,3 +200,19 @@ export function robot(eye: number, face: Face = "normal"): Rows {
   for (let c = 4; c <= 11; c++) set(c, 15, "o");
   return rows.map((r) => r.join(""));
 }
+
+export const GHOST: Rows = [
+  "   oooooo   ",
+  "  ollllllo  ",
+  " ollllllllo ",
+  "ollllllllllo",
+  "ollssllssllo",
+  "ollssllssllo",
+  "ollllllllllo",
+  "ollllllllllo",
+  "ollllllllllo",
+  "ollllllllllo",
+  "ollllllllllo",
+  "olloolloollo",
+  " oo  oo  oo ",
+];

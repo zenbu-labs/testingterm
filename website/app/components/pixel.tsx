@@ -1,4 +1,4 @@
-import { CHECK, CURSOR, DOC, FILM, GLYPHS, PHOTO, Sprite, keyRows, windowRows } from "./sprites";
+import { CURSOR, DOC, FILM, GHOST, GLYPHS, PHOTO, Sprite, keyRows, windowRows } from "./sprites";
 
 function Tile({ children, label, sub }: { children: React.ReactNode; label: string; sub: string }) {
   return (
@@ -48,17 +48,14 @@ export function Tiles() {
       </Tile>
 
       <Tile
+        label="built on libghostty"
         // fixme: placeholder copy
-        label="wait"
-        // fixme: placeholder copy
-        sub="Wait for text or a steady screen; it resolves the moment it shows up."
+        sub="Ghostty's terminal core runs your program, so the agent sees what your users see."
       >
-        <Sprite rows={windowRows(28, 20)} x={4} y={4} />
-        <g className="px-at-08">
-          <Sprite rows={["llllllllllll"]} x={7} y={12} />
-        </g>
-        <g className="px-at-12">
-          <Sprite rows={CHECK} x={36} y={11} />
+        <Sprite rows={windowRows(26, 20)} x={2} y={4} />
+        <Sprite rows={["llllll", "", "gggggggggggg", "", "ggggggg"]} x={5} y={11} />
+        <g className="px-haunt">
+          <Sprite rows={GHOST} x={31} y={7} />
         </g>
       </Tile>
 
