@@ -34,7 +34,7 @@ export default function Home() {
         </header>
 
         <main>
-          <section className="min-h-[calc(100svh-46px)] pt-14 sm:pt-20">
+          <section className="min-h-[calc(100svh-190px)] pt-14 sm:pt-20">
             <h1 className="flex items-center gap-3.5 text-[28px] leading-none font-medium tracking-[-0.03em] text-text">
               <LogoMark className="h-[30px] w-auto" />
               testingterm
@@ -42,9 +42,6 @@ export default function Home() {
             <p className="mt-6 text-[14px] text-text">
               {/* fixme: placeholder copy */}
               A terminal for agents to test terminal apps
-            </p>
-            <p className="mt-2 max-w-[520px] text-[12.5px] leading-[1.7] text-muted">
-              Let your agent test terminal apps inside its own fast headless terminal. NPM package available for usage in CI.
             </p>
             <div className="mt-9 w-[480px] max-w-full">
               <Install />
