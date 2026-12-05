@@ -238,6 +238,17 @@ pub struct KittyImagePlacement {
     pub data: Vec<u8>,
     pub source_file: Option<Arc<OwnedExport>>,
     pub render: KittyPlacementRenderInfo,
+    // fixme: placeholder copy
+    /// For a unicode placeholder run: `render` places the whole fitted image, and only these cells show it.
+    pub clip: Option<KittyClip>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KittyClip {
+    pub viewport_col: i32,
+    pub viewport_row: i32,
+    pub cols: u32,
+    pub rows: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,6 +322,7 @@ struct KittyVirtualPlacementGeometry {
     x_offset: u32,
     y_offset: u32,
     render: KittyPlacementRenderInfo,
+    clip: KittyClip,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2255,6 +2267,7 @@ impl Terminal {
                 source_width: raw_info.source_width,
                 source_height: raw_info.source_height,
             },
+            clip: None,
         }))
     }
 
@@ -2368,6 +2381,7 @@ impl Terminal {
                 data,
                 source_file,
                 render: geometry.render,
+                clip: Some(geometry.clip),
             });
         }
 
@@ -2705,40 +2719,42 @@ fn kitty_virtual_placement_geometry(
         return None;
     }
     let visible_cols = run.width.min(grid_cols.saturating_sub(run.col)).max(1);
-    let visible_rows = 1;
-    let source_x = scale_u32(run.col, image_width, grid_cols);
-    let source_y = scale_u32(run.row, image_height, grid_rows);
-    let source_width = scale_u32(visible_cols, image_width, grid_cols)
-        .max(1)
-        .min(image_width.saturating_sub(source_x));
-    let source_height = scale_u32(visible_rows, image_height, grid_rows)
-        .max(1)
-        .min(image_height.saturating_sub(source_y));
-    if source_width == 0 || source_height == 0 {
+
+    // Like Ghostty and kitty: fit the image inside the grid keeping its aspect ratio, centered.
+    // Every run of the grid places the same whole image and is clipped to its own cells.
+    let (Some(grid_w), Some(grid_h)) = (grid_cols.checked_mul(cell_width), grid_rows.checked_mul(cell_height)) else {
+        return None;
+    };
+    let (iw, ih) = (image_width.max(1), image_height.max(1));
+    let scale = (f64::from(grid_w) / f64::from(iw)).min(f64::from(grid_h) / f64::from(ih));
+    let fitted_w = ((f64::from(iw) * scale).round() as u32).clamp(1, grid_w);
+    let fitted_h = ((f64::from(ih) * scale).round() as u32).clamp(1, grid_h);
+    let (left, top) = ((grid_w - fitted_w) / 2, (grid_h - fitted_h) / 2);
+    let run_left = run.col * cell_width;
+    let run_top = run.row * cell_height;
+    let covers_x = run_left < left + fitted_w && left < run_left + visible_cols * cell_width;
+    let covers_y = run_top < top + fitted_h && top < run_top + cell_height;
+    if !covers_x || !covers_y {
         return None;
     }
 
     Some(KittyVirtualPlacementGeometry {
-        x_offset: 0,
-        y_offset: 0,
+        x_offset: left,
+        y_offset: top,
         render: KittyPlacementRenderInfo {
-            pixel_width: visible_cols.saturating_mul(cell_width).max(1),
-            pixel_height: visible_rows.saturating_mul(cell_height).max(1),
-            grid_cols: visible_cols,
-            grid_rows: visible_rows,
-            viewport_col: i32::from(run.x),
-            viewport_row: i32::from(run.y),
-            source_x,
-            source_y,
-            source_width,
-            source_height,
+            pixel_width: fitted_w,
+            pixel_height: fitted_h,
+            grid_cols,
+            grid_rows,
+            viewport_col: i32::from(run.x) - run.col as i32,
+            viewport_row: i32::from(run.y) - run.row as i32,
+            source_x: 0,
+            source_y: 0,
+            source_width: image_width,
+            source_height: image_height,
         },
+        clip: KittyClip { viewport_col: i32::from(run.x), viewport_row: i32::from(run.y), cols: visible_cols, rows: 1 },
     })
-}
-
-fn scale_u32(value: u32, source: u32, dest: u32) -> u32 {
-    ((u64::from(value)).saturating_mul(u64::from(source)) / u64::from(dest.max(1)))
-        .min(u64::from(u32::MAX)) as u32
 }
 
 impl KittyVirtualRun {
@@ -4338,6 +4354,32 @@ mod tests {
         assert_eq!(placements[0].data, [255, 0, 0, 255]);
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn virtual_geometry(image: (u32, u32), grid: (u32, u32), run: (u32, u32, u32)) -> Option<(u32, u32, u32, u32, i32, i32)> {
+        let run = KittyVirtualRun { x: 10, y: 5, image_id_low: 1, image_id_high: None, placement_id: None, row: run.0, col: run.1, width: run.2 };
+        let spec = KittyVirtualPlacementSpec { image_id: 1, placement_id: 0, columns: grid.0, rows: grid.1, z: 0 };
+        kitty_virtual_placement_geometry(run, spec, image.0, image.1, 8, 16).map(|g| {
+            let r = g.render;
+            assert_eq!((r.source_x, r.source_y, r.source_width, r.source_height), (0, 0, image.0, image.1));
+            (g.x_offset, g.y_offset, r.pixel_width, r.pixel_height, r.viewport_col, r.viewport_row)
+        })
+    }
+
+    #[test]
+    fn kitty_virtual_placements_keep_the_aspect_ratio_and_center() {
+        // 120x60 into a 6x3 grid of 8x16 cells (48x48): drawn 48x24, 12px down, from the grid's top left cell.
+        assert_eq!(virtual_geometry((120, 60), (6, 3), (0, 0, 6)), Some((0, 12, 48, 24, 10, 5)));
+        assert_eq!(virtual_geometry((120, 60), (6, 3), (2, 0, 6)), Some((0, 12, 48, 24, 10, 3)));
+        // 30x60 into a 2x1 grid (16x16): drawn 8x16, 4px right.
+        assert_eq!(virtual_geometry((30, 60), (2, 1), (0, 1, 1)), Some((4, 0, 8, 16, 9, 5)));
+        // A 1x1 image fills the whole square, and a 96x1 divider keeps one pixel of height.
+        assert_eq!(virtual_geometry((1, 1), (6, 3), (0, 0, 6)), Some((0, 0, 48, 48, 10, 5)));
+        assert_eq!(virtual_geometry((96, 1), (8, 1), (0, 0, 8)), Some((0, 7, 64, 1, 10, 5)));
+        // A run entirely in the padding draws nothing.
+        assert_eq!(virtual_geometry((30, 60), (4, 1), (0, 0, 1)), None);
+        assert_eq!(virtual_geometry((120, 60), (6, 4), (0, 0, 6)), None);
+        assert_eq!(virtual_geometry((1, 1), (536_870_912, 1), (0, 0, 1)), None);
     }
 
     #[test]

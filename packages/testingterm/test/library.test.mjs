@@ -184,6 +184,41 @@ test("pixels of a region use screenshot coordinates", async () => {
   await term.close();
 });
 
+async function placeholderGrid(mode, cols, rows, options = {}) {
+  const term = launch(["node", path.join(fixtures, "placeholders.mjs"), mode], { artifacts: out, cols: 50, rows: 8, cursor: false, ...options });
+  await term.waitForText("ready");
+  const { cellWidth, cellHeight, padding } = await term.info();
+  const grid = await term.pixels({ region: { x: padding, y: padding + cellHeight, w: cols * cellWidth, h: rows * cellHeight } });
+  const background = (await term.pixels({ region: { x: 0, y: 0, w: 1, h: 1 } })).at(0, 0).join();
+  await term.close();
+  const counts = new Map();
+  for (let i = 0; i < grid.rgba.length; i += 4) {
+    const color = Array.from(grid.rgba.subarray(i, i + 4)).join();
+    const key = color === background ? "background" : color;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return { counts, cellWidth, cellHeight };
+}
+
+test("kitty unicode placeholder cells draw blank, like real terminals", async () => {
+  assert.deepEqual([...(await placeholderGrid("missing", 6, 3)).counts.keys()], ["background"]);
+  const { counts } = await placeholderGrid("image", 6, 3);
+  assert.deepEqual([...counts.keys()].sort(), ["220,40,40,255", "background"]);
+  const unsupported = await placeholderGrid("missing", 6, 3, { capabilities: { kittyGraphics: false } });
+  assert.ok(unsupported.counts.size > 1, "without kitty graphics the placeholder is an ordinary unknown character");
+});
+
+test("kitty unicode placeholder images keep their aspect ratio", async () => {
+  const image = await placeholderGrid("image", 6, 3);
+  const box = Math.min(6 * image.cellWidth, 3 * image.cellHeight * 2);
+  assert.equal(image.counts.get("220,40,40,255"), (box / 2) * (box / 2));
+  const dot = await placeholderGrid("dot", 6, 3);
+  const side = Math.min(6 * dot.cellWidth, 3 * dot.cellHeight);
+  assert.equal(dot.counts.get("220,40,40,255"), side * side);
+  const divider = await placeholderGrid("divider", 8, 1);
+  assert.equal(divider.counts.get("220,40,40,255"), 8 * divider.cellWidth * Math.max(1, Math.round((8 * divider.cellWidth) / 96)));
+});
+
 test("scrollback keeps lines that scrolled away", async () => {
   const term = launch("seq 1 200", { artifacts: out, rows: 10 });
   await term.waitForExit();
