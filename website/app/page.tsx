@@ -41,7 +41,7 @@ export default function Home() {
             </h1>
             <p className="mt-6 text-[14px] text-text">
               {/* fixme: placeholder copy */}
-              A terminal for agents to test terminal apps
+              The terminal for agents to test terminal apps
             </p>
             <div className="mt-9 w-[480px] max-w-full">
               <Install />
