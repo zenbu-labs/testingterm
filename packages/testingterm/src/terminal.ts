@@ -14,6 +14,8 @@ import type {
   ClickOptions,
   ExitStatus,
   LaunchOptions,
+  Pixels,
+  PixelsOptions,
   Point,
   Screen,
   Shot,
@@ -382,6 +384,33 @@ export class Terminal {
     this.scope.produced.push(file);
     this.step(`screenshot ${file}`);
     return { path: reply.path, width: reply.width, height: reply.height };
+  }
+
+  // fixme: placeholder copy
+  /** Read the rendered frame as raw RGBA pixels, exactly what {@link screenshot} would save, without writing a file. */
+  async pixels(options: PixelsOptions = {}): Promise<Pixels> {
+    const region = options.region && { x: options.region.x, y: options.region.y, w: options.region.w, h: options.region.h };
+    const reply = await this.connection.request<{ x: number; y: number; width: number; height: number; rgba: string } & Reply>("pixels", { region, cursor: options.cursor });
+    const bytes = Buffer.from(reply.rgba, "base64");
+    const rgba = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const { x, y, width, height } = reply;
+    return {
+      x,
+      y,
+      width,
+      height,
+      rgba,
+      at(px: number, py: number) {
+        const col = Math.floor(px) - x;
+        const row = Math.floor(py) - y;
+        if (col < 0 || row < 0 || col >= width || row >= height) {
+          // fixme: placeholder copy
+          throw new RangeError(`pixel ${px},${py} is outside these pixels (${x},${y} ${width}x${height})`);
+        }
+        const i = (row * width + col) * 4;
+        return [rgba[i]!, rgba[i + 1]!, rgba[i + 2]!, rgba[i + 3]!];
+      },
+    };
   }
 
   // fixme: placeholder copy

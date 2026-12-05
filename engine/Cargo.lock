@@ -1677,6 +1677,7 @@ name = "testingterm-core"
 version = "0.0.1"
 dependencies = [
  "ab_glyph",
+ "base64",
  "ghostty-vt",
  "libc",
  "mp4",

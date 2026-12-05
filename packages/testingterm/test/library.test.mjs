@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import zlib from "node:zlib";
 
 import { expect, launch } from "../dist/index.js";
 
@@ -112,6 +113,74 @@ test("waitForStable ignores redraws of the same image", async () => {
   await term.waitForText("go");
   await term.waitForStable(300);
   assert.ok(!(await term.text()).includes("done"));
+  await term.close();
+});
+
+function readPng(file) {
+  const png = fs.readFileSync(file);
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  assert.equal(png[25], 2, "the test only decodes RGB PNGs");
+  const chunks = [];
+  for (let at = 8; at < png.length; ) {
+    const length = png.readUInt32BE(at);
+    if (png.toString("latin1", at + 4, at + 8) === "IDAT") chunks.push(png.subarray(at + 8, at + 8 + length));
+    at += length + 12;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(chunks));
+  const stride = width * 3;
+  const rgb = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    for (let i = 0; i < stride; i++) {
+      const value = raw[y * (stride + 1) + 1 + i];
+      const left = i >= 3 ? rgb[y * stride + i - 3] : 0;
+      const up = y > 0 ? rgb[(y - 1) * stride + i] : 0;
+      const upLeft = y > 0 && i >= 3 ? rgb[(y - 1) * stride + i - 3] : 0;
+      const paeth = () => {
+        const p = left + up - upLeft;
+        const [a, b, c] = [Math.abs(p - left), Math.abs(p - up), Math.abs(p - upLeft)];
+        return a <= b && a <= c ? left : b <= c ? up : upLeft;
+      };
+      const predicted = [0, left, up, (left + up) >> 1, filter === 4 ? paeth() : 0][filter];
+      rgb[y * stride + i] = (value + predicted) & 255;
+    }
+  }
+  return { width, height, rgb };
+}
+
+test("pixels match the screenshot, image and cursor included", async () => {
+  const term = launch(["node", path.join(fixtures, "graphics.mjs"), "120"], { artifacts: out, cols: 30, rows: 6 });
+  await term.waitForText("done");
+  const [r, g, b] = (await term.pixels({ region: { x: 16, y: 50, w: 16, h: 16 } })).at(20, 55);
+  assert.deepEqual([r + g, b], [255, 128], "the kitty image is drawn");
+  for (const cursor of [true, false]) {
+    const shot = readPng((await term.screenshot({ cursor })).path);
+    const frame = await term.pixels({ cursor });
+    assert.equal(frame.width, shot.width);
+    assert.equal(frame.height, shot.height);
+    for (let i = 0, j = 0; i < shot.rgb.length; i += 3, j += 4) {
+      assert.deepEqual([frame.rgba[j], frame.rgba[j + 1], frame.rgba[j + 2], frame.rgba[j + 3]], [shot.rgb[i], shot.rgb[i + 1], shot.rgb[i + 2], 255], `pixel ${(i / 3) % shot.width},${Math.floor(i / 3 / shot.width)}`);
+    }
+  }
+  await term.close();
+});
+
+test("pixels of a region use screenshot coordinates", async () => {
+  const term = launch("printf 'label \\033[38;2;10;200;30;48;2;10;200;30mGREEN\\033[0m\\n'", { artifacts: out });
+  const box = await term.getByText("GREEN").box();
+  const full = await term.pixels();
+  const green = await term.pixels({ region: box });
+  assert.deepEqual([green.x, green.y, green.width, green.height], [box.x, box.y, box.w, box.h]);
+  assert.deepEqual(green.at(box.center.x, box.center.y), [10, 200, 30, 255]);
+  assert.deepEqual(green.at(box.x, box.y), full.at(box.x, box.y));
+  for (let row = 0; row < box.h; row++) {
+    const start = ((box.y + row) * full.width + box.x) * 4;
+    assert.deepEqual(green.rgba.subarray(row * box.w * 4, (row + 1) * box.w * 4), full.rgba.subarray(start, start + box.w * 4));
+  }
+  assert.throws(() => green.at(box.x - 1, box.y), RangeError);
+  await assert.rejects(term.pixels({ region: { x: full.width - 4, y: 0, w: 8, h: 8 } }), /not inside/);
+  await assert.rejects(term.pixels({ region: { x: 0.5, y: 0, w: 8, h: 8 } }), /whole/);
   await term.close();
 });
 

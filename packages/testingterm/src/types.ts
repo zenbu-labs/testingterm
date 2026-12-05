@@ -232,6 +232,41 @@ export interface ClickOptions {
 /** A point in screenshot pixels, or a cell with `{ col, row }`. */
 export type Point = { x: number; y: number } | { col: number; row: number };
 
+// fixme: placeholder copy
+/** A rectangle in screenshot pixels. A {@link Box} from `find()` or `box()` fits. */
+export interface Region {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PixelsOptions {
+  // fixme: placeholder copy
+  /** Only return this rectangle of the frame, in screenshot pixels. Default: the whole frame. */
+  region?: Region;
+  // fixme: placeholder copy
+  /** Draw the cursor. Default: the terminal's `cursor` option. */
+  cursor?: boolean;
+}
+
+export interface Pixels {
+  // fixme: placeholder copy
+  /** Left edge in screenshot pixels: the region's `x`, or 0 for the whole frame. */
+  x: number;
+  // fixme: placeholder copy
+  /** Top edge in screenshot pixels: the region's `y`, or 0 for the whole frame. */
+  y: number;
+  width: number;
+  height: number;
+  // fixme: placeholder copy
+  /** Row by row, 4 bytes (r, g, b, a) per pixel, starting at the top left of this rectangle. */
+  rgba: Uint8Array;
+  // fixme: placeholder copy
+  /** The `[r, g, b, a]` of a pixel, by screenshot coordinates (the same ones `click()` takes). */
+  at(x: number, y: number): [r: number, g: number, b: number, a: number];
+}
+
 export interface WaitOptions {
   // fixme: placeholder copy
   /** Milliseconds before giving up. Default: the terminal's timeout. */

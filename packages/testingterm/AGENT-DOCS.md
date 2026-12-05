@@ -43,6 +43,7 @@ terminal.getByText(text | RegExp, { exact }) -> Locator: first() last() nth(i) a
 terminal.find(text | RegExp) -> Box[]
 terminal.waitForText / waitForGone / waitForIdle(ms) / waitForStable(ms) / waitForTitle / waitForExit
 terminal.screenshot({ path, name, cursor }) -> { path, width, height }
+terminal.pixels({ region: { x, y, w, h }, cursor }) -> { x, y, width, height, rgba, at(x, y) -> [r, g, b, a] }
 terminal.startRecording({ path, fps }) / stopRecording()
 terminal.startProfile({ path }) / stopProfile()
 terminal.resize(cols, rows) / signal(name) / focus(bool) / scroll(lines)

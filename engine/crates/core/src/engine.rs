@@ -340,6 +340,7 @@ impl Engine {
             "signal" => self.pty.signal(&text_param(&request, "signal").unwrap_or_else(|| "INT".into())).map(|_| json!({})),
             "wait" => return self.start_wait(client, id, &request),
             "screenshot" => self.screenshot(&request),
+            "pixels" => self.pixels(&request),
             "record" => self.record_op(&request),
             "profile" => self.profile_op(&request),
             "theme" => match serde_json::from_value::<crate::config::ThemeSpec>(request.get("theme").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string()).and_then(|spec| spec.resolve()) {
@@ -955,6 +956,48 @@ impl Engine {
             "height": frame.height,
             "renderMs": rendered.as_secs_f64() * 1000.0,
             "totalMs": started.elapsed().as_secs_f64() * 1000.0,
+        }))
+    }
+
+    fn pixels(&mut self, request: &Value) -> Result<Value, String> {
+        use base64::Engine as _;
+        let cursor = param(request, "cursor").and_then(|v| v.as_bool()).unwrap_or(self.config.cursor);
+        let started = Instant::now();
+        let frame = self.render(false, cursor);
+        let (x, y, w, h) = match param(request, "region") {
+            None => (0, 0, frame.width, frame.height),
+            Some(region) => {
+                let side = |key: &str| region.get(key).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
+                let (Some(x), Some(y), Some(w), Some(h)) = (side("x"), side("y"), side("w"), side("h")) else {
+                    // fixme: placeholder copy
+                    return Err("region needs whole, non-negative pixel numbers x, y, w and h".into());
+                };
+                if w == 0 || h == 0 || x as u64 + w as u64 > frame.width as u64 || y as u64 + h as u64 > frame.height as u64 {
+                    // fixme: placeholder copy
+                    return Err(format!("region {x},{y} {w}x{h} is not inside the {}x{} frame", frame.width, frame.height));
+                }
+                (x, y, w, h)
+            }
+        };
+        let rgba = if (w, h) == (frame.width, frame.height) {
+            frame.pixels
+        } else {
+            let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+            for row in y..y + h {
+                let start = (row as usize * frame.width as usize + x as usize) * 4;
+                rgba.extend_from_slice(&frame.pixels[start..start + w as usize * 4]);
+            }
+            rgba
+        };
+        if let Some(profile) = &mut self.profile {
+            profile.span(3, "pixels", started, Instant::now(), json!({ "x": x, "y": y, "width": w, "height": h }));
+        }
+        Ok(json!({
+            "x": x,
+            "y": y,
+            "width": w,
+            "height": h,
+            "rgba": base64::engine::general_purpose::STANDARD.encode(rgba),
         }))
     }
 

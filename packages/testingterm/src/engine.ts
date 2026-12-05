@@ -45,7 +45,7 @@ export interface ExitEvent {
 export class Connection {
   private next = 1;
   private readonly pending = new Map<number, Pending>();
-  private buffer = "";
+  private partial: string[] = [];
   private closed: Error | null = null;
   exit: ExitEvent | null = null;
   onExit: ((event: ExitEvent) => void) | null = null;
@@ -60,12 +60,16 @@ export class Connection {
   }
 
   data(chunk: string) {
-    this.buffer += chunk;
-    let newline = this.buffer.indexOf("\n");
-    while (newline !== -1) {
-      const line = this.buffer.slice(0, newline);
-      this.buffer = this.buffer.slice(newline + 1);
-      newline = this.buffer.indexOf("\n");
+    let start = 0;
+    let newline = chunk.indexOf("\n");
+    if (newline === -1) {
+      this.partial.push(chunk);
+      return;
+    }
+    for (; newline !== -1; start = newline + 1, newline = chunk.indexOf("\n", start)) {
+      this.partial.push(chunk.slice(start, newline));
+      const line = this.partial.join("");
+      this.partial = [];
       if (!line) continue;
       let message: Reply;
       try {
@@ -86,6 +90,7 @@ export class Connection {
       if (message.ok === false) waiter.reject(new EngineError(String(message.error), message.screen));
       else waiter.resolve(message);
     }
+    if (start < chunk.length) this.partial.push(chunk.slice(start));
   }
 
   fail(error: Error) {
