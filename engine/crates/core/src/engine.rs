@@ -139,6 +139,7 @@ impl Engine {
         let mark = |label: &str| if debug { eprintln!("[engine] {label} {:.2}ms", t0.elapsed().as_secs_f64() * 1000.0) };
         let theme = config.theme.resolve()?;
         let mut painter = Painter::new(config.font_size, config.scale, config.padding);
+        painter.blank_kitty_placeholders = config.capabilities.kitty_graphics();
         let metrics = painter.metrics();
         let cell = (metrics.width, metrics.height);
         mark("fonts");
@@ -869,9 +870,25 @@ impl Engine {
             return Vec::new();
         }
         let cache = &self.images;
-        let Ok(placements) = self.terminal.kitty_image_placements_with_data_filter(|d| !cache.contains_key(&(d.image_id, d.data_fingerprint))) else {
+        let mut loading = std::collections::HashSet::new();
+        let Ok(mut placements) = self.terminal.kitty_image_placements_with_data_filter(|d| {
+            let key = (d.image_id, d.data_fingerprint);
+            !cache.contains_key(&key) && loading.insert(key)
+        }) else {
             return Vec::new();
         };
+        // Only one placement per new image carries its data, so decode those before drawing any.
+        for p in &mut placements {
+            let key = (p.image_id, p.data_fingerprint);
+            if loading.contains(&key) && !self.images.contains_key(&key) {
+                let data = std::mem::take(&mut p.data);
+                let data = match p.format {
+                    KittyImageFormat::Png => decode_png(&data).unwrap_or_default(),
+                    _ => data,
+                };
+                self.images.insert(key, Arc::new(data));
+            }
+        }
         let metrics = self.painter.metrics();
         let pad = self.painter.padding as i32;
         let mut images = Vec::new();
@@ -879,18 +896,7 @@ impl Engine {
         for p in placements {
             let key = (p.image_id, p.data_fingerprint);
             used.insert(key);
-            let pixels = match self.images.get(&key) {
-                Some(pixels) => pixels.clone(),
-                None => {
-                    let data = match p.format {
-                        KittyImageFormat::Png => decode_png(&p.data).unwrap_or_default(),
-                        _ => p.data,
-                    };
-                    let pixels = Arc::new(data);
-                    self.images.insert(key, pixels.clone());
-                    pixels
-                }
-            };
+            let pixels = self.images.get(&key).cloned().unwrap_or_default();
             let r = p.render;
             images.push(Image {
                 pixels,
@@ -903,6 +909,10 @@ impl Engine {
                     r.pixel_width,
                     r.pixel_height,
                 ),
+                clip: p.clip.map(|c| {
+                    let (cw, ch) = (metrics.width as i32, metrics.height as i32);
+                    (pad + c.viewport_col * cw, pad + c.viewport_row * ch, c.cols * metrics.width, c.rows * metrics.height)
+                }),
                 z: p.z,
             });
         }

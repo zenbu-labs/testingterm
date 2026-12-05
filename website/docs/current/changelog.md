@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.5
+
+- Kitty unicode placeholder cells (U+10EEEE) draw blank, like in Ghostty and kitty, instead of as missing-glyph boxes under transparent pixels or before the image arrives.
+- Images shown with unicode placeholders keep their aspect ratio and are centered in their cells, like in Ghostty and kitty, instead of being stretched.
+
 ## 0.0.4
 
 - `term.pixels({ region, cursor })` returns the rendered frame, or a region of it, as raw RGBA, with `at(x, y)` in screenshot coordinates. It replaces taking a screenshot and decoding the PNG.

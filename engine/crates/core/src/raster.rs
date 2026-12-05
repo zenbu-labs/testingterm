@@ -10,6 +10,7 @@ pub struct Image {
     pub height: u32,
     pub source: (u32, u32, u32, u32),
     pub dest: (i32, i32, u32, u32),
+    pub clip: Option<(i32, i32, u32, u32)>,
     pub z: i32,
 }
 
@@ -19,6 +20,9 @@ pub struct Overlay {
     pub ripple: Option<(f32, f32, f32)>,
     pub caption: Option<String>,
 }
+
+// Kitty unicode placeholder: marks where an image goes; terminals with kitty graphics draw it blank.
+const KITTY_PLACEHOLDER: char = '\u{10EEEE}';
 
 pub struct Frame {
     pub width: u32,
@@ -132,13 +136,16 @@ impl Frame {
             return;
         }
         let channels = if image.pixels.len() as u32 >= image.width * image.height * 4 { 4 } else { 3 };
-        for oy in 0..dh as i32 {
+        let (cx, cy, cw, ch) = image.clip.unwrap_or((dx, dy, dw, dh));
+        let rows = (cy - dy).max(0)..(cy + ch as i32 - dy).min(dh as i32);
+        let cols = (cx - dx).max(0)..(cx + cw as i32 - dx).min(dw as i32);
+        for oy in rows {
             let py = dy + oy;
             if py < 0 || py >= self.height as i32 {
                 continue;
             }
             let iy = (sy + (oy as u32 * sh) / dh).min(image.height.saturating_sub(1));
-            for ox in 0..dw as i32 {
+            for ox in cols.clone() {
                 let px = dx + ox;
                 if px < 0 || px >= self.width as i32 {
                     continue;
@@ -180,11 +187,12 @@ pub struct Painter {
     font_px: f32,
     pub padding: u32,
     pub scale: f32,
+    pub blank_kitty_placeholders: bool,
 }
 
 impl Painter {
     pub fn new(font_size: f32, scale: f32, padding: u32) -> Painter {
-        Painter { fonts: None, font_px: font_size * scale, padding: (padding as f32 * scale).round() as u32, scale }
+        Painter { fonts: None, font_px: font_size * scale, padding: (padding as f32 * scale).round() as u32, scale, blank_kitty_placeholders: false }
     }
 
     fn fonts(&mut self) -> &mut Fonts {
@@ -260,7 +268,7 @@ impl Painter {
                 let y = pad + row as i32 * ch;
                 let w = if cell.wide { 2 * cw } else { cw };
                 if !cell.invisible {
-                    if let Some(c) = cell.text.chars().next().filter(|c| *c != ' ') {
+                    if let Some(c) = cell.text.chars().next().filter(|c| *c != ' ' && !(*c == KITTY_PLACEHOLDER && self.blank_kitty_placeholders)) {
                         let single = cell.text.chars().nth(1).is_none();
                         if !(single && box_drawing(&mut frame, c, x, y, cw, ch, fg)) {
                             let style = cell.bold as u8 | (cell.italic as u8) << 1;
