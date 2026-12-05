@@ -119,6 +119,8 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 - Screenshots: `term.screenshot()` / `testingterm screenshot`.
 - Pixels in a test: `term.pixels({ region })` returns raw RGBA (`at(x, y)` ->
   `[r, g, b, a]`), so you can assert colors and images without decoding PNGs.
+  To wait for a color, `await expect(term).toHaveColorAt({ x, y }, "#rrggbb",
+  { tolerance })` retries like the other assertions.
 - Videos: `launch(cmd, { record: true })`, `--video on` on `run`, or `testingterm
   record start|stop`. Videos show the pointer, clicks and keys pressed.
 - Let the human watch live: `--headed` on `run` or `new` opens a window, and

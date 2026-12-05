@@ -53,7 +53,7 @@ themes   (every bundled Ghostty theme name)
 terminal.verify(statement, { agent, model, effort, interact, timeout, artifacts, soft })   experimental
 terminal.close() -> { video?, profile? }
 
-expect(terminal).toHaveText / toHaveScreen / toHaveTitle / toHaveClipboard / toHaveCursorAt / toHaveExited({ code })   (.not works)
+expect(terminal).toHaveText / toHaveScreen / toHaveTitle / toHaveClipboard / toHaveColorAt(point, "#rrggbb", { tolerance }) / toHaveCursorAt / toHaveExited({ code })   (.not works)
 expect(locator).toBeVisible / toHaveCount
 expect(value).toBe / toEqual / toBeTruthy / toContain / toMatch / toBeGreaterThan / toBeLessThan
 

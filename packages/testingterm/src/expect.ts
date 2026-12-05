@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { Locator, type TextQuery } from "./locator.ts";
 import { Terminal } from "./terminal.ts";
+import type { Point } from "./types.ts";
 
 const POLL_MS = 30;
 
@@ -58,6 +59,9 @@ export interface TerminalAssertions {
   // fixme: placeholder copy
   /** Waits until the program has copied exactly `text` with OSC 52, or something matching the regex. */
   toHaveClipboard(text: TextQuery, options?: { timeout?: number }): Promise<void>;
+  // fixme: placeholder copy
+  /** Waits until the pixel at `point` (screenshot pixels, or the center of a `{ col, row }` cell) is `color` ("#rrggbb"), each channel within `tolerance` (default 0). */
+  toHaveColorAt(point: Point, color: string, options?: { tolerance?: number; timeout?: number }): Promise<void>;
   // fixme: placeholder copy
   /** Waits until the cursor is at the cell. */
   toHaveCursorAt(cell: { col: number; row: number }, options?: { timeout?: number }): Promise<void>;
@@ -144,6 +148,33 @@ function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAsser
       }, timeout);
       // fixme: placeholder copy
       if (!ok) fail(`expected the clipboard ${negated ? "not " : ""}to be ${show(text)}, but it is ${last === null ? "empty (nothing copied)" : JSON.stringify(last)}`);
+    },
+    async toHaveColorAt(point, color, options) {
+      const timeout = timeoutOf(options);
+      const tolerance = options?.tolerance ?? 0;
+      const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
+      // fixme: placeholder copy
+      if (!match) throw new TypeError(`toHaveColorAt needs a color like "#1ec81e", got ${JSON.stringify(color)}`);
+      const want = match.slice(1).map((hex) => parseInt(hex, 16));
+      let x: number;
+      let y: number;
+      if ("col" in point) {
+        const { cellWidth, cellHeight, padding } = (await terminal.info()) as unknown as { cellWidth: number; cellHeight: number; padding: number };
+        x = Math.floor(padding + (point.col + 0.5) * cellWidth);
+        y = Math.floor(padding + (point.row + 0.5) * cellHeight);
+      } else {
+        x = Math.floor(point.x);
+        y = Math.floor(point.y);
+      }
+      let seen = [0, 0, 0];
+      const ok = await poll(async () => {
+        seen = (await terminal.pixels({ region: { x, y, w: 1, h: 1 } })).at(x, y).slice(0, 3);
+        return seen.every((value, i) => Math.abs(value - want[i]!) <= tolerance) !== negated;
+      }, timeout);
+      const hex = "#" + seen.map((value) => value.toString(16).padStart(2, "0")).join("");
+      const within = tolerance ? ` (±${tolerance} per channel)` : "";
+      // fixme: placeholder copy
+      if (!ok) fail(`expected the pixel at ${x},${y} ${negated ? "not " : ""}to be ${color.toLowerCase()}${within} within ${timeout}ms, but it is ${hex}`);
     },
     async toHaveCursorAt(cell, options) {
       const timeout = timeoutOf(options);

@@ -14,6 +14,7 @@ await expect(term).toHaveText(/\d+ passed/);
 await expect(term).not.toHaveText("Loading");
 await expect(term).toHaveTitle("vim");
 await expect(term).toHaveClipboard("copied text");
+await expect(term).toHaveColorAt({ x: 60, y: 60 }, "#1ec81e");
 await expect(term).toHaveCursorAt({ col: 2, row: 0 });
 await expect(term).toHaveExited({ code: 0 });
 await expect(term).toHaveScreen("exact\nscreen contents");
@@ -22,6 +23,8 @@ await expect(term.getByText("item")).toHaveCount(3);
 ```
 
 Each one retries until it passes or the timeout runs out (5 seconds by default; pass `{ timeout }` to change one). Failures include the screen at the moment they gave up.
+
+`toHaveColorAt(point, "#rrggbb", { tolerance })` checks what was drawn, for programs that draw with kitty graphics or colored cells. `point` is screenshot pixels (the same as `click()`) or a `{ col, row }` cell, which means the cell's center. `tolerance` is the largest difference allowed per channel (default 0); scaled images and video frames blend at their edges, so 16 is a good start there. `.not` waits for a color to go away, like a hover highlight.
 
 `toHaveClipboard` checks what the program copied with OSC 52. A string must match exactly, because a copy that is off by a newline is a bug. Pass a regex for a looser check.
 

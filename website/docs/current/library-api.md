@@ -93,7 +93,7 @@ Properties: `id`, `name`, `command`, `artifacts`, `timeout`, `capabilities`, `so
 
 | Target | Matchers |
 | --- | --- |
-| `expect(terminal)` | `toHaveText`, `toHaveScreen`, `toHaveTitle`, `toHaveClipboard`, `toHaveCursorAt`, `toHaveExited` |
+| `expect(terminal)` | `toHaveText`, `toHaveScreen`, `toHaveTitle`, `toHaveClipboard`, `toHaveColorAt`, `toHaveCursorAt`, `toHaveExited` |
 | `expect(locator)` | `toBeVisible`, `toHaveCount` |
 | `expect(value)` | `toBe`, `toEqual`, `toBeTruthy`, `toContain`, `toMatch`, `toBeGreaterThan`, `toBeLessThan` |
 
