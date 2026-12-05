@@ -223,6 +223,18 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
+  /** What the program last copied with OSC 52 (or what {@link setClipboard} put there), or null if nothing was copied. */
+  async clipboard(): Promise<string | null> {
+    return (await this.connection.request<{ text: string | null } & Reply>("clipboard")).text;
+  }
+
+  // fixme: placeholder copy
+  /** Put text on the terminal's in-memory clipboard, for programs that read it with an OSC 52 query (needs `capabilities: { clipboardRead: true }`). */
+  async setClipboard(text: string): Promise<void> {
+    await this.act("clipboard", { text }, `set clipboard to ${text.length} chars`);
+  }
+
+  // fixme: placeholder copy
   /** Every line the program printed, including lines scrolled off the top. */
   async scrollback(): Promise<string> {
     return (await this.connection.request<{ text: string }>("scrollback")).text;

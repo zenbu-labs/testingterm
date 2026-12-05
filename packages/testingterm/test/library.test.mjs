@@ -238,6 +238,46 @@ test("setTheme reports color scheme changes to programs that subscribed with mod
   await term.close();
 });
 
+test("the program's OSC 52 copies land on the terminal's own clipboard", async () => {
+  const term = launch(["node", path.join(fixtures, "clipboard.mjs")], { artifacts: out });
+  await term.waitForText("ready");
+  assert.equal(await term.clipboard(), null);
+  await term.press("y");
+  await expect(term).toHaveClipboard("second line");
+  await expect(term).toHaveClipboard(/^second/);
+  await expect(term).not.toHaveClipboard("second", { timeout: 100 });
+  await term.press("p");
+  await term.waitForText("no reply");
+  await assert.rejects(expect(term).toHaveClipboard("first line", { timeout: 100 }), /expected the clipboard to be "first line", but it is "second line"/);
+  await assert.rejects(expect(term).not.toHaveClipboard(/^second/g, { timeout: 200 }));
+  await term.press("c");
+  await expect(term).toHaveClipboard("");
+  await term.close();
+});
+
+test("clipboardRead answers OSC 52 queries with the clipboard", async () => {
+  const term = launch(["node", path.join(fixtures, "clipboard.mjs")], { artifacts: out, capabilities: { clipboardRead: true } });
+  await term.waitForText("ready");
+  await term.setClipboard("pasted from the system");
+  await term.press("p");
+  await term.waitForText('pasted: "pasted from the system"');
+  await term.press("y");
+  await term.waitForText("copied");
+  await term.press("p");
+  await term.waitForText('pasted: "second line"');
+  await term.close();
+
+  const noWrites = launch(["node", path.join(fixtures, "clipboard.mjs")], { artifacts: out, capabilities: { preset: "apple-terminal", clipboardRead: true } });
+  await noWrites.waitForText("ready");
+  await noWrites.setClipboard("reads work without writes");
+  await noWrites.press("p");
+  await noWrites.waitForText('pasted: "reads work without writes"');
+  await noWrites.press("y");
+  await noWrites.waitForText("copied");
+  assert.equal(await noWrites.clipboard(), "reads work without writes");
+  await noWrites.close();
+});
+
 test("scrollback keeps lines that scrolled away", async () => {
   const term = launch("seq 1 200", { artifacts: out, rows: 10 });
   await term.waitForExit();

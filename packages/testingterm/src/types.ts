@@ -63,8 +63,11 @@ export interface Capabilities {
   kittyKeyboard?: boolean;
   kittyGraphics?: boolean;
   // fixme: placeholder copy
-  /** OSC 52 clipboard writes. */
+  /** OSC 52 clipboard writes. They go to the terminal's own in-memory clipboard, never the system one. */
   clipboard?: boolean;
+  // fixme: placeholder copy
+  /** Answer OSC 52 read queries with the in-memory clipboard. Default: false, like terminals that refuse reads (queries get no reply). */
+  clipboardRead?: boolean;
   // fixme: placeholder copy
   /** OSC 8 links. */
   hyperlinks?: boolean;

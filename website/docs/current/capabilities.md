@@ -47,7 +47,8 @@ Presets are approximations of those terminals, good for catching programs that a
 | `alternateScreen` | `true` | Full screen apps' alternate screen |
 | `kittyKeyboard` | `true` | The kitty keyboard protocol |
 | `kittyGraphics` | `true` | The kitty graphics protocol |
-| `clipboard` | `true` | OSC 52 clipboard writes |
+| `clipboard` | `true` | OSC 52 clipboard writes, to the terminal's own in-memory clipboard (`term.clipboard()`) |
+| `clipboardRead` | `false` | Answer OSC 52 read queries with that clipboard. Off by default, as in terminals that refuse or ask before reads: queries get no reply |
 | `hyperlinks` | `true` | OSC 8 links |
 | `title` | `true` | Setting the window title |
 | `graphemes` | `true` | Grapheme clustering (mode 2027), which decides emoji widths |
@@ -72,4 +73,4 @@ $ testingterm new --disable mouse,kitty-keyboard --colors 16 -- ./my-tui
 $ testingterm run tests/*.mjs --capabilities basic
 ```
 
-`--enable` turns features back on after a preset; `--term` sets `TERM`. `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.
+`--enable` turns features back on after a preset, and `--enable clipboard-read` answers clipboard reads; `--term` sets `TERM`. `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.

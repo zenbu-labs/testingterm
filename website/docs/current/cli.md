@@ -27,6 +27,7 @@ description: Every testingterm command.
 | --- | --- |
 | `screen [--styles] [--json]` | Screen text with cursor, title and modes |
 | `scrollback` | Everything printed |
+| `clipboard [text]` | Print what the program copied with OSC 52 (exit 1 if nothing), or set the clipboard |
 | `find <text> [--regex]` | Positions in cells and pixels |
 | `info` | Process ids, sizes and recording state |
 

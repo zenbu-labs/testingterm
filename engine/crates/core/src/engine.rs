@@ -149,6 +149,9 @@ impl Engine {
         let mut terminal = Terminal::new(config.cols, config.rows, config.scrollback).map_err(|e| e.to_string())?;
         terminal.resize(config.cols, config.rows, cell.0, cell.1).map_err(|e| e.to_string())?;
         apply_theme(&mut terminal, &theme);
+        if config.capabilities.clipboard_read() {
+            terminal.enable_clipboard_reads().map_err(|e| e.to_string())?;
+        }
         if config.capabilities.kitty_graphics() {
             let _ = terminal.enable_kitty_graphics();
             let _ = terminal.set_kitty_source_forwarding(false);
@@ -343,6 +346,12 @@ impl Engine {
             "wait" => return self.start_wait(client, id, &request),
             "screenshot" => self.screenshot(&request),
             "pixels" => self.pixels(&request),
+            "clipboard" => {
+                if let Some(text) = text_param(&request, "text") {
+                    self.terminal.set_clipboard(Some(text.into_bytes()));
+                }
+                Ok(json!({ "text": self.terminal.clipboard().map(|bytes| String::from_utf8_lossy(bytes).into_owned()) }))
+            }
             "record" => self.record_op(&request),
             "profile" => self.profile_op(&request),
             "theme" => match serde_json::from_value::<crate::config::ThemeSpec>(request.get("theme").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string()).and_then(|spec| spec.resolve()) {
@@ -373,7 +382,7 @@ impl Engine {
             other => Err(format!("unknown op \"{other}\"")),
         };
         if let Some(profile) = &mut self.profile {
-            if !matches!(op.as_str(), "screen" | "info" | "ping" | "reports") {
+            if !matches!(op.as_str(), "screen" | "info" | "ping" | "reports" | "clipboard") {
                 let args = request.clone();
                 profile.span(1, &op, started, Instant::now(), args);
             }

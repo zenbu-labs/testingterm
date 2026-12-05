@@ -64,7 +64,8 @@ Options:
                         bracketed-paste, focus-events, synchronized-output,
                         alternate-screen, kitty-keyboard, kitty-graphics,
                         clipboard, hyperlinks, title, graphemes
-  --enable <features>   Turn features back on after a preset
+  --enable <features>   Turn features back on after a preset, or turn on
+                        clipboard-read (answer OSC 52 read queries)
   --colors <n>          truecolor, 256, 16, 8 or none
   --term <name>         The TERM the program sees
   --json                Print the terminal's details as JSON
@@ -102,6 +103,17 @@ Options:
     summary: "Print everything the program printed, including scrolled-off lines",
     usage: "testingterm scrollback [--id <id>]",
     body: "",
+  },
+  clipboard: {
+    summary: "Print what the program copied with OSC 52, or set the clipboard",
+    usage: "testingterm clipboard [--id <id>] [text] [--json]",
+    body: `
+Without text, prints the terminal's in-memory clipboard: the last OSC 52 copy,
+with control characters shown as \\xNN (--json prints the exact value).
+Exits 1 when nothing was copied. With text, puts it on the clipboard for
+programs that read it with an OSC 52 query (start them with
+--enable clipboard-read). The system clipboard is never touched.
+`,
   },
   find: {
     summary: "Show where text is on screen, in cells and screenshot pixels",

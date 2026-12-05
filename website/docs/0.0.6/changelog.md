@@ -1,0 +1,39 @@
+---
+title: Changelog
+description: What changed in each version.
+---
+<!-- fixme: placeholder copy -->
+
+## 0.0.6
+
+- Color scheme reports: `CSI ? 996 n` is answered with dark or light from the theme, and `setTheme` / `testingterm theme` send `CSI ? 997 ; 1|2 n` to programs that turned on mode 2031 when the switch changes between dark and light.
+
+## 0.0.5
+
+- Kitty unicode placeholder cells (U+10EEEE) draw blank, like in Ghostty and kitty, instead of as missing-glyph boxes under transparent pixels or before the image arrives.
+- Images shown with unicode placeholders keep their aspect ratio and are centered in their cells, like in Ghostty and kitty, instead of being stretched.
+
+## 0.0.4
+
+- `term.pixels({ region, cursor })` returns the rendered frame, or a region of it, as raw RGBA, with `at(x, y)` in screenshot coordinates. It replaces taking a screenshot and decoding the PNG.
+
+## 0.0.3
+
+- `waitForStable` / `wait --stable` count kitty graphics changes: an image redrawn with new pixels, moved or removed is a screen change. Redrawing an identical image is not.
+
+## 0.0.2
+
+- npm releases are published by GitHub Actions through trusted publishing.
+- The `testingterm` command is kept in the npm package on every npm version (`bin` path fix).
+
+## 0.0.1
+
+First release:
+
+- Headless terminal engine on libghostty with CPU rendering, PNG screenshots, in process MP4 video and Chrome trace profiles.
+- Library: `launch`, keys, typing, paste, mouse at pixels and cells, locators, retrying `expect`, waits, `test()`.
+- CLI: `run`, step by step commands, `setup`, `upgrade`.
+- Ghostty and Rex themes, `theme: "ghostty"` / `"rex"`, custom colors, `setTheme`.
+- Terminal capabilities: presets and per feature switches.
+- Experimental: `verify` with Claude Code or Codex, headed mode.
+- curl installer for macOS and Linux, npm packages with per platform engines.

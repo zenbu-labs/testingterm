@@ -69,6 +69,7 @@ const FEATURES: Record<string, keyof Capabilities> = {
   "kitty-keyboard": "kittyKeyboard",
   "kitty-graphics": "kittyGraphics",
   clipboard: "clipboard",
+  "clipboard-read": "clipboardRead",
   hyperlinks: "hyperlinks",
   title: "title",
   graphemes: "graphemes",
@@ -245,6 +246,18 @@ async function screenCommand(args: Args): Promise<number> {
   }
   print(`${header(screen)}\n${screen.text}`);
   return 0;
+}
+
+async function clipboardCommand(args: Args): Promise<number> {
+  const json = args.flag("--json");
+  const values = args.positional();
+  const set = values.length > 0;
+  const reply = await call(args, "clipboard", set ? { text: unescape(values.join(" ")) } : {});
+  const text = reply.text as string | null;
+  if (json) print(JSON.stringify(text));
+  // The program chose these bytes; escape control characters so they can't drive the terminal printing them.
+  else if (!set && text !== null) print(text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`));
+  return text === null ? 1 : 0;
 }
 
 async function scrollbackCommand(args: Args): Promise<number> {
@@ -558,6 +571,7 @@ export const COMMANDS: Record<string, Handler> = {
   ls: lsCommand,
   screen: screenCommand,
   scrollback: scrollbackCommand,
+  clipboard: clipboardCommand,
   find: findCommand,
   type: typeCommand,
   press: pressCommand,
