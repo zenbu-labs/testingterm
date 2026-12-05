@@ -219,6 +219,25 @@ test("kitty unicode placeholder images keep their aspect ratio", async () => {
   assert.equal(divider.counts.get("220,40,40,255"), 8 * divider.cellWidth * Math.max(1, Math.round((8 * divider.cellWidth) / 96)));
 });
 
+test("setTheme reports color scheme changes to programs that subscribed with mode 2031", async () => {
+  const term = launch(["node", path.join(fixtures, "scheme.mjs")], { artifacts: out, theme: "dark" });
+  await term.waitForText("1: ESC[?997;1n");
+  await term.setTheme("light");
+  await term.waitForText("2: ESC[?997;2n");
+  await term.setTheme({ base: "light", background: "#202020", foreground: "#f0f0f0" });
+  await term.waitForText("3: ESC[?997;1n");
+  await term.setTheme("Dracula");
+  await term.type("s");
+  await term.waitForText("4: ESC[?997;1n");
+  await term.type("u");
+  await term.waitForText("unsubscribed");
+  await term.setTheme("light");
+  await term.type("s");
+  await term.waitForText("5: ESC[?997;2n");
+  assert.deepEqual((await term.text()).split("\n"), ["1: ESC[?997;1n", "2: ESC[?997;2n", "3: ESC[?997;1n", "4: ESC[?997;1n", "unsubscribed", "5: ESC[?997;2n"]);
+  await term.close();
+});
+
 test("scrollback keeps lines that scrolled away", async () => {
   const term = launch("seq 1 200", { artifacts: out, rows: 10 });
   await term.waitForExit();

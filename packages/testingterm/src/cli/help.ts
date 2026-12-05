@@ -238,7 +238,8 @@ https://ui.perfetto.dev.
 Applies a theme right away: dark, light, or any Ghostty or Rex theme by name
 (case and spaces don't matter). "ghostty" and "rex" use the theme your
 Ghostty config or Rex settings pick (add :light or :dark to choose a side).
-Pass colors to override parts of a theme.
+Pass colors to override parts of a theme. Programs that asked for color
+scheme reports (mode 2031) are told when the switch flips dark and light.
 
 Examples:
   testingterm theme Dracula

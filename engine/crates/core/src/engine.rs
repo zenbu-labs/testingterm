@@ -3,7 +3,7 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ghostty_vt::{ffi, ActiveScreen, KeyEncoder, KittyImageFormat, MouseEncoder, MouseEvent, Terminal};
+use ghostty_vt::{ffi, ActiveScreen, ColorScheme, KeyEncoder, KittyImageFormat, MouseEncoder, MouseEvent, Terminal};
 use serde_json::{json, Value};
 
 use crate::config::{Config, Rgb, Theme};
@@ -113,7 +113,7 @@ fn pattern(source: String, flags: &str) -> Result<regex_lite::Regex, String> {
     regex_lite::Regex::new(&source).map_err(|e| format!("bad regex: {e}"))
 }
 
-fn apply_theme(terminal: &mut Terminal, theme: &Theme) {
+fn apply_theme(terminal: &mut Terminal, theme: &Theme) -> Option<ColorScheme> {
     let mut palette = ghostty_vt::default_palette();
     for (slot, color) in palette.iter_mut().zip(&theme.palette) {
         *slot = ghostty_vt::RgbColor { r: color.r, g: color.g, b: color.b };
@@ -122,6 +122,7 @@ fn apply_theme(terminal: &mut Terminal, theme: &Theme) {
     set_color(terminal, ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, theme.foreground);
     set_color(terminal, ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, theme.background);
     set_color(terminal, ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, theme.cursor);
+    terminal.set_color_scheme(Some(if theme.is_dark() { ColorScheme::Dark } else { ColorScheme::Light }))
 }
 
 fn param<'a>(request: &'a Value, key: &str) -> Option<&'a Value> {
@@ -346,7 +347,11 @@ impl Engine {
             "profile" => self.profile_op(&request),
             "theme" => match serde_json::from_value::<crate::config::ThemeSpec>(request.get("theme").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string()).and_then(|spec| spec.resolve()) {
                 Ok(theme) => {
-                    apply_theme(&mut self.terminal, &theme);
+                    let before = apply_theme(&mut self.terminal, &theme);
+                    // Mode 2031: tell subscribed programs when the color scheme flips, like a terminal following the OS.
+                    if before.is_some_and(|scheme| scheme == ColorScheme::Dark) != theme.is_dark() && self.terminal.mode_get(2031).unwrap_or(false) {
+                        self.pty.write(if theme.is_dark() { b"\x1b[?997;1n" } else { b"\x1b[?997;2n" });
+                    }
                     self.theme = theme;
                     self.version += 1;
                     Ok(json!({ "background": self.theme.background.hex(), "foreground": self.theme.foreground.hex() }))

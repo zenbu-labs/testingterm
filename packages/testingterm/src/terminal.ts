@@ -448,7 +448,7 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** Switch to another theme while the program runs: a name like "Dracula", or colors like `{ base: "Nord", background: "#000000" }`. */
+  /** Switch to another theme while the program runs: a name like "Dracula", or colors like `{ base: "Nord", background: "#000000" }`. Programs subscribed to color scheme reports (mode 2031) are told when it flips between dark and light. */
   async setTheme(theme: Theme): Promise<void> {
     await this.act("theme", { theme: syncTheme(theme)?.theme ?? theme }, `theme ${typeof theme === "string" ? theme : JSON.stringify(theme)}`);
   }
