@@ -35,16 +35,12 @@ export function Tiles() {
 
       <Tile
         // fixme: placeholder copy
-        label="Read terminal state"
+        label="Capture what's happening"
         // fixme: placeholder copy
-        sub="Get the screen back as plain text, with the cursor and every color."
+        sub="Save pixel-exact screenshots and an MP4 of the whole run."
       >
-        <Sprite rows={windowRows(24, 20)} x={2} y={4} />
-        <Sprite rows={["gggggggggg", "", "gggggg", "", "gggggggggggg"]} x={5} y={11} />
-        <Sprite rows={["  o ", "oooo", "  o "]} x={28} y={12} />
-        <g className="px-at-04">
-          <Sprite rows={DOC} x={34} y={7} />
-        </g>
+        <Sprite rows={PHOTO} x={6} y={8} />
+        <Sprite rows={FILM} x={26} y={9} />
       </Tile>
 
       <Tile
@@ -60,12 +56,16 @@ export function Tiles() {
 
       <Tile
         // fixme: placeholder copy
-        label="Capture what's happening"
+        label="Read terminal state"
         // fixme: placeholder copy
-        sub="Save pixel-exact screenshots and an MP4 of the whole run."
+        sub="Get the screen back as plain text, with the cursor and every color."
       >
-        <Sprite rows={PHOTO} x={6} y={8} />
-        <Sprite rows={FILM} x={26} y={9} />
+        <Sprite rows={windowRows(24, 20)} x={2} y={4} />
+        <Sprite rows={["gggggggggg", "", "gggggg", "", "gggggggggggg"]} x={5} y={11} />
+        <Sprite rows={["  o ", "oooo", "  o "]} x={28} y={12} />
+        <g className="px-at-04">
+          <Sprite rows={DOC} x={34} y={7} />
+        </g>
       </Tile>
 
       <Tile
