@@ -31,12 +31,12 @@ export function frame(w: number, h: number, fill: string): Rows {
   );
 }
 
-export function windowRows(w: number, h: number): Rows {
+export function windowRows(w: number, h: number, lights = true): Rows {
   return Array.from({ length: h }, (_, r) => {
     if (r === 0 || r === 4 || r === h - 1) return "o".repeat(w);
     if (r >= 1 && r <= 3) {
       const bar = "w".repeat(w - 2).split("");
-      if (r === 2) {
+      if (r === 2 && lights) {
         bar[1] = "r";
         bar[3] = "y";
         bar[5] = "e";

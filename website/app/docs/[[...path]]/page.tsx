@@ -45,7 +45,7 @@ export default async function DocsPage({ params }: { params: Promise<{ path?: st
           <nav className="mt-6 space-y-6">
             {sections.map((section) => (
               <div key={section.title}>
-                <div className="mb-1.5 font-mono text-[10.5px] tracking-wide text-faint uppercase">{section.title}</div>
+                <div className="mb-1.5 font-mono text-[11.5px] text-faint">{section.title}</div>
                 <ul className="space-y-[1px]">
                   {section.pages.map((p) => {
                     const active = p.slug === slug;
@@ -56,7 +56,7 @@ export default async function DocsPage({ params }: { params: Promise<{ path?: st
                           className={`flex items-center justify-between border-l px-3 py-[5px] text-[13px] transition-colors ${active ? "border-ok text-text" : "border-border-soft text-muted hover:border-faint hover:text-text2"}`}
                         >
                           <span>{p.title}</span>
-                          {p.badge && <span className="font-mono text-[9.5px] tracking-wide text-faint uppercase">{p.badge}</span>}
+                          {p.badge && <span className="font-mono text-[10.5px] text-faint">{p.badge}</span>}
                         </Link>
                       </li>
                     );
@@ -78,7 +78,7 @@ export default async function DocsPage({ params }: { params: Promise<{ path?: st
               <nav className="space-y-4 border-t border-border-soft px-3.5 py-3">
                 {sections.map((section) => (
                   <div key={section.title}>
-                    <div className="mb-1 font-mono text-[10.5px] tracking-wide text-faint uppercase">{section.title}</div>
+                    <div className="mb-1 font-mono text-[11.5px] text-faint">{section.title}</div>
                     {section.pages.map((p) => (
                       <Link key={p.slug} href={docHref(version, p.slug)} className={`block py-[3px] text-[13px] ${p.slug === slug ? "text-text" : "text-muted"}`}>
                         {p.title}
@@ -121,7 +121,7 @@ export default async function DocsPage({ params }: { params: Promise<{ path?: st
           {doc.headings.length > 0 && (
             <>
               {/* fixme: placeholder copy */}
-              <div className="mb-2 font-mono text-[10.5px] tracking-wide text-faint uppercase">On this page</div>
+              <div className="mb-2 font-mono text-[11.5px] text-faint">On this page</div>
               <ul className="space-y-1.5">
                 {doc.headings.map((h) => (
                   <li key={h.id} className={h.depth === 3 ? "pl-3" : ""}>

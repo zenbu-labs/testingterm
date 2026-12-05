@@ -212,7 +212,7 @@ function Frame({ t, tick, allLit = false }: { t: number; tick: number; allLit?: 
       </g>
 
       <g opacity={lit("terminal")}>
-        <Sprite rows={windowRows(46, 32)} x={TX} y={TY} />
+        <Sprite rows={windowRows(46, 32, false)} x={TX} y={TY} />
         <LogoIcon x={TX + 15} y={TY + 0.9} size={3.4} />
         <text x={TX + 19.4} y={TY + 3.25} className="window-title">
           testingterm

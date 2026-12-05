@@ -5,10 +5,10 @@ import { useRouter } from "next/navigation";
 export default function VersionSelect({ version, versions, latest, slug, available }: { version: string; versions: string[]; latest: string; slug: string; available: Record<string, string[]> }) {
   const router = useRouter();
   return (
-    <label className="flex items-center gap-2 font-mono text-[11px] text-faint">
-      {/* fixme: placeholder copy */}
-      <span>version</span>
+    <label className="flex items-center font-mono text-[11px] text-faint">
       <select
+        // fixme: placeholder copy
+        aria-label="Docs version"
         value={version}
         onChange={(event) => {
           const next = event.target.value;
