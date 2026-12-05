@@ -34,7 +34,7 @@ export default function Home() {
         </header>
 
         <main>
-          <section className="pt-14 sm:pt-20">
+          <section className="min-h-[calc(100svh-46px)] pt-14 sm:pt-20">
             <h1 className="flex items-center gap-3.5 text-[28px] leading-none font-medium tracking-[-0.03em] text-text">
               <LogoMark className="h-[30px] w-auto" />
               testingterm

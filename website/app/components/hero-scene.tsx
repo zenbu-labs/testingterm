@@ -308,20 +308,40 @@ export function Scene({
   );
 }
 
+const STEPS = [
+  // fixme: placeholder copy
+  { from: START, to: 3.6, label: "the agent types and clicks" },
+  // fixme: placeholder copy
+  { from: 3.6, to: 5.8, label: "testingterm hands the agent a screenshot, video and text" },
+  // fixme: placeholder copy
+  { from: 5.8, to: 7.0, label: "the agent reviews them" },
+  // fixme: placeholder copy
+  { from: 7.0, to: 8.4, label: "the agent spots a layout bug" },
+  // fixme: placeholder copy
+  { from: 8.4, to: 10.4, label: "the agent fixes the code and reruns the test" },
+  // fixme: placeholder copy
+  { from: 10.4, to: END, label: "the test passes" },
+];
+
 export default function HeroScene() {
   const [time, setTime] = useState({ t: START, tick: 0 });
   const root = useRef<HTMLDivElement | null>(null);
+  const origin = useRef<number | null>(null);
+  const target = useRef<number | null>(null);
 
   useEffect(() => {
     const el = root.current;
     if (!el) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let frame = 0;
-    let started = 0;
     let visible = false;
     const loop = (now: number) => {
-      if (!started) started = now;
-      const tick = Math.floor(((now - started) / 1000) * FPS);
+      if (origin.current === null) origin.current = now;
+      if (target.current !== null) {
+        origin.current = now - (target.current - START) * SLOW * 1000;
+        target.current = null;
+      }
+      const tick = Math.floor(((now - origin.current) / 1000) * FPS);
       const t = START + ((tick / FPS / SLOW) % (END - START));
       setTime({ t: reduced ? 10.4 : t, tick });
       if (!reduced && visible) frame = requestAnimationFrame(loop);
@@ -338,9 +358,38 @@ export default function HeroScene() {
     };
   }, []);
 
+  const seek = (to: number) => {
+    target.current = to;
+  };
+
+  const current = Math.max(0, STEPS.findIndex((step) => time.t >= step.from && time.t < step.to));
+
   return (
     <div ref={root}>
       <Scene t={time.t} tick={time.tick} />
+      <div className="mt-5 flex gap-[3px]">
+        {STEPS.map((step, i) => {
+          const fill = i < current ? 1 : i > current ? 0 : Math.min(1, Math.max(0, (time.t - step.from) / (step.to - step.from)));
+          return (
+            <button
+              key={step.label}
+              type="button"
+              onClick={() => seek(step.from)}
+              // fixme: placeholder copy
+              aria-label={`Step ${i + 1}: ${step.label}`}
+              title={step.label}
+              className="group flex-1 py-2"
+            >
+              <span className="relative block h-[3px] overflow-hidden bg-border transition-colors group-hover:bg-faint">
+                <span className="absolute inset-y-0 left-0 bg-text2" style={{ width: `${fill * 100}%` }} />
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="font-mono text-[11.5px] text-muted" aria-live="polite">
+        {STEPS[current].label}
+      </p>
     </div>
   );
 }
