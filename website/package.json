@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "docs:check": "node scripts/docs.mjs check",
-    "docs:release": "node scripts/docs.mjs release"
+    "docs:release": "node scripts/docs.mjs release",
+    "og": "node scripts/og.mjs"
   },
   "dependencies": {
     "@vercel/analytics": "^2.0.1",

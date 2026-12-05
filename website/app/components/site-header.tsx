@@ -1,12 +1,14 @@
 import Link from "next/link";
 
 import { GithubMark } from "./icons";
+import { LogoMark } from "./sprites";
 
 export default function SiteHeader({ wide = false }: { wide?: boolean }) {
   return (
     <header className="border-b border-border-soft">
       <div className={`mx-auto flex h-[52px] ${wide ? "max-w-[1180px]" : "max-w-[880px]"} items-center justify-between px-5 sm:px-8`}>
-        <Link href="/" className="flex items-center text-[14px] tracking-tight text-text">
+        <Link href="/" className="flex items-center gap-2 text-[14px] tracking-tight text-text">
+          <LogoMark className="h-[16px] w-auto" />
           testingterm
         </Link>
         <div className="flex items-center gap-5">

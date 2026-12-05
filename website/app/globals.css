@@ -2,18 +2,22 @@
 
 :root {
   color-scheme: dark;
-  --bg: #0a0a0a;
-  --panel: #0d0d0d;
+  --bg: #000000;
+  --panel: #0a0a0a;
   --panel2: #141414;
-  --border: #262626;
-  --border-soft: #222222;
-  --text: #f5f5f5;
-  --text2: #d4d4d4;
-  --muted: #8a8a8a;
-  --faint: #555555;
-  --ok: #39c5cf;
-  --line: rgba(255, 255, 255, 0.05);
-  --line-strong: rgba(255, 255, 255, 0.08);
+  --border: #242424;
+  --border-soft: #1c1c1c;
+  --text: #eeeeee;
+  --text2: #cfcfcf;
+  --muted: #8c8c8c;
+  --faint: #575757;
+  --ok: #eeeeee;
+  --r: #ff4d5e;
+  --g: #3ddc84;
+  --b: #4d9fff;
+  --y: #ffd166;
+  --line: rgba(255, 255, 255, 0.06);
+  --line-strong: rgba(255, 255, 255, 0.09);
   --radius: 6px;
 }
 
@@ -22,14 +26,18 @@
     color-scheme: light;
     --bg: #fafafa;
     --panel: #f1f1f1;
-    --panel2: #ebebeb;
+    --panel2: #e9e9e9;
     --border: #d9d9d9;
     --border-soft: #e4e4e4;
     --text: #111111;
     --text2: #333333;
-    --muted: #757575;
+    --muted: #707070;
     --faint: #9a9a9a;
-    --ok: #1b7c83;
+    --ok: #111111;
+    --r: #e8364a;
+    --g: #12985a;
+    --b: #2f7fe0;
+    --y: #e0a800;
     --line: rgba(0, 0, 0, 0.06);
     --line-strong: rgba(0, 0, 0, 0.1);
   }
@@ -46,16 +54,19 @@
   --color-muted: var(--muted);
   --color-faint: var(--faint);
   --color-ok: var(--ok);
-  --font-sans: var(--font-inter);
+  --color-r: var(--r);
+  --color-g: var(--g);
+  --color-b: var(--b);
+  --font-sans: var(--font-mono-face);
   --font-mono: var(--font-mono-face);
 }
 
 body {
   background: var(--bg);
   color: var(--text);
-  font-family: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
-  font-size: 14px;
-  line-height: 22px;
+  font-family: var(--font-mono-face), ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 21px;
   overflow-x: hidden;
 }
 
@@ -277,7 +288,7 @@ pre {
 }
 .rails > div {
   position: relative;
-  max-width: 720px;
+  max-width: 600px;
   height: 100%;
   margin: 0 auto;
 }
@@ -309,4 +320,103 @@ pre {
   height: 1px;
   transform: translateX(-50%);
   background: var(--line);
+}
+
+:root {
+  --px-o: #5c5c5c;
+  --px-w: #262626;
+  --px-s: #050505;
+  --px-l: #dcdcdc;
+  --px-g: #444444;
+  --px-t: #8c8c8c;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --px-o: #2b2b2b;
+    --px-w: #e2e2e2;
+    --px-s: #1c1c1c;
+    --px-l: #ffffff;
+    --px-g: #bdbdbd;
+    --px-t: #8a8a8a;
+  }
+}
+.px-o { fill: var(--px-o); }
+.px-w { fill: var(--px-w); }
+.px-s { fill: var(--px-s); }
+.px-l { fill: var(--px-l); }
+.px-g,
+.px-g rect { fill: var(--px-g); }
+.px-t { fill: var(--px-t); }
+.px-R { fill: var(--r); }
+.px-G { fill: var(--g); }
+.px-B { fill: var(--b); }
+.px-Y { fill: var(--y); }
+.px-r { fill: var(--r); }
+.px-y { fill: var(--y); }
+.px-e { fill: var(--g); }
+.wm { fill: var(--text); }
+
+.px-hop { animation: px-hop 1.2s steps(1, end) infinite; }
+.px-click { animation: px-click 1.2s steps(1, end) infinite; }
+.px-grow { transform-box: fill-box; transform-origin: 50% 100%; animation: px-grow 2.4s steps(4, end) infinite both; }
+.px-at-04 { animation: px-at-04 4s steps(1, end) infinite; }
+@keyframes px-at-04 {
+  0%, 9.9% { opacity: 0; }
+  10.0%, 95% { opacity: 1; }
+  96%, 100% { opacity: 0; }
+}
+.px-at-08 { animation: px-at-08 4s steps(1, end) infinite; }
+@keyframes px-at-08 {
+  0%, 19.9% { opacity: 0; }
+  20.0%, 95% { opacity: 1; }
+  96%, 100% { opacity: 0; }
+}
+.px-at-12 { animation: px-at-12 4s steps(1, end) infinite; }
+@keyframes px-at-12 {
+  0%, 29.9% { opacity: 0; }
+  30.0%, 95% { opacity: 1; }
+  96%, 100% { opacity: 0; }
+}
+@keyframes px-hop {
+  50% { transform: translateY(-2px); }
+}
+@keyframes px-click {
+  50% { transform: translate(1px, 1px); }
+}
+@keyframes px-grow {
+  0% { transform: scaleY(0.25); }
+  50%, 90% { transform: scaleY(1); }
+  100% { transform: scaleY(0.25); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .px-hop,
+  .px-click,
+  .px-grow,
+  [class*="px-at-"] {
+    animation: none;
+  }
+}
+
+.logo-rgb g {
+  mix-blend-mode: screen;
+}
+.logo-r { stroke: var(--r); }
+.logo-g { stroke: var(--g); }
+.logo-b { stroke: var(--b); }
+@media (prefers-color-scheme: light) {
+  .logo-rgb g {
+    mix-blend-mode: multiply;
+  }
+}
+
+.thought {
+  font-family: var(--font-mono-face), ui-monospace, monospace;
+  font-size: 3px;
+  fill: var(--px-s);
+}
+.window-title {
+  font-family: var(--font-mono-face), ui-monospace, monospace;
+  font-size: 2.4px;
+  fill: var(--text2);
 }
