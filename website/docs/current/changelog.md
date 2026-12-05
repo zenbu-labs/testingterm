@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.4
+
+- `term.pixels({ region, cursor })` returns the rendered frame, or a region of it, as raw RGBA, with `at(x, y)` in screenshot coordinates. It replaces taking a screenshot and decoding the PNG.
+
 ## 0.0.3
 
 - `waitForStable` / `wait --stable` count kitty graphics changes: an image redrawn with new pixels, moved or removed is a screen change. Redrawing an identical image is not.

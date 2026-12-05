@@ -75,6 +75,7 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | Method | Notes |
 | --- | --- |
 | `screenshot({ path, name, cursor })` | `{ path, width, height }` |
+| `pixels({ region, cursor })` | Raw RGBA of the frame or a `{ x, y, w, h }` region: `{ x, y, width, height, rgba, at(x, y) }`. See [pixels](artifacts#pixels) |
 | `startRecording({ path, fps })`, `stopRecording()` | `{ path, durationMs }` |
 | `startProfile({ path })`, `stopProfile()` | Path of the trace |
 | `verify(statement, options)` | [Experimental](verify) |
