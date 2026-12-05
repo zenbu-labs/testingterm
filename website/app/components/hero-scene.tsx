@@ -312,7 +312,7 @@ const STEPS = [
   // fixme: placeholder copy
   { from: START, to: 3.6, label: "the agent types and clicks" },
   // fixme: placeholder copy
-  { from: 3.6, to: 5.8, label: "testingterm hands the agent a screenshot, video and text" },
+  { from: 3.6, to: 5.8, label: "testingterm returns back a screenshot, video, and full terminal state" },
   // fixme: placeholder copy
   { from: 5.8, to: 7.0, label: "the agent reviews them" },
   // fixme: placeholder copy
