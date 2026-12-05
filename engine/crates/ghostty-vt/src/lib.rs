@@ -515,6 +515,7 @@ struct TerminalCallbackState {
     bell_count: u16,
     pwd_changes: Vec<Vec<u8>>,
     clipboard_writes: Vec<Vec<u8>>,
+    clipboard: Option<Vec<u8>>,
     size_report: ffi::GhosttySizeReportSize,
     color_scheme: Option<ColorScheme>,
 }
@@ -627,13 +628,11 @@ unsafe fn capture_clipboard_write(
     }
     // SAFETY: the size check covers every field accessed below.
     let request = unsafe { &*write };
-    if request.location != ffi::GhosttyClipboardLocation_GHOSTTY_CLIPBOARD_LOCATION_STANDARD {
-        return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED;
-    }
 
     // SAFETY: userdata is the TerminalCallbackState installed with this terminal.
     let state = unsafe { &mut *userdata.cast::<TerminalCallbackState>() };
     if request.contents_len == 0 {
+        state.clipboard = Some(Vec::new());
         return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS;
     }
     if request.contents_len != 1 {
@@ -668,7 +667,47 @@ unsafe fn capture_clipboard_write(
         return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA;
     }
     state.clipboard_writes.push(bytes.to_vec());
+    state.clipboard = Some(bytes.to_vec());
     ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS
+}
+
+unsafe extern "C" fn clipboard_read_trampoline(
+    _terminal: ffi::GhosttyTerminal,
+    userdata: *mut c_void,
+    read: *const ffi::GhosttyClipboardRead,
+) {
+    let required_size = std::mem::offset_of!(ffi::GhosttyClipboardRead, reply)
+        + std::mem::size_of::<ffi::GhosttyClipboardReadReplyFn>();
+    // SAFETY: size is the leading field of the live request.
+    if userdata.is_null() || read.is_null() || unsafe { (*read).size } < required_size {
+        return;
+    }
+    // SAFETY: userdata is the TerminalCallbackState installed with this terminal.
+    let state = unsafe { &*userdata.cast::<TerminalCallbackState>() };
+    // SAFETY: the size check covers `reply`, and the request lives for this call.
+    let Some(reply) = (unsafe { (*read).reply }) else {
+        return;
+    };
+    // Without contents, returning without a reply answers OSC 52 with an empty clipboard.
+    let Some(text) = state.clipboard.as_deref() else {
+        return;
+    };
+    let mime = b"text/plain";
+    let content = ffi::GhosttyClipboardContent {
+        mime: ffi::GhosttyString { ptr: mime.as_ptr(), len: mime.len() },
+        data: ffi::GhosttyString { ptr: text.as_ptr(), len: text.len() },
+    };
+    let answer = ffi::GhosttyClipboardReadReply {
+        size: mem::size_of::<ffi::GhosttyClipboardReadReply>(),
+        result: ffi::GhosttyClipboardReadResult_GHOSTTY_CLIPBOARD_READ_RESULT_SUCCESS,
+        contents: &content,
+        contents_len: 1,
+        available: ptr::null(),
+        available_len: 0,
+        remember: false,
+    };
+    // SAFETY: reply is the terminal's answer function for this live request; content outlives the call.
+    unsafe { reply(read, &answer) };
 }
 
 unsafe fn borrowed_bytes<'a>(value: ffi::GhosttyString) -> Option<&'a [u8]> {
@@ -1183,6 +1222,30 @@ impl Terminal {
 
     pub fn take_clipboard_writes(&mut self) -> Vec<Vec<u8>> {
         mem::take(&mut self.callback_state.clipboard_writes)
+    }
+
+    // fixme: placeholder copy
+    /// The in-memory clipboard: the last OSC 52 write, or what `set_clipboard` put there.
+    pub fn clipboard(&self) -> Option<&[u8]> {
+        self.callback_state.clipboard.as_deref()
+    }
+
+    pub fn set_clipboard(&mut self, contents: Option<Vec<u8>>) {
+        self.callback_state.clipboard = contents;
+    }
+
+    // fixme: placeholder copy
+    /// Answer OSC 52 read queries with the in-memory clipboard. Off by default: queries get no reply.
+    pub fn enable_clipboard_reads(&mut self) -> Result<(), Error> {
+        let callback: ffi::GhosttyTerminalClipboardReadFn = Some(clipboard_read_trampoline);
+        unsafe {
+            ffi::ghostty_terminal_set(
+                self.raw,
+                ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
+                callback.map_or(ptr::null(), |callback| (callback as *const ()).cast()),
+            )
+            .into_result()
+        }
     }
 
     pub fn title(&self) -> String {
@@ -4792,9 +4855,11 @@ mod tests {
                 terminal.write(&bytes[..split]);
                 terminal.write(&bytes[split..]);
                 assert_eq!(terminal.take_clipboard_writes(), vec![b"a\0b".to_vec()]);
-                terminal.write(b"\x1b]52;c;?\x07\x1b]52;p;YQBi\x07");
+                terminal.write(b"\x1b]52;c;?\x07");
                 assert!(terminal.take_clipboard_writes().is_empty());
                 assert!(replies.lock().unwrap().is_empty());
+                terminal.write(b"\x1b]52;p;Yw==\x07");
+                assert_eq!(terminal.clipboard(), Some(b"c".as_slice()));
             }
         }
     }
@@ -5163,6 +5228,30 @@ mod tests {
             invalid
         );
         assert!(terminal.take_clipboard_writes().is_empty());
+    }
+
+    #[test]
+    fn enabled_clipboard_reads_answer_with_the_in_memory_clipboard() {
+        let mut terminal = Terminal::new(10, 3, 0).unwrap();
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&replies);
+        terminal
+            .set_write_pty_callback(move |bytes| captured.lock().unwrap().extend_from_slice(bytes))
+            .unwrap();
+        terminal.enable_clipboard_reads().unwrap();
+        terminal.write(b"\x1b]52;c;?\x07");
+        let empty = std::mem::take(&mut *replies.lock().unwrap());
+        terminal.write(b"\x1b]52;c;aGVsbG8=\x07\x1b]52;c;?\x1b\\");
+        assert_eq!(String::from_utf8_lossy(&replies.lock().unwrap()), "\x1b]52;c;aGVsbG8=\x1b\\");
+        replies.lock().unwrap().clear();
+        terminal.set_clipboard(Some(b"set by a test".to_vec()));
+        terminal.write(b"\x1b]52;c;?\x07");
+        assert_eq!(String::from_utf8_lossy(&replies.lock().unwrap()), "\x1b]52;c;c2V0IGJ5IGEgdGVzdA==\x07");
+        replies.lock().unwrap().clear();
+        terminal.write(b"\x1b]52;c;\x07\x1b]52;c;?\x07");
+        assert_eq!(terminal.clipboard(), Some(b"".as_slice()));
+        assert_eq!(String::from_utf8_lossy(&replies.lock().unwrap()), "\x1b]52;c;\x07");
+        assert_eq!(String::from_utf8_lossy(&empty), "\x1b]52;c;\x07");
     }
 
     #[test]

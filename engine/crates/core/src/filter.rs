@@ -22,6 +22,7 @@ pub struct Capabilities {
     pub kitty_keyboard: Option<bool>,
     pub kitty_graphics: Option<bool>,
     pub clipboard: Option<bool>,
+    pub clipboard_read: Option<bool>,
     pub hyperlinks: Option<bool>,
     pub title: Option<bool>,
     pub graphemes: Option<bool>,
@@ -89,6 +90,10 @@ impl Capabilities {
 
     pub fn kitty_graphics(&self) -> bool {
         Self::on(self.kitty_graphics)
+    }
+
+    pub fn clipboard_read(&self) -> bool {
+        self.clipboard_read == Some(true)
     }
 
     pub fn env(&self) -> Vec<(String, Option<String>)> {
@@ -242,7 +247,11 @@ impl Filter {
         let body = &sequence[2..];
         let number: String = body.iter().take_while(|b| b.is_ascii_digit()).map(|b| *b as char).collect();
         match number.as_str() {
-            "52" => Capabilities::on(self.caps.clipboard),
+            "52" => {
+                let end = sequence.len() - if sequence.ends_with(b"\x07") { 1 } else { 2 };
+                let payload = body[..end - 2].splitn(3, |b| *b == b';').nth(2).unwrap_or_default();
+                if payload == b"?" { self.caps.clipboard_read() } else { Capabilities::on(self.caps.clipboard) }
+            }
             "8" => Capabilities::on(self.caps.hyperlinks),
             "0" | "1" | "2" => Capabilities::on(self.caps.title),
             _ => true,

@@ -49,6 +49,7 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | `text()` | The visible screen as text |
 | `scrollback()` | Everything printed, including lines scrolled away |
 | `styles()` | Rows of spans: `{ text, col, fg, bg, bold, italic, faint, underline, overline, strikethrough, inverse }` |
+| `clipboard()` | What the program last copied with OSC 52, or `null`. testingterm keeps its own in-memory clipboard and never touches the system one |
 | `find(text)` | Every match: `{ text, row, col, width, x, y, w, h, center }` |
 | `info()` | Engine and program process ids, sizes, recording state |
 
@@ -65,6 +66,7 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | `wheel(lines, at?)` | Positive scrolls down |
 | `resize(cols, rows)`, `signal(name)`, `focus(bool)`, `scroll(lines)` | |
 | `setTheme(theme)` | Switch theme live |
+| `setClipboard(text)` | Put text on the in-memory clipboard for programs that read it with OSC 52 (needs `capabilities: { clipboardRead: true }`) |
 
 ### Waiting
 
@@ -91,7 +93,7 @@ Properties: `id`, `name`, `command`, `artifacts`, `timeout`, `capabilities`, `so
 
 | Target | Matchers |
 | --- | --- |
-| `expect(terminal)` | `toHaveText`, `toHaveScreen`, `toHaveTitle`, `toHaveCursorAt`, `toHaveExited` |
+| `expect(terminal)` | `toHaveText`, `toHaveScreen`, `toHaveTitle`, `toHaveClipboard`, `toHaveCursorAt`, `toHaveExited` |
 | `expect(locator)` | `toBeVisible`, `toHaveCount` |
 | `expect(value)` | `toBe`, `toEqual`, `toBeTruthy`, `toContain`, `toMatch`, `toBeGreaterThan`, `toBeLessThan` |
 

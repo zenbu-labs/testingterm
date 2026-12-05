@@ -12,6 +12,7 @@ const FULL: ResolvedCapabilities = {
   kittyKeyboard: true,
   kittyGraphics: true,
   clipboard: true,
+  clipboardRead: false,
   hyperlinks: true,
   title: true,
   graphemes: true,

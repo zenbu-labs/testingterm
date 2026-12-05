@@ -13,6 +13,7 @@ await expect(term).toHaveText("Ready");
 await expect(term).toHaveText(/\d+ passed/);
 await expect(term).not.toHaveText("Loading");
 await expect(term).toHaveTitle("vim");
+await expect(term).toHaveClipboard("copied text");
 await expect(term).toHaveCursorAt({ col: 2, row: 0 });
 await expect(term).toHaveExited({ code: 0 });
 await expect(term).toHaveScreen("exact\nscreen contents");
@@ -21,6 +22,8 @@ await expect(term.getByText("item")).toHaveCount(3);
 ```
 
 Each one retries until it passes or the timeout runs out (5 seconds by default; pass `{ timeout }` to change one). Failures include the screen at the moment they gave up.
+
+`toHaveClipboard` checks what the program copied with OSC 52. A string must match exactly, because a copy that is off by a newline is a bug. Pass a regex for a looser check.
 
 Regex flags work as in JavaScript: `/^ok$/m` matches a whole line, `/ok/i` ignores case.
 

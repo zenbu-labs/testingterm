@@ -4,6 +4,12 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.7
+
+- In-memory clipboard per terminal: `term.clipboard()` returns what the program last copied with OSC 52, `expect(term).toHaveClipboard(text)` waits for a copy, and `term.setClipboard(text)` sets what reads return. CLI: `testingterm clipboard [text]`. The system clipboard is never touched.
+- New `clipboardRead` capability (`--enable clipboard-read`): answers OSC 52 read queries. Off by default.
+- OSC 52 writes to any target (`c`, `p`, `s`, ...) go to that one clipboard.
+
 ## 0.0.6
 
 - Color scheme reports: `CSI ? 996 n` is answered with dark or light from the theme, and `setTheme` / `testingterm theme` send `CSI ? 997 ; 1|2 n` to programs that turned on mode 2031 when the switch changes between dark and light.

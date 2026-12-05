@@ -29,7 +29,10 @@ function failWith(message: string, screen?: string): never {
 }
 
 function matches(text: string, query: TextQuery): boolean {
-  return query instanceof RegExp ? query.test(text) : text.includes(query);
+  if (!(query instanceof RegExp)) return text.includes(query);
+  // A g or y regex keeps lastIndex between calls; every poll must test the text from the start.
+  query.lastIndex = 0;
+  return query.test(text);
 }
 
 async function poll(check: () => Promise<boolean>, timeout: number): Promise<boolean> {
@@ -52,6 +55,9 @@ export interface TerminalAssertions {
   // fixme: placeholder copy
   /** Waits until the title contains `title`. */
   toHaveTitle(title: TextQuery, options?: { timeout?: number }): Promise<void>;
+  // fixme: placeholder copy
+  /** Waits until the program has copied exactly `text` with OSC 52, or something matching the regex. */
+  toHaveClipboard(text: TextQuery, options?: { timeout?: number }): Promise<void>;
   // fixme: placeholder copy
   /** Waits until the cursor is at the cell. */
   toHaveCursorAt(cell: { col: number; row: number }, options?: { timeout?: number }): Promise<void>;
@@ -127,6 +133,17 @@ function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAsser
       }, timeout);
       // fixme: placeholder copy
       if (!ok) fail(`expected the title ${negated ? "not " : ""}to match ${show(title)}, but it is ${JSON.stringify(last)}`);
+    },
+    async toHaveClipboard(text, options) {
+      const timeout = timeoutOf(options);
+      let last: string | null = null;
+      const ok = await poll(async () => {
+        last = await terminal.clipboard();
+        const hit = last !== null && (text instanceof RegExp ? matches(last, text) : last === text);
+        return hit !== negated;
+      }, timeout);
+      // fixme: placeholder copy
+      if (!ok) fail(`expected the clipboard ${negated ? "not " : ""}to be ${show(text)}, but it is ${last === null ? "empty (nothing copied)" : JSON.stringify(last)}`);
     },
     async toHaveCursorAt(cell, options) {
       const timeout = timeoutOf(options);

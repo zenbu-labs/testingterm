@@ -36,7 +36,7 @@ Every terminal also listens on a unix socket and is listed by `testingterm ls`, 
 ```ts
 launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Terminal
 
-terminal.screen() / text() / scrollback() / styles() / info()
+terminal.screen() / text() / scrollback() / styles() / info() / clipboard()
 terminal.type(text, { delay }) / press(keys, { count }) / paste(text)
 terminal.click(point, { button, count, modifiers }) / dblclick / move / down / up / drag(from, to) / wheel(lines, at?)
 terminal.getByText(text | RegExp, { exact }) -> Locator: first() last() nth(i) all() count() box() waitFor() click() hover()
@@ -47,12 +47,13 @@ terminal.pixels({ region: { x, y, w, h }, cursor }) -> { x, y, width, height, rg
 terminal.startRecording({ path, fps }) / stopRecording()
 terminal.startProfile({ path }) / stopProfile()
 terminal.resize(cols, rows) / signal(name) / focus(bool) / scroll(lines)
+terminal.setClipboard(text)   (OSC 52 reads need capabilities: { clipboardRead: true })
 terminal.setTheme("Dracula" | { base, background, foreground, cursor, cursorText, palette })
 themes   (every bundled Ghostty theme name)
 terminal.verify(statement, { agent, model, effort, interact, timeout, artifacts, soft })   experimental
 terminal.close() -> { video?, profile? }
 
-expect(terminal).toHaveText / toHaveScreen / toHaveTitle / toHaveCursorAt / toHaveExited({ code })   (.not works)
+expect(terminal).toHaveText / toHaveScreen / toHaveTitle / toHaveClipboard / toHaveCursorAt / toHaveExited({ code })   (.not works)
 expect(locator).toBeVisible / toHaveCount
 expect(value).toBe / toEqual / toBeTruthy / toContain / toMatch / toBeGreaterThan / toBeLessThan
 

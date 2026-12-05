@@ -67,6 +67,7 @@ at a time, reading the screen after each step, like a person would.
 testingterm new --name app -- npm run dev      # prints the terminal id
 testingterm wait --text "ready"
 testingterm screen                              # text, cursor, title, modes
+testingterm clipboard                           # what the program copied (OSC 52)
 testingterm press Down Down Enter
 testingterm type "hello\n"
 testingterm click --text "Save"                 # waits for the text, clicks its center

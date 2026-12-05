@@ -40,6 +40,28 @@ test("step by step session", () => {
   assert.match(tt("ls"), /no terminals running/);
 });
 
+test("clipboard command reads and sets the in-memory clipboard", () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "clipboard.mjs");
+  const id = tt("new", "--enable", "clipboard-read", "--", "node", fixture).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "ready");
+    assert.equal(ttStatus("clipboard").status, 1);
+    tt("press", "y");
+    tt("wait", "--text", "copied");
+    assert.equal(tt("clipboard").trim(), "second line");
+    tt("clipboard", "from the cli");
+    tt("press", "p");
+    assert.match(tt("wait", "--text", "from the cli"), /^ok after/);
+    tt("clipboard", "a\\eb");
+    assert.equal(tt("clipboard").trim(), "a\\x1bb");
+    assert.equal(tt("clipboard", "--json").trim(), JSON.stringify("a\x1bb"));
+    tt("clipboard", "");
+    assert.equal(tt("clipboard", "--json").trim(), '""');
+  } finally {
+    tt("close", "--id", id);
+  }
+});
+
 test("run reports passes, failures and artifacts", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-run-"));
   const file = path.join(dir, "cases.test.mjs");
