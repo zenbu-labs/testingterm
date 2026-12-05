@@ -278,6 +278,22 @@ test("clipboardRead answers OSC 52 queries with the clipboard", async () => {
   await noWrites.close();
 });
 
+test("toHaveColorAt waits for a pixel color", async () => {
+  const term = launch(["node", path.join(fixtures, "square.mjs")], { artifacts: out, cursor: false });
+  const point = { x: 30, y: 30 };
+  await expect(term).toHaveColorAt(point, "#dc1e1e");
+  await term.press("g");
+  const started = Date.now();
+  await expect(term).toHaveColorAt(point, "#1ec81e");
+  assert.ok(Date.now() - started >= 250, "it waited for the redraw");
+  await expect(term).not.toHaveColorAt(point, "#dc1e1e");
+  await expect(term).toHaveColorAt({ col: 0, row: 0 }, "#1EC81E");
+  await expect(term).toHaveColorAt(point, "#20c420", { tolerance: 4 });
+  await assert.rejects(expect(term).toHaveColorAt(point, "#20c420", { timeout: 100 }), /expected the pixel at 30,30 to be #20c420 within 100ms, but it is #1ec81e/);
+  await assert.rejects(expect(term).toHaveColorAt(point, "green"), TypeError);
+  await term.close();
+});
+
 test("scrollback keeps lines that scrolled away", async () => {
   const term = launch("seq 1 200", { artifacts: out, rows: 10 });
   await term.waitForExit();

@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.8
+
+- `expect(term).toHaveColorAt(point, "#rrggbb", { tolerance })` waits until a pixel (screenshot pixels or a cell's center) has a color, within `tolerance` per channel. `.not` waits for a color to go away.
+
 ## 0.0.7
 
 - In-memory clipboard per terminal: `term.clipboard()` returns what the program last copied with OSC 52, `expect(term).toHaveClipboard(text)` waits for a copy, and `term.setClipboard(text)` sets what reads return. CLI: `testingterm clipboard [text]`. The system clipboard is never touched.

@@ -26,6 +26,8 @@ const box = await term.getByText("Save").box();
 const button = await term.pixels({ region: box });
 ```
 
+To wait for a color instead of reading it once, use `await expect(term).toHaveColorAt(point, "#rrggbb", { tolerance })`; see [waiting and assertions](waiting-and-assertions).
+
 `pixels()` renders exactly what `screenshot()` would save. Coordinates are screenshot pixels, the same ones `click()` and `box()` use, and `at(x, y)` takes them even for a region. `rgba` holds 4 bytes per pixel, row by row from the region's top left. A `region` (`{ x, y, w, h }`, so a `Box` fits) is cropped in the engine and is much cheaper than the whole frame, so prefer one when checking pixels in a loop.
 
 ## Video
