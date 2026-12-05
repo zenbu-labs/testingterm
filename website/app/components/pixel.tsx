@@ -49,8 +49,7 @@ export function Tiles() {
 
       <Tile
         label="built on libghostty"
-        // fixme: placeholder copy
-        sub="Ghostty's terminal core runs your program, so the agent sees what your users see."
+        sub="Powered by Ghostty's terminal core"
       >
         <Sprite rows={windowRows(26, 20)} x={2} y={4} />
         <Sprite rows={["llllll", "", "gggggggggggg", "", "ggggggg"]} x={5} y={11} />

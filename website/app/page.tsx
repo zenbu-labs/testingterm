@@ -85,6 +85,10 @@ export default function Home() {
           {/* fixme: placeholder copy */}
           <span className="font-mono text-[11px] text-faint">© 2026 Zenbu Labs</span>
           <span className="flex items-center gap-5">
+            <a href="mailto:rob@zenbu.dev" className="font-mono text-[11px] text-faint transition-colors hover:text-text2">
+              {/* fixme: placeholder copy */}
+              contact
+            </a>
             <a
               href="https://www.npmjs.com/package/testingterm"
               target="_blank"
@@ -95,10 +99,6 @@ export default function Home() {
               className="flex items-center text-faint transition-colors hover:text-text2"
             >
               <NpmMark />
-            </a>
-            <a href="mailto:rob@zenbu.dev" className="font-mono text-[11px] text-faint transition-colors hover:text-text2">
-              {/* fixme: placeholder copy */}
-              contact
             </a>
             <a
               href="https://github.com/zenbu-labs/testingterm"
