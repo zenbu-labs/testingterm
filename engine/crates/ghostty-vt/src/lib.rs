@@ -1909,6 +1909,80 @@ impl Terminal {
         self.kitty_image_placements_with_data_filter(|_| true)
     }
 
+    /// Hash of what kitty graphics draw in the viewport. Placement ids are left out because
+    /// redrawing an image creates new ones; unicode placeholder cells are part of the cell text.
+    pub fn kitty_graphics_fingerprint(&self) -> Result<u64, Error> {
+        let graphics = self.kitty_graphics()?;
+        if graphics.is_null() || !self.kitty_graphics_may_have_placements()? {
+            return Ok(0);
+        }
+        let mut iterator: ffi::GhosttyKittyGraphicsPlacementIterator = ptr::null_mut();
+        unsafe {
+            ffi::ghostty_kitty_graphics_placement_iterator_new(ptr::null(), &mut iterator)
+                .into_result()?;
+            ffi::ghostty_kitty_graphics_get(
+                graphics,
+                ffi::GhosttyKittyGraphicsData_GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR,
+                (&mut iterator as *mut ffi::GhosttyKittyGraphicsPlacementIterator).cast(),
+            )
+            .into_result()?;
+        }
+        let _guard = KittyPlacementIteratorGuard { raw: iterator };
+
+        let mut no_data = |_: KittyImageDescriptor| false;
+        let mut drawn = Vec::new();
+        let mut placeholders = Vec::new();
+        while unsafe { ffi::ghostty_kitty_graphics_placement_next(iterator) } {
+            if !kitty_placement_bool(iterator, KITTY_PLACEMENT_DATA_IS_VIRTUAL)? {
+                if let Some(p) = self.kitty_image_placement(graphics, iterator, &mut no_data)? {
+                    let r = p.render;
+                    drawn.push((
+                        p.z,
+                        p.data_fingerprint,
+                        (p.x_offset, p.y_offset),
+                        (r.viewport_col, r.viewport_row, r.pixel_width, r.pixel_height),
+                        (r.source_x, r.source_y, r.source_width, r.source_height),
+                    ));
+                }
+                continue;
+            }
+            let image_id = kitty_placement_u32(
+                iterator,
+                ffi::GhosttyKittyGraphicsPlacementData_GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID,
+            )?;
+            let image = unsafe { ffi::ghostty_kitty_graphics_image(graphics, image_id) };
+            if image.is_null() {
+                continue;
+            }
+            let width = kitty_image_u32(
+                image,
+                ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_WIDTH,
+            )?;
+            let height = kitty_image_u32(
+                image,
+                ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_HEIGHT,
+            )?;
+            let format = kitty_image_format(image)?;
+            let (descriptor, _, _) =
+                self.kitty_placement_payload(image, image_id, 0, width, height, format, &mut no_data)?;
+            placeholders.push((
+                image_id,
+                descriptor.data_fingerprint,
+                kitty_placement_u32(iterator, KITTY_PLACEMENT_DATA_COLUMNS)?,
+                kitty_placement_u32(iterator, KITTY_PLACEMENT_DATA_ROWS)?,
+                kitty_placement_i32(
+                    iterator,
+                    ffi::GhosttyKittyGraphicsPlacementData_GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z,
+                )?,
+            ));
+        }
+        drawn.sort_unstable();
+        placeholders.sort_unstable();
+        let mut hasher = DefaultHasher::new();
+        (drawn, placeholders).hash(&mut hasher);
+        Ok(hasher.finish())
+    }
+
     pub fn kitty_image_placements_with_data_filter<F>(
         &self,
         mut needs_data: F,

@@ -82,8 +82,8 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 ## Rules that keep tests reliable
 
 - Never sleep. Wait for what you expect: `waitForText` / `--text`, `--gone`,
-  `waitForStable(ms)` / `--stable` after animations and spinners, `--idle` for
-  output to stop, `waitForExit` / `--exit`.
+  `waitForStable(ms)` / `--stable` after animations and spinners (kitty graphics
+  changes count too), `--idle` for output to stop, `waitForExit` / `--exit`.
 - `expect(term)` assertions retry until they pass or time out (default 5s), so
   they never race the program.
 - `getByText()` is strict: if the text appears more than once it errors; pick

@@ -38,7 +38,7 @@ await term.waitForTitle("done");
 const { exitCode, signal } = await term.waitForExit();
 ```
 
-- **`waitForStable(ms)`**: the screen did not change for `ms`. Use it after animations and spinners, before taking screenshots.
+- **`waitForStable(ms)`**: the screen did not change for `ms`: no change to text, colors, the cursor or kitty graphics images. Redrawing an identical image does not count as a change. Use it after animations and spinners, before taking screenshots.
 - **`waitForIdle(ms)`**: the program printed nothing for `ms`.
 - Add `{ scrollback: true }` to text waits to search lines that scrolled off the top.
 

@@ -91,6 +91,30 @@ test("screenshot, video and profile files", async () => {
   assert.ok(trace.traceEvents.some((e) => e.name === "output"));
 });
 
+test("waitForStable waits for kitty graphics to stop changing", async () => {
+  const term = launch(["node", path.join(fixtures, "graphics.mjs"), "1500"], { artifacts: out });
+  await term.waitForText("go");
+  await term.waitForStable(500);
+  assert.ok((await term.text()).includes("done"));
+  await term.close();
+});
+
+test("waitForStable waits for unicode placeholder images to stop changing", async () => {
+  const term = launch(["node", path.join(fixtures, "graphics.mjs"), "1500", "placeholder"], { artifacts: out });
+  await term.waitForText("go");
+  await term.waitForStable(500);
+  assert.ok((await term.text()).includes("done"));
+  await term.close();
+});
+
+test("waitForStable ignores redraws of the same image", async () => {
+  const term = launch(["node", path.join(fixtures, "graphics.mjs"), "3000", "same"], { artifacts: out });
+  await term.waitForText("go");
+  await term.waitForStable(300);
+  assert.ok(!(await term.text()).includes("done"));
+  await term.close();
+});
+
 test("scrollback keeps lines that scrolled away", async () => {
   const term = launch("seq 1 200", { artifacts: out, rows: 10 });
   await term.waitForExit();

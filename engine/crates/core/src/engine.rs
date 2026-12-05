@@ -67,6 +67,7 @@ pub struct Engine {
     hash: u64,
     last_output: Instant,
     last_change: Instant,
+    graphics_hash: u64,
     output_done: bool,
     exit: Option<(Option<i32>, Option<String>)>,
     exit_announced: bool,
@@ -85,7 +86,7 @@ pub struct Engine {
     started: Instant,
 }
 
-fn hash_screen(screen: &Screen) -> u64 {
+fn hash_screen(screen: &Screen, graphics: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for cell in &screen.cells {
@@ -95,6 +96,7 @@ fn hash_screen(screen: &Screen) -> u64 {
         (cell.bold, cell.italic, cell.inverse, cell.underline).hash(&mut hasher);
     }
     screen.cursor.map(|c| (c.col, c.row, c.visible)).hash(&mut hasher);
+    graphics.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -186,6 +188,7 @@ impl Engine {
             hash: 0,
             last_output: now,
             last_change: now,
+            graphics_hash: 0,
             output_done: false,
             exit: None,
             exit_announced: false,
@@ -385,7 +388,11 @@ impl Engine {
                 cursor_color: self.theme.cursor,
                 cursor_text: None,
             });
-            let hash = hash_screen(&screen);
+            // A failed read keeps the last graphics hash so it does not look like a change.
+            if let Ok(graphics) = self.terminal.kitty_graphics_fingerprint() {
+                self.graphics_hash = graphics;
+            }
+            let hash = hash_screen(&screen, self.graphics_hash);
             if hash != self.hash {
                 self.hash = hash;
                 self.last_change = Instant::now();

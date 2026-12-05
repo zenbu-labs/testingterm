@@ -356,7 +356,7 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** Wait until the screen has not changed for `ms` milliseconds. Useful after animations and spinners. */
+  /** Wait until the screen (text, colors, cursor and kitty graphics) has not changed for `ms` milliseconds. Useful after animations and spinners. */
   async waitForStable(ms = 150, options: WaitOptions = {}): Promise<void> {
     await this.wait({ stable: ms }, options, `wait for the screen to settle for ${ms}ms`);
   }
