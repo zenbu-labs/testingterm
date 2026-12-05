@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.3
+
+- `waitForStable` / `wait --stable` count kitty graphics changes: an image redrawn with new pixels, moved or removed is a screen change. Redrawing an identical image is not.
+
 ## 0.0.2
 
 - npm releases are published by GitHub Actions through trusted publishing.

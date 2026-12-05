@@ -192,7 +192,7 @@ Conditions:
   --regex <pattern>     A regex matches the screen
   --gone <text>         The text is no longer on screen
   --idle <ms>           The program printed nothing for this long
-  --stable <ms>         The screen did not change for this long
+  --stable <ms>         The screen, including images, did not change for this long
   --title <text>        The title contains the text
   --exit                The program exited (prints the exit code)
   --scrollback          Search the whole history, not just the screen
