@@ -90,8 +90,7 @@ export default async function DocsPage({ params }: { params: Promise<{ path?: st
             </details>
           </div>
           <div className="mb-7 border border-border bg-panel px-3.5 py-2.5 text-[12px] leading-[1.6] text-muted">
-            {/* fixme: placeholder copy */}
-            These docs were written by an AI agent. They were checked against the code, but may still contain mistakes; when in doubt, trust <code className="font-mono text-text2">testingterm --help</code> and the types.
+            Warning: these docs were written by an AI, and are a placeholder for human written docs
           </div>
           {version !== latest && (
             <div className="mb-7 border border-border bg-panel px-3.5 py-2.5 text-[12px] text-muted">
