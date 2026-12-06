@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
@@ -8,6 +9,52 @@ import { UsageError } from "./args.ts";
 
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
 const paint = (code: string, text: string) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
+
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]s$/;
+const skipped = (name: string) => name === "node_modules" || (name.startsWith(".") && name !== "." && name !== "..");
+const isFile = (file: string) => fs.statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
+
+function testFilesIn(dir: string): string[] {
+  const found: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (skipped(entry.name)) continue;
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...testFilesIn(file));
+    else if (TEST_FILE.test(entry.name) && isFile(file)) found.push(file);
+  }
+  return found.sort();
+}
+
+// Expanded here, not by the shell, so quoted patterns and ** work the same everywhere.
+export function resolveTestFiles(args: string[], cwd = process.cwd()): string[] {
+  const files = new Set<string>();
+  for (const arg of args) {
+    const target = path.resolve(cwd, arg);
+    const stat = fs.statSync(target, { throwIfNoEntry: false });
+    let matched: string[];
+    if (stat?.isDirectory()) {
+      matched = testFilesIn(target);
+      // fixme: placeholder copy
+      if (!matched.length) throw new UsageError(`no test files in ${arg} (looked for *.test.* and *.spec.* files)`);
+    } else if (stat) {
+      matched = [target];
+    } else if (/[*?[{]|[+@!]\(/.test(arg)) {
+      const named = new Set(arg.split(/[\\/]/));
+      matched = fs
+        .globSync(arg, { cwd, exclude: (name: string) => skipped(path.basename(name)) && !named.has(path.basename(name)) })
+        .map((file) => path.resolve(cwd, file))
+        .filter(isFile)
+        .sort();
+      // fixme: placeholder copy
+      if (!matched.length) throw new UsageError(`no files match ${arg}`);
+    } else {
+      // fixme: placeholder copy
+      throw new UsageError(`no such file or directory: ${arg}`);
+    }
+    for (const file of matched) files.add(file);
+  }
+  return [...files];
+}
 
 function indent(text: string, by = "    "): string {
   return text.split("\n").map((line) => `${by}${line}`).join("\n");
@@ -57,7 +104,7 @@ export async function runCommand(args: Args): Promise<number> {
   if (timeout !== undefined) settings.timeout = timeout;
   if (theme) settings.theme = theme;
   if (capabilities) settings.capabilities = capabilities;
-  const targets = code ? [evalFile(code, path.join(os.tmpdir(), "testingterm", "eval"))] : files.map((f) => path.resolve(f));
+  const targets = code ? [evalFile(code, path.join(os.tmpdir(), "testingterm", "eval"))] : resolveTestFiles(files);
   const single = targets.length === 1;
   const result = await runFiles(targets, {
     artifacts,

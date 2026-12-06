@@ -56,8 +56,12 @@ launch(["node", "app.mjs"], {
 ## Running files
 
 ```sh
-$ testingterm run tests/*.test.mjs
+$ testingterm run tests/menu.test.mjs
+$ testingterm run tests
+$ testingterm run "tests/**/*.test.mjs"
 ```
+
+Pass files, directories, or globs. A directory runs every `*.test.*` and `*.spec.*` file inside it (JavaScript or TypeScript), skipping `node_modules` and hidden folders. testingterm expands quoted globs itself, `**` included, so a pattern works the same in every shell and in npm scripts.
 
 | Option | What it does |
 | --- | --- |

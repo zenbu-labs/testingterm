@@ -62,6 +62,30 @@ test("clipboard command reads and sets the in-memory clipboard", () => {
   }
 });
 
+test("run expands quoted globs and directories itself", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-glob-"));
+  const write = (file) => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), `import { test } from "testingterm";\ntest("${file}", () => {});\n`);
+  };
+  for (const file of ["t/a.test.mjs", "t/sub/b.spec.ts", "t/helper.mjs", "t/node_modules/x/c.test.mjs", "t/.cache/d.test.mjs"]) write(file);
+  const run = (...args) => spawnSync(process.execPath, [cli, "run", "--json", ...args], { env, cwd: dir, encoding: "utf8" });
+  const names = (result) => JSON.parse(result.stdout).tests.map((t) => t.name).sort();
+  assert.deepEqual(names(run("t/*.test.mjs")), ["t/a.test.mjs"]);
+  assert.deepEqual(names(run("t")), ["t/a.test.mjs", "t/sub/b.spec.ts"]);
+  assert.deepEqual(names(run("t/**/*.test.mjs", "t/a.test.mjs")), ["t/a.test.mjs"]);
+  assert.deepEqual(names(run("t/helper.mjs")), ["t/helper.mjs"]);
+  assert.deepEqual(names(run("./t/**/*.test.mjs")), ["t/a.test.mjs"]);
+  assert.deepEqual(names(run("t/@(a|z).test.mjs")), ["t/a.test.mjs"]);
+  assert.deepEqual(names(run("t/.cache/*.test.mjs")), ["t/.cache/d.test.mjs"]);
+  fs.symlinkSync(path.join(dir, "gone.test.mjs"), path.join(dir, "t", "dangling.test.mjs"));
+  assert.deepEqual(names(run("t")), ["t/a.test.mjs", "t/sub/b.spec.ts"]);
+  assert.deepEqual(names(run("t/*.test.mjs")), ["t/a.test.mjs"]);
+  const none = run("t/*.nothing");
+  assert.equal(none.status, 2);
+  assert.match(none.stderr, /no files match t\/\*\.nothing/);
+});
+
 test("run reports passes, failures and artifacts", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-run-"));
   const file = path.join(dir, "cases.test.mjs");
