@@ -310,17 +310,17 @@ export function Scene({
 
 const STEPS = [
   // fixme: placeholder copy
-  { from: START, to: 3.6, label: "the agent types and clicks" },
+  { from: START, to: 3.6, label: "The agent types and clicks" },
   // fixme: placeholder copy
   { from: 3.6, to: 5.8, label: "testingterm returns back a screenshot, video, and full terminal state" },
   // fixme: placeholder copy
-  { from: 5.8, to: 7.0, label: "the agent reviews them" },
+  { from: 5.8, to: 7.0, label: "The agent reviews them" },
   // fixme: placeholder copy
-  { from: 7.0, to: 8.4, label: "the agent spots a layout bug" },
+  { from: 7.0, to: 8.4, label: "The agent spots a layout bug" },
   // fixme: placeholder copy
-  { from: 8.4, to: 10.4, label: "the agent fixes the code and reruns the test" },
+  { from: 8.4, to: 10.4, label: "The agent fixes the code and reruns the test" },
   // fixme: placeholder copy
-  { from: 10.4, to: END, label: "the test passes" },
+  { from: 10.4, to: END, label: "The test passes" },
 ];
 
 export default function HeroScene() {
