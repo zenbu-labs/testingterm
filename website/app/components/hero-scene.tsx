@@ -310,7 +310,7 @@ export function Scene({
 
 const STEPS = [
   // fixme: placeholder copy
-  { from: START, to: 3.6, label: "The agent types and clicks" },
+  { from: START, to: 3.6, label: "The agent types and clicks into testingterm" },
   // fixme: placeholder copy
   { from: 3.6, to: 5.8, label: "testingterm returns back a screenshot, video, and full terminal state" },
   // fixme: placeholder copy

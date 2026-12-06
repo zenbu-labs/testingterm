@@ -18,7 +18,7 @@ export default function Home() {
         <header className="flex items-center justify-end gap-5 pt-7 text-[12px]">
           <Link href="/docs" className="text-muted transition-colors hover:text-text">
             {/* fixme: placeholder copy */}
-            docs
+            Docs
           </Link>
           <a
             href="https://github.com/zenbu-labs/testingterm"
