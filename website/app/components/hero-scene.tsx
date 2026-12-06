@@ -20,7 +20,7 @@ const FLIGHT: [number, number][] = [
   [30, 27],
   [55, 18],
 ];
-const SLOW = 2;
+const SLOW = 1.6;
 const ITEMS = [14, 20, 11, 17];
 const DELIVER: [number, number][] = [
   [118, 26],
