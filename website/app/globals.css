@@ -375,6 +375,50 @@ pre {
   30.0%, 95% { opacity: 1; }
   96%, 100% { opacity: 0; }
 }
+.px-at-16 { animation: px-at-16 4s steps(1, end) infinite; }
+@keyframes px-at-16 {
+  0%, 39.9% { opacity: 0; }
+  40.0%, 95% { opacity: 1; }
+  96%, 100% { opacity: 0; }
+}
+.px-at-22 { animation: px-at-22 4s steps(1, end) infinite; }
+@keyframes px-at-22 {
+  0%, 54.9% { opacity: 0; }
+  55.0%, 95% { opacity: 1; }
+  96%, 100% { opacity: 0; }
+}
+.px-flash { opacity: 0; animation: px-flash 4s steps(1, end) infinite; }
+@keyframes px-flash {
+  0%, 34.9% { opacity: 0; }
+  35%, 37.4% { opacity: 0.9; }
+  37.5%, 100% { opacity: 0; }
+}
+.px-frame { transform-box: fill-box; transform-origin: center; animation: px-frame 4s infinite; }
+@keyframes px-frame {
+  0% { transform: scale(1.3); animation-timing-function: steps(3, end); }
+  30%, 100% { transform: scale(1); }
+}
+.px-key { opacity: 0; animation: px-key 1.2s steps(1, end) infinite; }
+@keyframes px-key {
+  0%, 32.9% { opacity: 1; }
+  33%, 100% { opacity: 0; }
+}
+.px-show-a { animation: px-show-a 5s steps(1, end) infinite; }
+@keyframes px-show-a {
+  0%, 44.9% { opacity: 1; }
+  45%, 100% { opacity: 0; }
+}
+.px-show-b { animation: px-show-b 5s steps(1, end) infinite; }
+@keyframes px-show-b {
+  0%, 59.9% { opacity: 1; }
+  60%, 100% { opacity: 0; }
+}
+.px-show-c { animation: px-show-c 5s steps(1, end) infinite; }
+@keyframes px-show-c {
+  0%, 59.9% { opacity: 0; }
+  60%, 95% { opacity: 1; }
+  96%, 100% { opacity: 0; }
+}
 @keyframes px-hop {
   50% { transform: translateY(-2px); }
 }
@@ -391,8 +435,17 @@ pre {
   .px-hop,
   .px-click,
   .px-grow,
+  .px-flash,
+  .px-frame,
+  .px-key,
+  .px-show-a,
+  .px-show-b,
+  .px-show-c,
   [class*="px-at-"] {
     animation: none;
+  }
+  .px-show-c {
+    opacity: 0;
   }
 }
 
