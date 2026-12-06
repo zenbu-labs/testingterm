@@ -33,6 +33,7 @@ await term.screenshot();
 ```sh
 testingterm run check-menu.mjs
 testingterm run check-menu.mjs --video on        # keep an MP4 of the whole run
+testingterm run tests                            # every *.test.* / *.spec.* file; quoted globs work too
 testingterm run -e 'const t = launch("ls -la"); await expect(t).toHaveText("package.json"); await t.screenshot()'
 ```
 

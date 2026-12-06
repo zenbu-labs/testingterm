@@ -1,6 +1,6 @@
 {
   "name": "testingterm",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "Test terminal apps: drive a real terminal, read its state, and capture screenshots, videos and profiles",
   "license": "MIT",
   "type": "module",

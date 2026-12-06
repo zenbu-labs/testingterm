@@ -13,7 +13,7 @@ $ npm install --save-dev testingterm
 ```json
 {
   "scripts": {
-    "test:terminal": "testingterm run tests/*.test.mjs --video retain-on-failure --out test-results"
+    "test:terminal": "testingterm run \"tests/**/*.test.mjs\" --video retain-on-failure --out test-results"
   }
 }
 ```

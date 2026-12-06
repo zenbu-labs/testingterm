@@ -8,12 +8,16 @@ interface CommandHelp {
 const COMMANDS: Record<string, CommandHelp> = {
   run: {
     summary: "Run test scripts and print the results",
-    usage: "testingterm run <file...> [options]\n       testingterm run -e '<code>'",
+    usage: "testingterm run <file|dir|glob...> [options]\n       testingterm run -e '<code>'",
     body: `
 Runs JavaScript or TypeScript files that use the testingterm library, then
 prints what passed, what failed, and where the screenshots, videos and
 profiles are. A file can be a plain script (top level await) or declare
 tests with test(). "testingterm" resolves automatically, nothing to install.
+
+Pass files, directories (every *.test.* and *.spec.* file inside, skipping
+node_modules), or quoted globs like "tests/**/*.test.mjs", which testingterm
+expands itself so they work the same in every shell and in npm scripts.
 
 Options:
   -e, --eval <code>     Run code directly; launch, expect and test are in scope
@@ -35,6 +39,8 @@ Options:
 
 Examples:
   testingterm run tests/menu.test.mjs
+  testingterm run tests
+  testingterm run "tests/**/*.test.ts"
   testingterm run -e 'const t = launch("ls"); await expect(t).toHaveText("package.json"); await t.screenshot()'
   testingterm run tests/*.mjs --video retain-on-failure --headed
 `,

@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.9
+
+- `testingterm run` expands quoted globs (`"tests/**/*.test.mjs"`) and runs directories (every `*.test.*` / `*.spec.*` file inside, skipping `node_modules` and hidden folders), so npm scripts work the same in every shell. A pattern that matches nothing is a clear error.
+
 ## 0.0.8
 
 - `expect(term).toHaveColorAt(point, "#rrggbb", { tolerance })` waits until a pixel (screenshot pixels or a cell's center) has a color, within `tolerance` per channel. `.not` waits for a color to go away.
