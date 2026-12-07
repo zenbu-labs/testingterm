@@ -62,6 +62,18 @@ test("clipboard command reads and sets the in-memory clipboard", () => {
   }
 });
 
+test("--xtversion sets the XTVERSION answer, and an empty one means no answer", () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "xtversion.mjs");
+  for (const [reply, expected] of [["kitty(0.42.1)", 'xtversion: "kitty(0.42.1)"'], ["", "xtversion: none"]]) {
+    const id = tt("new", "--xtversion", reply, "--", "node", fixture).split("\n")[0].trim();
+    try {
+      assert.match(tt("wait", "--id", id, "--text", expected), /^ok after/);
+    } finally {
+      tt("close", "--id", id);
+    }
+  }
+});
+
 test("program-resume: resume-record shows what the program reported and resume starts it again", () => {
   const fixture = path.join(import.meta.dirname, "fixtures", "resume.mjs");
   const argv = [process.execPath, fixture, "--resume"];

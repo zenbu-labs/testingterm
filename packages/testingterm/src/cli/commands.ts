@@ -93,6 +93,8 @@ export function capabilitiesFrom(args: Args) {
   if (colors) spec.colors = /^\d+$/.test(colors) ? Number(colors) : colors;
   const term = args.value("--term");
   if (term) spec.term = term;
+  const xtversion = args.value("--xtversion");
+  if (xtversion !== undefined) spec.xtversion = xtversion;
   return resolveCapabilities(spec as Capabilities);
 }
 

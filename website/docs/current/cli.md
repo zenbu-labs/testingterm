@@ -17,7 +17,7 @@ description: Every testingterm command.
 
 | Command | Description |
 | --- | --- |
-| `new [options] [-- command]` | Start a terminal and print its id |
+| `new [options] [-- command]` | Start a terminal and print its id. Options include `--capabilities`, `--term` and `--xtversion <reply>` (its answer to XTVERSION, `""` for none); see [capabilities](capabilities) |
 | `ls` | List running terminals |
 | `close [--all]` | Close a terminal, finishing any video or profile |
 | `resume` | Close a terminal like a terminal quits and start the program's OSC 7577 resume command in a new one (`new --enable program-resume`) |

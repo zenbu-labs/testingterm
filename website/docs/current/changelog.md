@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.11
+
+- XTVERSION (`CSI > q`) answers like the terminal testingterm imitates: `ghostty <version>` by default (the vendored libghostty-vt version, now `1.3.2-dev`), `XTerm(414)` with the `xterm` preset, `tmux 3.8` with `tmux`, and no answer with `apple-terminal`, `basic` and `dumb`. It used to answer a bare `libghostty`, so programs that pick their fast paths by terminal saw an unknown terminal.
+- New `xtversion` capability (`testingterm new --xtversion <reply>`) sets the answer; `""` means no answer.
+
 ## 0.0.10
 
 - OSC 7577 (Program Resume Protocol, rev 0.6) behind the new `programResume` capability (`--enable program-resume`): the program gets a fresh `OSC7577_TOKEN`, and testingterm checks its reports like the spec says (mac, 60 second time window, strict parsing, pid). `term.resumeRecord()` and `term.resumeReports()` show what it reported and what the terminal did with each report, and `expect(term).toHaveResumeRecord({ argv, cwd })` waits for a record.

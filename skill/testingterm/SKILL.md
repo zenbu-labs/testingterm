@@ -112,7 +112,10 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   individual features like `{ mouse: false, colors: 256, kittyKeyboard: false }`.
   Disabled features act like a terminal without them: requests to enable them
   are ignored and queries report them unsupported. CLI: `--capabilities`,
-  `--disable mouse,kitty-keyboard`, `--colors 16`, `--term xterm`.
+  `--disable mouse,kitty-keyboard`, `--colors 16`, `--term xterm`. XTVERSION
+  answers like the preset's terminal (`ghostty <version>` by default); set it
+  with `capabilities: { xtversion: "kitty(0.42.1)" }` or `--xtversion`, `""`
+  for no answer.
 - Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`,
   `Home`, `End`, `PageUp`, `PageDown`, `F1`-`F12`, `space`, characters, and
   modifiers: `ctrl+c`, `shift+Tab`, `alt+x`, `cmd+s`.

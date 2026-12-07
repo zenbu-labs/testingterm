@@ -20,19 +20,20 @@ A disabled feature behaves like a terminal that doesn't have it:
 - Queries for it are answered "not supported", so programs that detect features see the same thing they would in that terminal.
 - Lower color depths are approximated the way real terminals do it: truecolor becomes the nearest of 256, or of the 16 ANSI colors, or no color at all.
 - `TERM` and `COLORTERM` match: `COLORTERM=truecolor` only with truecolor, and `TERM` defaults to `xterm-256color`, `xterm` or `dumb` depending on colors.
+- XTVERSION (`CSI > q`), the query programs use to ask which terminal they run in, gets the answer the imitated terminal gives, or no answer from terminals that don't implement it.
 
 ## Presets
 
-| Preset | Imitates |
-| --- | --- |
-| `full` | Everything testingterm supports (default) |
-| `xterm` | No kitty keyboard or graphics, no synchronized output |
-| `apple-terminal` | 256 colors, no kitty protocols, no clipboard, links or synchronized output |
-| `tmux` | `TERM=tmux-256color`, no kitty protocols |
-| `basic` | `TERM=xterm`, 16 colors, few extras |
-| `dumb` | `TERM=dumb`, no colors, no mouse, no alternate screen |
+| Preset | Imitates | XTVERSION answer |
+| --- | --- | --- |
+| `full` | Everything testingterm supports (default) | `ghostty 1.3.2-dev` |
+| `xterm` | No kitty keyboard or graphics, no synchronized output | `XTerm(414)` |
+| `apple-terminal` | 256 colors, no kitty protocols, no clipboard, links or synchronized output | none |
+| `tmux` | `TERM=tmux-256color`, no kitty protocols | `tmux 3.8` |
+| `basic` | `TERM=xterm`, 16 colors, few extras | none |
+| `dumb` | `TERM=dumb`, no colors, no mouse, no alternate screen | none |
 
-Presets are approximations of those terminals, good for catching programs that assume a feature exists.
+Presets are approximations of those terminals, good for catching programs that assume a feature exists. testingterm runs Ghostty's own terminal engine (libghostty-vt), so `full` answers XTVERSION like Ghostty, with the version of the engine it ships.
 
 ## Features
 
@@ -40,6 +41,7 @@ Presets are approximations of those terminals, good for catching programs that a
 | --- | --- | --- |
 | `colors` | `"truecolor"` | `"truecolor"`, `256`, `16`, `8` or `"none"` |
 | `term` | from `colors` | The `TERM` value |
+| `xtversion` | from the preset | The answer to XTVERSION (`CSI > q`), the text inside `DCS > \| ... ST`, like `"kitty(0.42.1)"`. `""` means no answer |
 | `mouse` | `true` | Mouse reporting |
 | `bracketedPaste` | `true` | Bracketed paste |
 | `focusEvents` | `true` | Focus in and out reports |
@@ -98,4 +100,4 @@ $ testingterm new --disable mouse,kitty-keyboard --colors 16 -- ./my-tui
 $ testingterm run tests/*.mjs --capabilities basic
 ```
 
-`--enable` turns features back on after a preset, `--enable clipboard-read` answers clipboard reads, and `--enable program-resume` turns on OSC 7577 (`testingterm resume-record` and `testingterm resume`); `--term` sets `TERM`. `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.
+`--enable` turns features back on after a preset, `--enable clipboard-read` answers clipboard reads, and `--enable program-resume` turns on OSC 7577 (`testingterm resume-record` and `testingterm resume`); `--term` sets `TERM`, and `--xtversion <reply>` sets the XTVERSION answer (`--xtversion ""` for none). `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.

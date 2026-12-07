@@ -33,6 +33,10 @@ pub mod pane_graphics_files;
 /// Terminfo entry the terminal emulates; child processes should see it as TERM.
 pub const TERM: &str = "xterm-256color";
 
+// fixme: placeholder copy
+/// Version of the vendored libghostty-vt, from its build.zig.zon.
+pub const LIBGHOSTTY_VT_VERSION: &str = env!("LIBGHOSTTY_VT_VERSION");
+
 pub use bindings as ffi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -516,6 +520,7 @@ struct TerminalCallbackState {
     pwd_changes: Vec<Vec<u8>>,
     clipboard_writes: Vec<Vec<u8>>,
     clipboard: Option<Vec<u8>>,
+    xtversion: String,
     size_report: ffi::GhosttySizeReportSize,
     color_scheme: Option<ColorScheme>,
 }
@@ -708,6 +713,15 @@ unsafe extern "C" fn clipboard_read_trampoline(
     };
     // SAFETY: reply is the terminal's answer function for this live request; content outlives the call.
     unsafe { reply(read, &answer) };
+}
+
+unsafe extern "C" fn xtversion_trampoline(_terminal: ffi::GhosttyTerminal, userdata: *mut c_void) -> ffi::GhosttyString {
+    if userdata.is_null() {
+        return ffi::GhosttyString::default();
+    }
+    // SAFETY: userdata is the TerminalCallbackState installed with this terminal.
+    let state = unsafe { &*userdata.cast::<TerminalCallbackState>() };
+    ffi::GhosttyString { ptr: state.xtversion.as_ptr(), len: state.xtversion.len() }
 }
 
 unsafe fn borrowed_bytes<'a>(value: ffi::GhosttyString) -> Option<&'a [u8]> {
@@ -1242,6 +1256,21 @@ impl Terminal {
             ffi::ghostty_terminal_set(
                 self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
+                callback.map_or(ptr::null(), |callback| (callback as *const ()).cast()),
+            )
+            .into_result()
+        }
+    }
+
+    // fixme: placeholder copy
+    /// Answer XTVERSION (`CSI > q`) with `DCS > | version ST`. An empty version answers libghostty's default, "libghostty".
+    pub fn set_xtversion(&mut self, version: &str) -> Result<(), Error> {
+        self.callback_state.xtversion = version.to_string();
+        let callback: ffi::GhosttyTerminalXtversionFn = Some(xtversion_trampoline);
+        unsafe {
+            ffi::ghostty_terminal_set(
+                self.raw,
+                ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_XTVERSION,
                 callback.map_or(ptr::null(), |callback| (callback as *const ()).cast()),
             )
             .into_result()
@@ -5228,6 +5257,24 @@ mod tests {
             invalid
         );
         assert!(terminal.take_clipboard_writes().is_empty());
+    }
+
+    #[test]
+    fn xtversion_answers_the_set_version() {
+        let mut terminal = Terminal::new(10, 3, 0).unwrap();
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&replies);
+        terminal
+            .set_write_pty_callback(move |bytes| captured.lock().unwrap().extend_from_slice(bytes))
+            .unwrap();
+        terminal.write(b"\x1b[>q");
+        assert_eq!(String::from_utf8_lossy(&std::mem::take(&mut *replies.lock().unwrap())), "\x1bP>|libghostty\x1b\\");
+        terminal.set_xtversion("ghostty 1.3.2-dev").unwrap();
+        terminal.write(b"\x1b[>0q");
+        assert_eq!(String::from_utf8_lossy(&std::mem::take(&mut *replies.lock().unwrap())), "\x1bP>|ghostty 1.3.2-dev\x1b\\");
+        terminal.set_xtversion("XTerm(398)").unwrap();
+        terminal.write(b"\x1b[>q");
+        assert_eq!(String::from_utf8_lossy(&replies.lock().unwrap()), "\x1bP>|XTerm(398)\x1b\\");
     }
 
     #[test]

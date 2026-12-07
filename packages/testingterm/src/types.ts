@@ -32,9 +32,9 @@ export type Theme = ThemeName | ThemeColors;
 /**
  * Terminals to imitate:
  * - full: everything testingterm supports (default)
- * - xterm: no kitty keyboard or graphics, no synchronized output
- * - apple-terminal: 256 colors, no kitty protocols, clipboard, hyperlinks or synchronized output
- * - tmux: TERM=tmux-256color, no kitty protocols
+ * - xterm: no kitty keyboard or graphics, no synchronized output, XTVERSION answers XTerm(414)
+ * - apple-terminal: 256 colors, no kitty protocols, clipboard, hyperlinks, synchronized output or XTVERSION
+ * - tmux: TERM=tmux-256color, no kitty protocols, XTVERSION answers tmux 3.8
  * - basic: TERM=xterm, 16 colors, few extras
  * - dumb: TERM=dumb, no colors, no mouse, no alternate screen
  */
@@ -52,6 +52,12 @@ export interface Capabilities {
   // fixme: placeholder copy
   /** The TERM the program sees. Default depends on colors: xterm-256color, xterm, or dumb. */
   term?: string;
+  // fixme: placeholder copy
+  /**
+   * The terminal's answer to XTVERSION (`CSI > q`), the text inside `DCS > | ... ST`. An empty string means no answer.
+   * Default: what the preset's terminal answers; `ghostty <version>` for full, none for apple-terminal, basic and dumb.
+   */
+  xtversion?: string;
   // fixme: placeholder copy
   /** Colors the terminal can show. Fewer colors are approximated, like a real terminal would; COLORTERM is set only for truecolor. */
   colors?: "truecolor" | 256 | 16 | 8 | "none";

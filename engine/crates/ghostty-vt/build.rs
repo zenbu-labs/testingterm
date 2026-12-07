@@ -64,6 +64,13 @@ fn main() {
         .trim()
         .to_string();
 
+    let zon = fs::read_to_string(vendored_dir.join("build.zig.zon")).expect("failed to read vendored libghostty-vt build.zig.zon");
+    let package_version = zon
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(".version = \"")?.split('"').next())
+        .expect("vendored libghostty-vt build.zig.zon has no .version");
+    println!("cargo:rustc-env=LIBGHOSTTY_VT_VERSION={package_version}");
+
     // Install into this build's OUT_DIR so concurrent builds for different targets
     // from one checkout never link each other's archive.
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));

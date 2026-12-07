@@ -11,10 +11,14 @@ pub enum Colors {
     None,
 }
 
+// libghostty formats `ESC P > | reply ESC \` plus a NUL into a 288-byte buffer and sends nothing if it doesn't fit.
+pub const MAX_XTVERSION_BYTES: usize = 288 - 4 - 2 - 1;
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Capabilities {
     pub term: Option<String>,
+    pub xtversion: Option<String>,
     pub colors: Option<serde_json::Value>,
     pub mouse: Option<bool>,
     pub bracketed_paste: Option<bool>,
@@ -58,6 +62,7 @@ impl Capabilities {
 
     pub fn restricted(&self) -> bool {
         self.colors() != Colors::Truecolor
+            || self.xtversion.as_deref() == Some("")
             || [
                 self.mouse,
                 self.bracketed_paste,
@@ -101,6 +106,28 @@ impl Capabilities {
 
     pub fn program_resume(&self) -> bool {
         self.program_resume == Some(true)
+    }
+
+    // libghostty answers XTVERSION with "libghostty" when no reply is set, so None means the filter drops the query.
+    pub fn xtversion(&self) -> Option<String> {
+        match self.xtversion.as_deref() {
+            None => Some(format!("ghostty {}", ghostty_vt::LIBGHOSTTY_VT_VERSION)),
+            Some("") => None,
+            Some(reply) => Some(reply.to_string()),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let Some(reply) = self.xtversion.as_deref() else { return Ok(()) };
+        if reply.len() > MAX_XTVERSION_BYTES {
+            // fixme: placeholder copy
+            return Err(format!("capabilities.xtversion is {} bytes; the most libghostty can send is {MAX_XTVERSION_BYTES}", reply.len()));
+        }
+        if let Some(c) = reply.chars().find(|c| c.is_control()) {
+            // fixme: placeholder copy
+            return Err(format!("capabilities.xtversion can't contain control characters (found U+{:04X}); they would break the DCS reply", c as u32));
+        }
+        Ok(())
     }
 
     pub fn env(&self) -> Vec<(String, Option<String>)> {
@@ -333,6 +360,7 @@ impl Filter {
                 _ => out.extend_from_slice(sequence),
             },
             (Some(b'>' | b'<' | b'=' | b'?'), b"", b'u') if !Capabilities::on(self.caps.kitty_keyboard) => {}
+            (Some(b'>'), b"", b'q') if self.caps.xtversion.as_deref() == Some("") => {}
             (None, b"", b'm') if self.colors != Colors::Truecolor => out.extend_from_slice(&self.sgr(params)),
             _ => out.extend_from_slice(sequence),
         }
@@ -467,6 +495,24 @@ mod tests {
         assert!(Filter::new(Capabilities::default()).is_none());
         assert!(Filter::new(Capabilities { program_resume: Some(false), ..Default::default() }).is_none());
         assert!(Filter::new(Capabilities { program_resume: Some(true), ..Default::default() }).is_some());
+    }
+
+    #[test]
+    fn an_empty_xtversion_drops_the_query() {
+        assert!(Filter::new(Capabilities { xtversion: Some("XTerm(398)".into()), ..Default::default() }).is_none());
+        let mut filter = Filter::new(Capabilities { xtversion: Some(String::new()), ..Default::default() }).unwrap();
+        assert_eq!(run(&mut filter, &[b"a\x1b[>q\x1b[>0qb\x1b[c\x1b[>c\x1b[>4;2m\x1b[2 q"]), b"ab\x1b[c\x1b[>c\x1b[>4;2m\x1b[2 q");
+    }
+
+    #[test]
+    fn xtversion_must_fit_libghostty_and_have_no_controls() {
+        let check = |reply: &str| Capabilities { xtversion: Some(reply.into()), ..Default::default() }.validate();
+        assert!(check("").is_ok());
+        assert!(check(&"x".repeat(281)).is_ok());
+        assert!(check(&"x".repeat(282)).unwrap_err().contains("282 bytes; the most libghostty can send is 281"));
+        for bad in ["a\x1b\\", "a\x07", "a\x7f", "a\u{9c}"] {
+            assert!(check(bad).unwrap_err().contains("control characters"));
+        }
     }
 
     #[test]
