@@ -13,7 +13,7 @@ Paths are relative to `packages/testingterm/`. Public exports: `src/index.ts`. E
 | `src/expect.ts` | `expect()`: retrying assertions for terminals and locators, plain checks for values |
 | `src/runner.ts` | `test()`, and how `testingterm run` loads files, retries, and collects artifacts |
 | `src/types.ts` | `LaunchOptions`, `Screen`, `Box`, `VerifyOptions` and the other public types |
-| `src/capabilities.ts` | capability presets; `../../engine/crates/core/src/filter.rs` enforces them on program output |
+| `src/capabilities.ts` | capability presets, including each preset's XTVERSION answer; `../../engine/crates/core/src/filter.rs` enforces them on program output and resolves the default `ghostty <vendored libghostty-vt version>` answer |
 | `src/sync.ts` | `theme: "ghostty"` and `theme: "rex"`: reading Ghostty config files and Rex settings |
 | `src/ai.ts` | experimental `verify`: runs Claude Code or Codex over ACP against a terminal |
 | `src/engine.ts` | the JSON-lines protocol to the Rust engine (stdio for scripts, a unix socket for the CLI) |

@@ -1,6 +1,6 @@
 import type { Capabilities, CapabilityPreset, CapabilitiesOption } from "./types.ts";
 
-export type ResolvedCapabilities = Required<Omit<Capabilities, "preset" | "term">> & { term?: string };
+export type ResolvedCapabilities = Required<Omit<Capabilities, "preset" | "term" | "xtversion">> & { term?: string; xtversion?: string };
 
 const FULL: ResolvedCapabilities = {
   colors: "truecolor",
@@ -21,12 +21,13 @@ const FULL: ResolvedCapabilities = {
 
 const PRESETS: Record<CapabilityPreset, Partial<Capabilities>> = {
   full: {},
-  xterm: { kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, graphemes: false },
-  "apple-terminal": { colors: 256, kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, clipboard: false, hyperlinks: false, graphemes: false },
-  tmux: { term: "tmux-256color", kittyKeyboard: false, kittyGraphics: false, graphemes: false },
-  basic: { term: "xterm", colors: 16, kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, bracketedPaste: false, focusEvents: false, clipboard: false, hyperlinks: false, graphemes: false },
+  xterm: { xtversion: "XTerm(414)", kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, graphemes: false },
+  "apple-terminal": { xtversion: "", colors: 256, kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, clipboard: false, hyperlinks: false, graphemes: false },
+  tmux: { term: "tmux-256color", xtversion: "tmux 3.8", kittyKeyboard: false, kittyGraphics: false, graphemes: false },
+  basic: { term: "xterm", xtversion: "", colors: 16, kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, bracketedPaste: false, focusEvents: false, clipboard: false, hyperlinks: false, graphemes: false },
   dumb: {
     term: "dumb",
+    xtversion: "",
     colors: "none",
     mouse: false,
     bracketedPaste: false,

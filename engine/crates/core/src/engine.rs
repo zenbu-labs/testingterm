@@ -142,6 +142,7 @@ impl Engine {
     pub fn new(config: Config, events: Sender) -> Result<Engine, String> {
         let debug = std::env::var_os("TESTINGTERM_DEBUG").is_some();
         let t0 = Instant::now();
+        config.capabilities.validate()?;
         let mark = |label: &str| if debug { eprintln!("[engine] {label} {:.2}ms", t0.elapsed().as_secs_f64() * 1000.0) };
         let theme = config.theme.resolve()?;
         let mut painter = Painter::new(config.font_size, config.scale, config.padding);
@@ -168,6 +169,9 @@ impl Engine {
         apply_theme(&mut terminal, &theme);
         if config.capabilities.clipboard_read() {
             terminal.enable_clipboard_reads().map_err(|e| e.to_string())?;
+        }
+        if let Some(reply) = config.capabilities.xtversion() {
+            terminal.set_xtversion(&reply).map_err(|e| e.to_string())?;
         }
         if config.capabilities.kitty_graphics() {
             let _ = terminal.enable_kitty_graphics();

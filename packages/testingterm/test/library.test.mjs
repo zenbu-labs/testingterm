@@ -279,6 +279,44 @@ test("clipboardRead answers OSC 52 queries with the clipboard", async () => {
   await noWrites.close();
 });
 
+test("XTVERSION answers like the imitated terminal, or as set", async () => {
+  const zon = fs.readFileSync(path.join(import.meta.dirname, "..", "..", "..", "engine", "vendor", "libghostty-vt", "build.zig.zon"), "utf8");
+  const version = /\.version = "([^"]+)"/.exec(zon)[1];
+  const cases = [
+    [undefined, `"ghostty ${version}"`],
+    ["xterm", '"XTerm(414)"'],
+    ["tmux", '"tmux 3.8"'],
+    ["apple-terminal", "none"],
+    [{ preset: "tmux", xtversion: "kitty(0.42.1)" }, '"kitty(0.42.1)"'],
+    [{ xtversion: "" }, "none"],
+  ];
+  await Promise.all(
+    cases.map(async ([capabilities, expected]) => {
+      const term = launch(["node", path.join(fixtures, "xtversion.mjs")], { artifacts: out, capabilities });
+      await term.waitForText(`xtversion: ${expected}`);
+      await term.close();
+    }),
+  );
+});
+
+test("xtversion must fit libghostty's reply and have no control characters", async () => {
+  const fits = launch(["node", path.join(fixtures, "xtversion.mjs")], { artifacts: out, capabilities: { xtversion: "x".repeat(281) } });
+  await fits.waitForText(`xtversion: "${"x".repeat(20)}`);
+  await fits.close();
+  const cases = [
+    ["x".repeat(282), /capabilities\.xtversion is 282 bytes; the most libghostty can send is 281/],
+    ["é".repeat(141), /capabilities\.xtversion is 282 bytes/],
+    ["kitty\x1b\\", /control characters \(found U\+001B\)/],
+    ["a\x7f", /found U\+007F/],
+    ["a\u009c", /found U\+009C/],
+  ];
+  for (const [xtversion, message] of cases) {
+    const bad = launch(["node", path.join(fixtures, "xtversion.mjs")], { artifacts: out, capabilities: { xtversion } });
+    await assert.rejects(bad.waitForText("xtversion"), message);
+    await bad.close();
+  }
+});
+
 const resumeFixture = path.join(fixtures, "resume.mjs");
 const resumeCommand = [process.execPath, resumeFixture];
 const resumeArgv = [process.execPath, resumeFixture, "--resume"];

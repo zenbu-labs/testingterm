@@ -76,6 +76,9 @@ Options:
                         the program a token and keep its resume record)
   --colors <n>          truecolor, 256, 16, 8 or none
   --term <name>         The TERM the program sees
+  --xtversion <reply>   The terminal's answer to XTVERSION (CSI > q), like
+                        "kitty(0.42.1)"; "" for no answer (default: what the
+                        preset's terminal answers, ghostty <version> for full)
   --json                Print the terminal's details as JSON
 
 Examples:
@@ -84,6 +87,7 @@ Examples:
   testingterm new --headed --record -- python3 tui.py
   testingterm new --capabilities apple-terminal -- ./my-tui
   testingterm new --disable mouse,kitty-keyboard --colors 16 -- ./my-tui
+  testingterm new --xtversion "kitty(0.42.1)" -- ./my-tui
 `,
   },
   ls: {
