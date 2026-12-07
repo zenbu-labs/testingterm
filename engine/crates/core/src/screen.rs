@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 
 use crate::config::Rgb;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Cell {
     pub text: String,
     pub fg: Option<Rgb>,
@@ -42,7 +42,7 @@ impl Default for Cell {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CursorShape {
     Block,
     Bar,
@@ -50,7 +50,7 @@ pub enum CursorShape {
     Hollow,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Cursor {
     pub col: u16,
     pub row: u16,
@@ -58,7 +58,7 @@ pub struct Cursor {
     pub shape: CursorShape,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub struct Screen {
     pub cols: u16,
     pub rows: u16,

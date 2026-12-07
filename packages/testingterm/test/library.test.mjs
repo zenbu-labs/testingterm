@@ -624,3 +624,98 @@ test("capabilities: color depth and TERM", async () => {
   assert.equal((await full.styles())[0][0].fg, "#fa0a0a");
   await full.close();
 });
+
+const glitch = path.join(fixtures, "glitch.mjs");
+
+async function typeEach(term, keys) {
+  for (const key of keys) {
+    await term.type(key);
+    await term.waitForText(`row: ok ${key}`);
+  }
+}
+
+test("frames() sees every one-frame glitch, every time", async () => {
+  const term = launch(["node", glitch], { artifacts: out, cols: 40, rows: 5 });
+  await term.waitForText("row: ok");
+  const keys = "abcdefghij";
+  for (let round = 0; round < 5; round++) {
+    const { result, frames } = await term.frames(async () => {
+      await typeEach(term, keys);
+      return "done";
+    });
+    assert.equal(result, "done");
+    assert.deepEqual(
+      frames.map((frame) => frame.text),
+      [...keys].flatMap((key) => ["row: WRAPPED", `row: ok ${key}`]),
+    );
+    assert.ok(frames.every((frame, i) => i === 0 || frame.at >= frames[i - 1].at));
+    assert.equal(frames[0].screen.cols, 40);
+    assert.equal(frames[0].screen.lines[0], "row: WRAPPED");
+  }
+  await term.close();
+});
+
+test("frames() counts each batch as a frame without synchronized output", async () => {
+  for (const [args, capabilities] of [[["plain"], undefined], [[], { synchronizedOutput: false }]]) {
+    const term = launch(["node", glitch, ...args], { artifacts: out, cols: 40, rows: 5, capabilities });
+    await term.waitForText("row: ok");
+    const { frames } = await term.frames(() => typeEach(term, "abc"));
+    const texts = frames.map((frame) => frame.text);
+    assert.deepEqual(texts.filter((text) => text.startsWith("row: ok")), ["row: ok a", "row: ok b", "row: ok c"]);
+    assert.ok(texts.every((text) => text === "row: WRAPPED" || text.startsWith("row: ok")), texts.join(" | "));
+    await term.close();
+  }
+});
+
+test("frames() renders pixels of a region for each frame", async () => {
+  const term = launch(["node", glitch], { artifacts: out, cols: 40, rows: 5 });
+  await term.waitForText("row: ok");
+  const { cellWidth, cellHeight, padding } = await term.info();
+  const region = { x: padding + 4 * cellWidth, y: padding, w: cellWidth, h: cellHeight };
+  const background = (await term.pixels({ region })).at(region.x, region.y);
+  const { frames } = await term.frames(() => typeEach(term, "ab"), { pixels: { region } });
+  assert.equal(frames.length, 4);
+  for (const frame of frames) {
+    const pixels = await frame.pixels();
+    assert.deepEqual([pixels.x, pixels.y, pixels.width, pixels.height], [region.x, region.y, region.w, region.h]);
+    const expected = frame.text === "row: WRAPPED" ? [200, 30, 40, 255] : background;
+    assert.deepEqual(pixels.at(region.x + 1, region.y + 1), expected, frame.text);
+  }
+  const { frames: plain } = await term.frames(() => typeEach(term, "c"));
+  await assert.rejects(plain[0].pixels(), /pixels: true/);
+  await assert.rejects(frames[0].pixels(), /newer/);
+  await assert.rejects(term.frames(async () => {}, { pixels: { region: { x: 0, y: 0, w: 99999, h: 1 } } }), /not inside/);
+  await term.close();
+});
+
+test("frames() rejects past maxFrames, nested calls, and stops when the action throws", async () => {
+  const term = launch(["node", glitch], { artifacts: out, cols: 40, rows: 5 });
+  await term.waitForText("row: ok");
+  await assert.rejects(term.frames(() => typeEach(term, "abc"), { maxFrames: 3 }), /more than 3 frames.*maxFrames/);
+  await assert.rejects(
+    term.frames(() => term.frames(async () => {})),
+    /already capturing/,
+  );
+  await assert.rejects(
+    term.frames(async () => {
+      await typeEach(term, "d");
+      throw new Error("boom");
+    }),
+    /boom/,
+  );
+  const { frames } = await term.frames(() => typeEach(term, "e"));
+  assert.deepEqual(frames.map((frame) => frame.text), ["row: WRAPPED", "row: ok e"]);
+  await term.close();
+});
+
+test("frames() waits for an open synchronized update to be presented before stopping", async () => {
+  const program = `process.stdin.setRawMode(true); process.stdout.write("ready"); process.stdin.on("data", () => { process.stdout.write("\\x1b[?2026h\\x1b[2J\\x1b[Hlate"); setTimeout(() => process.stdout.write("!\\x1b[?2026l"), 150); });`;
+  const term = launch(["node", "-e", program], { artifacts: out, cols: 20, rows: 3 });
+  await term.waitForText("ready");
+  const { frames } = await term.frames(async () => {
+    await term.type("x");
+    await term.waitForText("late");
+  });
+  assert.deepEqual(frames.map((frame) => frame.text), ["late!"]);
+  await term.close();
+});

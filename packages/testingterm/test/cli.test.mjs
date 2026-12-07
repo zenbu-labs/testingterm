@@ -235,3 +235,25 @@ test("run -e evaluates inline code", () => {
   assert.match(output, /1 passed/);
   assert.match(output, /\.png/);
 });
+
+test("frames start and stop print every frame", () => {
+  const glitch = path.join(import.meta.dirname, "fixtures", "glitch.mjs");
+  const id = tt("new", "--size", "40x5", "--", "node", glitch).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "row: ok");
+    assert.match(tt("frames", "start"), /capturing frames/);
+    assert.equal(ttStatus("frames", "start").status, 1);
+    tt("type", "a");
+    tt("wait", "--text", "row: ok a");
+    assert.match(tt("frames", "stop"), /^--- frame 1 \+\d+ms\nrow: WRAPPED\n--- frame 2 \+\d+ms\nrow: ok a\n$/);
+    tt("frames", "start", "--max", "5");
+    tt("type", "b");
+    tt("wait", "--text", "row: ok b");
+    const frames = JSON.parse(tt("frames", "stop", "--json"));
+    assert.deepEqual(frames.map((frame) => frame.text), ["row: WRAPPED", "row: ok b"]);
+    assert.equal(frames[1].screen.lines[0], "row: ok b");
+    assert.equal(ttStatus("frames", "stop").status, 1);
+  } finally {
+    tt("close", "--id", id);
+  }
+});

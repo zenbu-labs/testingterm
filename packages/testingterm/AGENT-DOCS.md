@@ -45,6 +45,7 @@ terminal.find(text | RegExp) -> Box[]
 terminal.waitForText / waitForGone / waitForIdle(ms) / waitForStable(ms) / waitForTitle / waitForExit
 terminal.screenshot({ path, name, cursor }) -> { path, width, height }
 terminal.pixels({ region: { x, y, w, h }, cursor }) -> { x, y, width, height, rgba, at(x, y) -> [r, g, b, a] }
+terminal.frames(action, { pixels: true | { region, cursor }, maxFrames = 10000 }) -> { result, frames: [{ at, text, screen, pixels() }] }   (every frame shown while action ran: each mode 2026 update end and each output batch outside one; identical frames dropped)
 terminal.startRecording({ path, fps }) / stopRecording()
 terminal.startProfile({ path }) / stopProfile()
 terminal.resize(cols, rows) / signal(name) / focus(bool) / scroll(lines)

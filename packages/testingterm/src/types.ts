@@ -319,6 +319,43 @@ export interface Pixels {
   at(x: number, y: number): [r: number, g: number, b: number, a: number];
 }
 
+export interface FramesOptions {
+  // fixme: placeholder copy
+  /**
+   * Also render every frame as it is captured, so `frame.pixels()` can read it later. `true` renders the whole window;
+   * pass `{ region, cursor }` like {@link PixelsOptions} to keep only a rectangle, which is much cheaper. If the terminal
+   * shrinks, the region is clipped to the frame (to 0x0 when nothing is left). Default: off.
+   */
+  pixels?: boolean | PixelsOptions;
+  // fixme: placeholder copy
+  /** Stop capturing and reject when the action shows more frames than this. Default: 10000. */
+  maxFrames?: number;
+}
+
+export interface Frame {
+  // fixme: placeholder copy
+  /** Milliseconds since `frames()` started capturing. */
+  at: number;
+  // fixme: placeholder copy
+  /** The screen as text, the same as `text()` would have read at that moment. */
+  text: string;
+  // fixme: placeholder copy
+  /** The whole screen state, the same shape as `screen()`. */
+  screen: Screen;
+  // fixme: placeholder copy
+  /** The frame's rendered pixels. Only for captures started with the `pixels` option; they last until the next `frames()` call on this terminal or until it closes. */
+  pixels(): Promise<Pixels>;
+}
+
+export interface FramesResult<T> {
+  // fixme: placeholder copy
+  /** What the action returned. */
+  result: T;
+  // fixme: placeholder copy
+  /** Every distinct frame the terminal presented while the action ran, oldest first. The screen as it was before is not included. */
+  frames: Frame[];
+}
+
 export interface WaitOptions {
   // fixme: placeholder copy
   /** Milliseconds before giving up. Default: the terminal's timeout. */

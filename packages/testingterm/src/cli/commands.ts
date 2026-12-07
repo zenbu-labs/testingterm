@@ -521,6 +521,28 @@ async function recordCommand(args: Args): Promise<number> {
   return 0;
 }
 
+async function framesCommand(args: Args): Promise<number> {
+  const max = args.number("--max");
+  const json = args.flag("--json");
+  const [action] = args.positional();
+  if (action === "start") {
+    await call(args, "frames", { action: "start", maxFrames: max });
+    // fixme: placeholder copy
+    print("capturing frames (testingterm frames stop to print them)");
+  } else if (action === "stop") {
+    const reply = await call(args, "frames", { action: "stop" });
+    const frames = (reply.frames as { at: number; screen: { text: string } }[]).map(({ at, screen }) => ({ at, text: screen.text, screen }));
+    if (json) print(frames);
+    // fixme: placeholder copy
+    else if (frames.length === 0) print("no frames: the screen did not change");
+    else print(frames.map((frame, index) => `--- frame ${index + 1} +${Math.round(frame.at)}ms\n${frame.text}`).join("\n"));
+  } else {
+    // fixme: placeholder copy
+    throw new UsageError("needs start or stop");
+  }
+  return 0;
+}
+
 async function profileCommand(args: Args): Promise<number> {
   const [action, file] = args.positional();
   const { record, connection } = await open(args);
@@ -676,6 +698,7 @@ export const COMMANDS: Record<string, Handler> = {
   wait: waitCommand,
   screenshot: screenshotCommand,
   record: recordCommand,
+  frames: framesCommand,
   profile: profileCommand,
   resize: resizeCommand,
   signal: signalCommand,
