@@ -284,6 +284,28 @@ Records an MP4 of the terminal, with the mouse pointer, clicks and key
 presses drawn in. stop prints the file path.
 `,
   },
+  frames: {
+    summary: "Capture every frame the terminal presents",
+    usage: "testingterm frames [--id <id>] start [--max <n>]\n       testingterm frames [--id <id>] stop [--json]",
+    body: `
+Captures the screen each time the terminal presents a frame: when a
+synchronized update (mode 2026) ends, and after each batch of output outside
+one. Frames identical to the one before are skipped. Use it to catch a
+glitch that is on screen for a single frame. stop prints each frame as a
+"--- frame N +<ms>ms" header and its text; --json prints every frame's full
+screen.
+
+Options:
+  --max <n>             Stop with an error after n frames (default 10000)
+  --json                Print the frames as JSON
+
+Examples:
+  testingterm frames start
+  testingterm type "a"
+  testingterm wait --text "row: ok a"
+  testingterm frames stop
+`,
+  },
   profile: {
     summary: "Record a performance profile",
     usage: "testingterm profile [--id <id>] start [file]\n       testingterm profile [--id <id>] stop",

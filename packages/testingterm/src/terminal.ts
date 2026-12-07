@@ -14,6 +14,9 @@ import type {
   CapabilitiesOption,
   ClickOptions,
   ExitStatus,
+  Frame,
+  FramesOptions,
+  FramesResult,
   LaunchOptions,
   Pixels,
   PixelsOptions,
@@ -50,6 +53,35 @@ function label(command: string[]): string {
   if (command.length === 0) return "shell";
   if (command[0] === "/bin/sh" && command[1] === "-c") return command[2].replace(/^exec\s+/, "").split(/\s+/)[0];
   return path.basename(command[0]);
+}
+
+type PixelsReply = { x: number; y: number; width: number; height: number; rgba: string } & Reply;
+
+function regionParam(region: PixelsOptions["region"]) {
+  return region && { x: region.x, y: region.y, w: region.w, h: region.h };
+}
+
+function toPixels(reply: PixelsReply): Pixels {
+  const bytes = Buffer.from(reply.rgba, "base64");
+  const rgba = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const { x, y, width, height } = reply;
+  return {
+    x,
+    y,
+    width,
+    height,
+    rgba,
+    at(px: number, py: number) {
+      const col = Math.floor(px) - x;
+      const row = Math.floor(py) - y;
+      if (col < 0 || row < 0 || col >= width || row >= height) {
+        // fixme: placeholder copy
+        throw new RangeError(`pixel ${px},${py} is outside these pixels (${x},${y} ${width}x${height})`);
+      }
+      const i = (row * width + col) * 4;
+      return [rgba[i]!, rgba[i + 1]!, rgba[i + 2]!, rgba[i + 3]!];
+    },
+  };
 }
 
 const keptHomes = new Set<string>();
@@ -95,6 +127,7 @@ export class Terminal {
   private readonly cwd: string;
   private resumeState: ResumeState | null = null;
   private resumed: Promise<Terminal> | null = null;
+  private capturing = false;
   // fixme: placeholder copy
   /** What this terminal supports, after presets are applied. */
   readonly capabilities: ReturnType<typeof resolveCapabilities>;
@@ -490,28 +523,53 @@ export class Terminal {
   // fixme: placeholder copy
   /** Read the rendered frame as raw RGBA pixels, exactly what {@link screenshot} would save, without writing a file. */
   async pixels(options: PixelsOptions = {}): Promise<Pixels> {
-    const region = options.region && { x: options.region.x, y: options.region.y, w: options.region.w, h: options.region.h };
-    const reply = await this.connection.request<{ x: number; y: number; width: number; height: number; rgba: string } & Reply>("pixels", { region, cursor: options.cursor });
-    const bytes = Buffer.from(reply.rgba, "base64");
-    const rgba = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const { x, y, width, height } = reply;
-    return {
-      x,
-      y,
-      width,
-      height,
-      rgba,
-      at(px: number, py: number) {
-        const col = Math.floor(px) - x;
-        const row = Math.floor(py) - y;
-        if (col < 0 || row < 0 || col >= width || row >= height) {
+    return toPixels(await this.connection.request<PixelsReply>("pixels", { region: regionParam(options.region), cursor: options.cursor }));
+  }
+
+  // fixme: placeholder copy
+  /**
+   * Run `action` and return every frame the terminal presented while it ran: the screen at the end of each synchronized
+   * update (mode 2026) and after each batch of output outside one. A frame that lasted a few milliseconds is still there,
+   * so a test can check that something was never shown. The action does its own waiting:
+   *
+   * ```js
+   * const { frames } = await term.frames(async () => {
+   *   await term.type("a");
+   *   await term.waitForText("row: ok a");
+   * });
+   * expect(frames.filter((f) => f.text.includes("WRAPPED"))).toHaveLength(0);
+   * ```
+   */
+  async frames<T>(action: () => Promise<T>, options: FramesOptions = {}): Promise<FramesResult<T>> {
+    // fixme: placeholder copy
+    if (this.capturing) throw new Error("frames() is already capturing on this terminal; await the first call before starting another");
+    this.capturing = true;
+    try {
+      const pixels = options.pixels === true ? {} : options.pixels || undefined;
+      const start = { action: "start", pixels: pixels && { region: regionParam(pixels.region), cursor: pixels.cursor }, maxFrames: options.maxFrames };
+      await this.tag(this.connection.request("frames", start));
+      let result: T;
+      try {
+        result = await action();
+      } catch (error) {
+        await this.connection.request("frames", { action: "stop" }).catch(() => {});
+        throw error;
+      }
+      const reply = await this.tag(this.connection.request<{ capture: number; frames: { at: number; screen: Screen }[] } & Reply>("frames", { action: "stop" }));
+      const frames = reply.frames.map(({ at, screen }, index): Frame => ({
+        at,
+        text: screen.text,
+        screen,
+        pixels: async () => {
           // fixme: placeholder copy
-          throw new RangeError(`pixel ${px},${py} is outside these pixels (${x},${y} ${width}x${height})`);
-        }
-        const i = (row * width + col) * 4;
-        return [rgba[i]!, rgba[i + 1]!, rgba[i + 2]!, rgba[i + 3]!];
-      },
-    };
+          if (!pixels) throw new Error("this frame has no pixels; pass { pixels: true } (or a region) to frames() to render every frame");
+          return toPixels(await this.tag(this.connection.request<PixelsReply>("frames", { action: "pixels", capture: reply.capture, index })));
+        },
+      }));
+      return { result, frames };
+    } finally {
+      this.capturing = false;
+    }
   }
 
   // fixme: placeholder copy

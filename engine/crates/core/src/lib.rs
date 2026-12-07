@@ -3,6 +3,7 @@ pub mod engine;
 pub mod events;
 pub mod filter;
 mod font;
+mod frames;
 mod input;
 mod output;
 mod profile;

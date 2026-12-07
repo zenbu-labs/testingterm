@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::config::{Config, Rgb, Theme};
 use crate::events::{ClientId, Event, Sender};
+use crate::frames::{Capture, PixelSpec, StoredPixels, Sync};
 use crate::input;
 use crate::output::{write_png, Recorder};
 use crate::profile::Profile;
@@ -86,6 +87,10 @@ pub struct Engine {
     filter: Option<crate::filter::Filter>,
     resume: Option<Resume>,
     resume_checked: Instant,
+    capture: Option<Capture>,
+    sync_since: Option<Instant>,
+    captured: (u64, Vec<StoredPixels>),
+    captures: u64,
     pub quit: bool,
     pub shown: u64,
     started: Instant,
@@ -230,6 +235,10 @@ impl Engine {
             filter: crate::filter::Filter::new(config.capabilities.clone()),
             resume: resume_token.map(Resume::new),
             resume_checked: now,
+            capture: None,
+            sync_since: None,
+            captured: (0, Vec::new()),
+            captures: 0,
             quit: false,
             shown: 0,
             started: now,
@@ -249,15 +258,16 @@ impl Engine {
                         let mut out = Vec::with_capacity(bytes.len());
                         let mut replies = Vec::new();
                         filter.process(&bytes, &mut out, &mut replies);
-                        self.terminal.write(&out);
+                        let received = std::mem::take(&mut filter.resume_reports);
+                        self.write_output(&out);
                         self.pty.write(&replies);
                         if let Some(resume) = &mut self.resume {
-                            for received in filter.resume_reports.drain(..) {
+                            for received in received {
                                 resume.receive(received, &crate::resume::System);
                             }
                         }
                     }
-                    None => self.terminal.write(&bytes),
+                    None => self.write_output(&bytes),
                 }
                 self.last_output = Instant::now();
                 self.version += 1;
@@ -363,6 +373,7 @@ impl Engine {
                 let lines = param(&request, "lines").and_then(|v| v.as_i64()).unwrap_or(0);
                 self.terminal.scroll_viewport_delta(lines as isize);
                 self.version += 1;
+                self.presented();
                 Ok(json!({}))
             }
             "resize" => self.resize(&request),
@@ -385,6 +396,8 @@ impl Engine {
             }
             "resume" => self.resume_json(),
             "record" => self.record_op(&request),
+            "frames" if text_param(&request, "action").as_deref() == Some("stop") => return self.request_stop(client, id),
+            "frames" => self.frames_op(&request),
             "profile" => self.profile_op(&request),
             "theme" => match serde_json::from_value::<crate::config::ThemeSpec>(request.get("theme").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string()).and_then(|spec| spec.resolve()) {
                 Ok(theme) => {
@@ -395,6 +408,7 @@ impl Engine {
                     }
                     self.theme = theme;
                     self.version += 1;
+                    self.presented();
                     Ok(json!({ "background": self.theme.background.hex(), "foreground": self.theme.foreground.hex() }))
                 }
                 Err(error) => Err(error),
@@ -414,7 +428,7 @@ impl Engine {
             other => Err(format!("unknown op \"{other}\"")),
         };
         if let Some(profile) = &mut self.profile {
-            if !matches!(op.as_str(), "screen" | "info" | "ping" | "reports" | "clipboard" | "resume") {
+            if !matches!(op.as_str(), "screen" | "info" | "ping" | "reports" | "clipboard" | "resume" | "frames") {
                 let args = request.clone();
                 profile.span(1, &op, started, Instant::now(), args);
             }
@@ -774,6 +788,7 @@ impl Engine {
         let col = ((x - pad).max(0.0) / metrics.width as f32) as u32;
         let row = ((y - pad).max(0.0) / metrics.height as f32) as u32;
         let value = json!({ "sent": sent, "col": col, "row": row, "mouseTracking": self.terminal.mouse_tracking_enabled().unwrap_or(false) });
+        self.presented();
         Ok((vec![(bytes, KEY_GAP)], value))
     }
 
@@ -785,8 +800,25 @@ impl Engine {
         self.pty.resize(cols, rows, (metrics.width, metrics.height));
         self.config.cols = cols;
         self.config.rows = rows;
+        self.end_sync();
         self.version += 1;
+        self.presented();
         Ok(json!({ "cols": cols, "rows": rows }))
+    }
+
+    // Ghostty ends a synchronized update on resize and when it times out (resetSynchronizedOutput).
+    fn end_sync(&mut self) {
+        if self.sync_since.take().is_some() || self.terminal.mode_get(2026).unwrap_or(false) {
+            let _ = self.terminal.mode_set(2026, false);
+            self.version += 1;
+        }
+    }
+
+    fn presented(&mut self) {
+        if self.capture.as_ref().is_some_and(Capture::active) && !self.terminal.mode_get(2026).unwrap_or(false) {
+            self.capture_frame();
+            self.settle_stop();
+        }
     }
 
     fn start_wait(&mut self, client: ClientId, id: Value, request: &Value) {
@@ -1016,45 +1048,242 @@ impl Engine {
     }
 
     fn pixels(&mut self, request: &Value) -> Result<Value, String> {
-        use base64::Engine as _;
         let cursor = param(request, "cursor").and_then(|v| v.as_bool()).unwrap_or(self.config.cursor);
+        let region = parse_region(param(request, "region"))?;
         let started = Instant::now();
-        let frame = self.render(false, cursor);
-        let (x, y, w, h) = match param(request, "region") {
-            None => (0, 0, frame.width, frame.height),
-            Some(region) => {
-                let side = |key: &str| region.get(key).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
-                let (Some(x), Some(y), Some(w), Some(h)) = (side("x"), side("y"), side("w"), side("h")) else {
-                    // fixme: placeholder copy
-                    return Err("region needs whole, non-negative pixel numbers x, y, w and h".into());
-                };
-                if w == 0 || h == 0 || x as u64 + w as u64 > frame.width as u64 || y as u64 + h as u64 > frame.height as u64 {
-                    // fixme: placeholder copy
-                    return Err(format!("region {x},{y} {w}x{h} is not inside the {}x{} frame", frame.width, frame.height));
-                }
-                (x, y, w, h)
-            }
-        };
-        let rgba = if (w, h) == (frame.width, frame.height) {
-            frame.pixels
-        } else {
-            let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
-            for row in y..y + h {
-                let start = (row as usize * frame.width as usize + x as usize) * 4;
-                rgba.extend_from_slice(&frame.pixels[start..start + w as usize * 4]);
-            }
-            rgba
-        };
+        let (x, y, w, h, rgba) = self.render_region(region, cursor, false)?;
         if let Some(profile) = &mut self.profile {
             profile.span(3, "pixels", started, Instant::now(), json!({ "x": x, "y": y, "width": w, "height": h }));
         }
-        Ok(json!({
-            "x": x,
-            "y": y,
-            "width": w,
-            "height": h,
-            "rgba": base64::engine::general_purpose::STANDARD.encode(rgba),
-        }))
+        Ok(pixels_json(x, y, w, h, &rgba))
+    }
+
+    fn render_region(&mut self, region: Option<(u32, u32, u32, u32)>, cursor: bool, clip: bool) -> Result<(u32, u32, u32, u32, Vec<u8>), String> {
+        let frame = self.render(false, cursor);
+        let Some((mut x, mut y, mut w, mut h)) = region else {
+            return Ok((0, 0, frame.width, frame.height, frame.pixels));
+        };
+        if clip {
+            (x, y) = (x.min(frame.width), y.min(frame.height));
+            (w, h) = (w.min(frame.width - x), h.min(frame.height - y));
+            if w == 0 || h == 0 {
+                (w, h) = (0, 0);
+            }
+        }
+        if x as u64 + w as u64 > frame.width as u64 || y as u64 + h as u64 > frame.height as u64 {
+            // fixme: placeholder copy
+            return Err(format!("region {x},{y} {w}x{h} is not inside the {}x{} frame", frame.width, frame.height));
+        }
+        if (w, h) == (frame.width, frame.height) {
+            return Ok((x, y, w, h, frame.pixels));
+        }
+        let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+        for row in y..y + h {
+            let start = (row as usize * frame.width as usize + x as usize) * 4;
+            rgba.extend_from_slice(&frame.pixels[start..start + w as usize * 4]);
+        }
+        Ok((x, y, w, h, rgba))
+    }
+
+    fn write_output(&mut self, bytes: &[u8]) {
+        match &mut self.capture {
+            Some(capture) if capture.active() => {
+                let mut cuts = Vec::new();
+                capture.scanner.scan(bytes, &mut cuts);
+                if cuts.last().is_none_or(|(end, _)| *end < bytes.len()) {
+                    cuts.push((bytes.len(), Sync::End));
+                }
+                let mut start = 0;
+                for (end, sync) in cuts {
+                    self.terminal.write(&bytes[start..end]);
+                    start = end;
+                    self.version += 1;
+                    if !self.terminal.mode_get(2026).unwrap_or(false) {
+                        self.sync_since = None;
+                        if !self.capture.as_ref().is_some_and(Capture::active) {
+                            break;
+                        }
+                        self.capture_frame();
+                        self.settle_stop();
+                    } else if sync == Sync::Begin || self.sync_since.is_none() {
+                        self.sync_since = Some(Instant::now());
+                    }
+                }
+                if start < bytes.len() {
+                    self.terminal.write(&bytes[start..]);
+                    self.track_sync(&bytes[start..]);
+                }
+                self.settle_stop();
+            }
+            _ => {
+                self.terminal.write(bytes);
+                self.track_sync(bytes);
+            }
+        }
+    }
+
+    // Without a capture there is no scanner state across chunks, so a begin split between chunks keeps the older start time.
+    fn track_sync(&mut self, bytes: &[u8]) {
+        if self.terminal.mode_get(2026).unwrap_or(false) {
+            let begins = || {
+                let mut found = Vec::new();
+                crate::frames::SyncScanner::default().scan(bytes, &mut found);
+                found.iter().any(|(_, sync)| *sync == Sync::Begin)
+            };
+            if self.sync_since.is_none() || (bytes.windows(4).any(|w| w == b"2026") && begins()) {
+                self.sync_since = Some(Instant::now());
+            }
+        } else {
+            self.sync_since = None;
+        }
+    }
+
+    fn frame_fingerprint(&mut self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        self.screen();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.screen.as_ref().unwrap().1.hash(&mut hasher);
+        self.graphics_hash.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn capture_frame(&mut self) {
+        let hash = self.frame_fingerprint();
+        let Some(capture) = self.capture.as_mut() else { return };
+        if !capture.active() || capture.last_hash == Some(hash) {
+            return;
+        }
+        capture.last_hash = Some(hash);
+        if capture.frames.len() >= capture.max {
+            let max = capture.max;
+            // fixme: placeholder copy
+            capture.fail(format!("the terminal presented more than {max} frames, so the capture stopped; pass a higher maxFrames (testingterm frames start --max <n>) or capture a shorter action"));
+            return;
+        }
+        let at = capture.started.elapsed().as_secs_f64() * 1000.0;
+        let spec = capture.pixels.as_ref().map(|p| (p.region, p.cursor));
+        let mut screen = self.screen_json(&json!({}));
+        if let Value::Object(map) = &mut screen {
+            map.remove("version");
+        }
+        let stored = spec.map(|(region, cursor)| self.render_region(region, cursor, true).and_then(|(x, y, w, h, rgba)| StoredPixels::encode(x, y, w, h, &rgba)));
+        let capture = self.capture.as_mut().unwrap();
+        match stored {
+            Some(Err(error)) => capture.fail(error),
+            Some(Ok(pixels)) => {
+                capture.stored.push(pixels);
+                capture.frames.push(json!({ "at": at, "screen": screen }));
+            }
+            None => capture.frames.push(json!({ "at": at, "screen": screen })),
+        }
+    }
+
+    fn start_capture(&mut self, request: &Value) -> Result<Value, String> {
+        if self.capture.is_some() {
+            // fixme: placeholder copy
+            return Err("already capturing frames on this terminal; stop that capture first".into());
+        }
+        let max = match param(request, "maxFrames") {
+            None => crate::frames::DEFAULT_MAX_FRAMES,
+            // fixme: placeholder copy
+            Some(value) => value.as_u64().filter(|n| *n > 0).ok_or("maxFrames must be a whole number above 0")? as usize,
+        };
+        let pixels = match param(request, "pixels") {
+            None | Some(Value::Bool(false)) => None,
+            Some(Value::Bool(true)) => Some(PixelSpec { region: None, cursor: self.config.cursor }),
+            Some(options) => {
+                let region = parse_region(param(options, "region"))?;
+                let cursor = param(options, "cursor").and_then(|v| v.as_bool()).unwrap_or(self.config.cursor);
+                if let Some((x, y, w, h)) = region {
+                    let (width, height) = self.painter.size(self.config.cols, self.config.rows);
+                    if x as u64 + w as u64 > width as u64 || y as u64 + h as u64 > height as u64 {
+                        // fixme: placeholder copy
+                        return Err(format!("region {x},{y} {w}x{h} is not inside the {width}x{height} frame"));
+                    }
+                }
+                Some(PixelSpec { region, cursor })
+            }
+        };
+        let open = self.terminal.mode_get(2026).unwrap_or(false);
+        // Mid-update the buffer has not been presented yet, so it can't be the baseline the first frame is compared to.
+        let baseline = if open { None } else { Some(self.frame_fingerprint()) };
+        self.captures += 1;
+        self.captured = (self.captures, Vec::new());
+        let now = Instant::now();
+        self.capture = Some(Capture {
+            id: self.captures,
+            started: now,
+            max,
+            frames: Vec::new(),
+            pixels,
+            stored: Vec::new(),
+            last_hash: baseline,
+            stopping: None,
+            scanner: Default::default(),
+            failed: None,
+        });
+        Ok(json!({ "capture": self.captures }))
+    }
+
+    fn request_stop(&mut self, client: ClientId, id: Value) {
+        let open = self.terminal.mode_get(2026).unwrap_or(false);
+        match self.capture.as_mut() {
+            // fixme: placeholder copy
+            Some(capture) if capture.stopping.is_some() => self.reply(client, id, Err("this frames capture is already stopping".into())),
+            // A synchronized update that is still open has not been presented yet; its frame comes when it ends or times out.
+            Some(capture) if capture.active() && open => {
+                self.sync_since.get_or_insert_with(Instant::now);
+                capture.stopping = Some((client, id));
+            }
+            _ => {
+                let result = self.stop_capture();
+                self.reply(client, id, result);
+            }
+        }
+    }
+
+    fn settle_stop(&mut self) {
+        let Some(capture) = self.capture.as_mut().filter(|c| c.stopping.is_some()) else { return };
+        if capture.active() && self.terminal.mode_get(2026).unwrap_or(false) {
+            return;
+        }
+        let (client, id) = capture.stopping.take().unwrap();
+        let result = self.stop_capture();
+        self.reply(client, id, result);
+    }
+
+    fn stop_capture(&mut self) -> Result<Value, String> {
+        // fixme: placeholder copy
+        let capture = self.capture.take().ok_or("not capturing frames")?;
+        if let Some(error) = capture.failed {
+            return Err(error);
+        }
+        self.captured = (capture.id, capture.stored);
+        Ok(json!({ "capture": capture.id, "frames": capture.frames }))
+    }
+
+    fn captured_pixels(&mut self, request: &Value) -> Result<Value, String> {
+        let capture = param(request, "capture").and_then(|v| v.as_u64()).unwrap_or(self.captured.0);
+        let index = param(request, "index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        if capture != self.captured.0 || self.capture.as_ref().is_some_and(|c| c.id == capture) {
+            // fixme: placeholder copy
+            return Err("these frames' pixels are gone: a newer frames capture started on this terminal".into());
+        }
+        let Some(stored) = self.captured.1.get(index) else {
+            // fixme: placeholder copy
+            return Err(if self.captured.1.is_empty() { "this capture has no pixels; capture with pixels on to read them".into() } else { format!("there is no frame {index}; the capture has {} frames", self.captured.1.len()) });
+        };
+        let rgba = stored.decode()?;
+        Ok(pixels_json(stored.x, stored.y, stored.width, stored.height, &rgba))
+    }
+
+    fn frames_op(&mut self, request: &Value) -> Result<Value, String> {
+        match text_param(request, "action").as_deref() {
+            Some("start") => self.start_capture(request),
+            Some("pixels") => self.captured_pixels(request),
+            // fixme: placeholder copy
+            _ => Err("frames needs action start, stop or pixels".into()),
+        }
     }
 
     fn start_recording(&mut self, path: &str, fps: u32) -> Result<(), String> {
@@ -1181,6 +1410,10 @@ impl Engine {
                 self.send(id, json!({ "event": "exit", "exitCode": code, "signal": signal }));
             }
         }
+        if self.sync_since.is_some_and(|at| at + crate::frames::SYNC_TIMEOUT <= now) {
+            self.end_sync();
+            self.presented();
+        }
         self.check_waits(now);
         if let Some(profile) = &mut self.profile {
             profile.sample(now);
@@ -1208,6 +1441,9 @@ impl Engine {
         }
         if let Some(queued) = self.inputs.front() {
             next.push(queued.at);
+        }
+        if let Some(at) = self.sync_since {
+            next.push(at + crate::frames::SYNC_TIMEOUT);
         }
         if self.resume.as_ref().is_some_and(Resume::has_record) {
             next.push(self.resume_checked + RESUME_OWNER_CHECK);
@@ -1237,6 +1473,23 @@ impl Engine {
     }
 }
 
+fn parse_region(region: Option<&Value>) -> Result<Option<(u32, u32, u32, u32)>, String> {
+    let Some(region) = region else { return Ok(None) };
+    let side = |key: &str| region.get(key).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
+    match (side("x"), side("y"), side("w"), side("h")) {
+        (Some(x), Some(y), Some(w), Some(h)) if w > 0 && h > 0 => Ok(Some((x, y, w, h))),
+        // fixme: placeholder copy
+        (Some(x), Some(y), Some(w), Some(h)) => Err(format!("region {x},{y} {w}x{h} is empty; w and h must be above 0")),
+        // fixme: placeholder copy
+        _ => Err("region needs whole, non-negative pixel numbers x, y, w and h".into()),
+    }
+}
+
+fn pixels_json(x: u32, y: u32, width: u32, height: u32, rgba: &[u8]) -> Value {
+    use base64::Engine as _;
+    json!({ "x": x, "y": y, "width": width, "height": height, "rgba": base64::engine::general_purpose::STANDARD.encode(rgba) })
+}
+
 fn signal_name(text: &str) -> String {
     let number = text.rsplit(|c: char| !c.is_ascii_digit()).find(|part| !part.is_empty()).and_then(|n| n.parse::<i32>().ok());
     let name = match number {
@@ -1264,5 +1517,300 @@ fn decode_png(bytes: &[u8]) -> Option<Vec<u8>> {
         png::ColorType::Rgba => Some(buffer),
         png::ColorType::Rgb => Some(buffer.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine() -> Engine {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::mem::forget(rx);
+        let config = Config { command: vec!["/bin/sleep".into(), "30".into()], cols: 20, rows: 3, ..Config::default() };
+        Engine::new(config, Sender::new(tx, Arc::new(|| {}))).unwrap()
+    }
+
+    fn output(engine: &mut Engine, bytes: &str) {
+        engine.handle(Event::Output(bytes.as_bytes().to_vec()));
+    }
+
+    fn texts(engine: &mut Engine) -> Vec<String> {
+        let stopped = engine.stop_capture().unwrap();
+        stopped["frames"].as_array().unwrap().iter().map(|f| f["screen"]["text"].as_str().unwrap().to_string()).collect()
+    }
+
+    const BSU: &str = "\x1b[?2026h";
+    const ESU: &str = "\x1b[?2026l";
+
+    #[test]
+    fn a_chunk_with_several_sync_blocks_gives_a_frame_per_block_end() {
+        let mut engine = engine();
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, &format!("{BSU}\x1b[Hone{ESU}{BSU}\x1b[Htwo{ESU}{BSU}\x1b[Hsix"));
+        output(&mut engine, &format!("\x1b[Hsix{ESU}"));
+        assert_eq!(texts(&mut engine), ["one", "two", "six"]);
+    }
+
+    #[test]
+    fn a_block_spanning_chunks_gives_one_frame_at_its_end() {
+        let mut engine = engine();
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, &format!("{BSU}\x1b[Ha"));
+        output(&mut engine, "b");
+        output(&mut engine, "c\x1b[?20");
+        output(&mut engine, "26l");
+        assert_eq!(texts(&mut engine), ["abc"]);
+    }
+
+    #[test]
+    fn batches_outside_sync_are_frames_and_identical_frames_are_dropped() {
+        let mut engine = engine();
+        output(&mut engine, "start");
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, "\x1b[H\x1b[2Kstart");
+        output(&mut engine, "\x1b[H\x1b[2Kx");
+        output(&mut engine, "\x1b[H\x1b[2Kx");
+        output(&mut engine, &format!("{BSU}\x1b[H\x1b[2Kx{ESU}"));
+        output(&mut engine, "\x1b[H\x1b[2Ky");
+        output(&mut engine, "\x1b[1m\x1b[H\x1b[2Ky");
+        assert_eq!(texts(&mut engine), ["x", "y", "y"]);
+    }
+
+    #[test]
+    fn a_sync_block_left_open_ends_after_the_timeout() {
+        let mut engine = engine();
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, &format!("{BSU}stuck"));
+        engine.tick(Instant::now());
+        assert!(engine.capture.as_ref().unwrap().frames.is_empty());
+        engine.tick(Instant::now() + crate::frames::SYNC_TIMEOUT);
+        output(&mut engine, "!");
+        assert_eq!(texts(&mut engine), ["stuck", "stuck!"]);
+    }
+
+    #[test]
+    fn nothing_is_captured_without_a_capture() {
+        let mut engine = engine();
+        output(&mut engine, &format!("{BSU}one{ESU}"));
+        assert!(engine.capture.is_none());
+        assert!(engine.stop_capture().is_err());
+        engine.start_capture(&json!({})).unwrap();
+        assert!(texts(&mut engine).is_empty());
+    }
+
+    #[test]
+    fn max_frames_stops_the_capture_with_an_error() {
+        let mut engine = engine();
+        engine.start_capture(&json!({ "maxFrames": 2 })).unwrap();
+        for text in ["a", "b", "c"] {
+            output(&mut engine, &format!("\x1b[H{text}"));
+        }
+        assert!(engine.stop_capture().unwrap_err().contains("more than 2 frames"));
+    }
+
+    #[test]
+    fn pixels_are_kept_per_frame_until_the_next_capture() {
+        let mut engine = engine();
+        engine.start_capture(&json!({ "pixels": { "region": { "x": 0, "y": 0, "w": 4, "h": 2 } } })).unwrap();
+        output(&mut engine, "a");
+        output(&mut engine, "b");
+        let stopped = engine.stop_capture().unwrap();
+        let capture = stopped["capture"].clone();
+        let first = engine.captured_pixels(&json!({ "capture": capture, "index": 1 })).unwrap();
+        assert_eq!((first["width"].as_u64(), first["height"].as_u64()), (Some(4), Some(2)));
+        assert!(engine.captured_pixels(&json!({ "capture": capture, "index": 2 })).is_err());
+        engine.start_capture(&json!({})).unwrap();
+        assert!(engine.captured_pixels(&json!({ "capture": capture, "index": 0 })).unwrap_err().contains("newer"));
+    }
+
+    #[derive(Clone, Default)]
+    struct Replies(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Replies {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Replies {
+        fn connect(engine: &mut Engine) -> Replies {
+            let replies = Replies::default();
+            engine.handle(Event::Connected(7, Box::new(replies.clone())));
+            replies
+        }
+
+        fn take(&self) -> Vec<Value> {
+            let bytes = std::mem::take(&mut *self.0.lock().unwrap());
+            String::from_utf8(bytes).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        }
+    }
+
+    fn frame_texts(reply: &Value) -> Vec<String> {
+        reply["frames"].as_array().unwrap().iter().map(|f| f["screen"]["text"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn changes_only_the_renderer_sees_are_frames() {
+        let mut engine = engine();
+        output(&mut engine, "same");
+        engine.start_capture(&json!({})).unwrap();
+        for change in ["\x1b]11;#ff0000\x07", "\x1b]11;#0c0c0d\x07", "\x1b[2m\x1b[H\x1b[2Ksame\x1b[0m", "\x1b[6 q", "\x1b[?25l", "\x1b]4;1;#123456\x07"] {
+            output(&mut engine, change);
+        }
+        engine.resize(&json!({ "cols": 30, "rows": 3 })).unwrap();
+        let stopped = engine.stop_capture().unwrap();
+        let frames = stopped["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), 6, "background, background back, faint, bar cursor, hidden cursor, resize: {frames:?}");
+        assert_eq!(frames[5]["screen"]["cols"], 30);
+    }
+
+    #[test]
+    fn a_stop_during_an_open_update_waits_for_its_frame() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, &format!("{BSU}\x1b[Hdone"));
+        engine.request(7, r#"{"id":1,"op":"frames","action":"stop"}"#);
+        assert!(replies.take().is_empty());
+        output(&mut engine, &format!("!{ESU}after"));
+        let reply = replies.take();
+        assert_eq!(frame_texts(&reply[0]), ["done!"]);
+        assert!(engine.capture.is_none());
+
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, &format!("{BSU}\x1b[Hstuck"));
+        engine.request(7, r#"{"id":2,"op":"frames","action":"stop"}"#);
+        engine.tick(Instant::now());
+        assert!(replies.take().is_empty());
+        engine.tick(Instant::now() + crate::frames::SYNC_TIMEOUT);
+        assert_eq!(frame_texts(&replies.take()[0]), ["stuckafter"]);
+    }
+
+    #[test]
+    fn a_capture_started_mid_update_always_records_the_first_frame() {
+        let mut engine = engine();
+        output(&mut engine, &format!("{BSU}\x1b[Hsame"));
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, ESU);
+        assert_eq!(texts(&mut engine), ["same"]);
+    }
+
+    #[test]
+    fn mode_numbers_with_leading_zeros_end_an_update() {
+        let mut engine = engine();
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, "\x1b[?02026h\x1b[Hone\x1b[?25;02026l\x1b[?2026h\x1b[Htwo\x1b[?0002026l");
+        assert_eq!(texts(&mut engine), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_resize_ends_an_open_update_and_presents_it_once() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, &format!("{BSU}\x1b[Hhalf"));
+        engine.request(7, r#"{"id":1,"op":"frames","action":"stop"}"#);
+        engine.resize(&json!({ "cols": 30, "rows": 3 })).unwrap();
+        assert_eq!(frame_texts(&replies.take()[0]), ["half"]);
+
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, &format!("{BSU}\x1b[Hmore"));
+        engine.resize(&json!({ "cols": 20, "rows": 3 })).unwrap();
+        assert!(!engine.terminal.mode_get(2026).unwrap());
+        output(&mut engine, ESU);
+        assert_eq!(texts(&mut engine), ["more"]);
+    }
+
+    #[test]
+    fn the_sync_timeout_applies_without_a_capture() {
+        let mut engine = engine();
+        output(&mut engine, &format!("{BSU}stuck"));
+        assert!(engine.terminal.mode_get(2026).unwrap());
+        let deadline = engine.tick(Instant::now()).unwrap();
+        assert!(deadline > Instant::now() + crate::frames::SYNC_TIMEOUT / 2);
+        engine.tick(Instant::now() + crate::frames::SYNC_TIMEOUT);
+        assert!(!engine.terminal.mode_get(2026).unwrap());
+        assert!(engine.sync_since.is_none());
+    }
+
+    #[test]
+    fn theme_and_scroll_changes_are_frames() {
+        let mut engine = engine();
+        output(&mut engine, "1\r\n2\r\n3\r\n4\r\n5");
+        let replies = Replies::connect(&mut engine);
+        engine.start_capture(&json!({})).unwrap();
+        engine.request(7, r#"{"id":1,"op":"theme","theme":"light"}"#);
+        engine.request(7, r#"{"id":2,"op":"scroll","lines":-2}"#);
+        engine.request(7, r#"{"id":3,"op":"scroll","lines":0}"#);
+        replies.take();
+        let stopped = engine.stop_capture().unwrap();
+        let frames = stopped["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), 2, "{frames:?}");
+        assert_eq!(frames[0]["screen"]["text"], "3\n4\n5");
+        assert_eq!(frames[1]["screen"]["text"], "1\n2\n3");
+    }
+
+    #[test]
+    fn a_capture_started_inside_a_split_end_sequence_still_gets_the_frame() {
+        let mut engine = engine();
+        output(&mut engine, &format!("{BSU}\x1b[Hab\x1b[?20"));
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, "26l");
+        assert_eq!(texts(&mut engine), ["ab"]);
+    }
+
+    #[test]
+    fn test_driven_changes_during_an_open_update_wait_for_its_end() {
+        let mut engine = engine();
+        output(&mut engine, "1\r\n2\r\n3\r\n4");
+        let replies = Replies::connect(&mut engine);
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, &format!("{BSU}\x1b[H\x1b[2Khalf"));
+        engine.request(7, r#"{"id":1,"op":"theme","theme":"light"}"#);
+        engine.request(7, r#"{"id":2,"op":"scroll","lines":-1}"#);
+        engine.request(7, r#"{"id":3,"op":"scroll","lines":1}"#);
+        assert!(engine.capture.as_ref().unwrap().frames.is_empty());
+        output(&mut engine, &format!("\x1b[H\x1b[2Kwhole{ESU}"));
+        replies.take();
+        assert_eq!(texts(&mut engine), ["whole\n3\n4"]);
+    }
+
+    #[test]
+    fn each_begin_restarts_the_sync_timer_without_a_capture() {
+        let mut engine = engine();
+        output(&mut engine, &format!("{BSU}a"));
+        let old = Instant::now() - Duration::from_millis(900);
+        engine.sync_since = Some(old);
+        output(&mut engine, "b");
+        assert_eq!(engine.sync_since, Some(old));
+        output(&mut engine, &format!("{ESU}{BSU}c"));
+        assert!(engine.sync_since.unwrap() > old + Duration::from_millis(800));
+        engine.tick(Instant::now() + Duration::from_millis(200));
+        assert!(engine.terminal.mode_get(2026).unwrap());
+    }
+
+    #[test]
+    fn a_pixel_region_is_clipped_to_a_smaller_frame() {
+        let mut engine = engine();
+        let (width, height) = engine.painter.size(20, 3);
+        engine.start_capture(&json!({ "pixels": { "region": { "x": 0, "y": 0, "w": width, "h": height } } })).unwrap();
+        output(&mut engine, "a");
+        engine.resize(&json!({ "cols": 10, "rows": 3 })).unwrap();
+        let capture = engine.stop_capture().unwrap()["capture"].clone();
+        let small = engine.captured_pixels(&json!({ "capture": capture, "index": 1 })).unwrap();
+        assert_eq!((small["width"].as_u64(), small["height"].as_u64()), (Some(engine.painter.size(10, 3).0 as u64), Some(height as u64)));
+
+        engine.resize(&json!({ "cols": 20, "rows": 3 })).unwrap();
+        engine.start_capture(&json!({ "pixels": { "region": { "x": width - 4, "y": 0, "w": 4, "h": 4 } } })).unwrap();
+        engine.resize(&json!({ "cols": 10, "rows": 3 })).unwrap();
+        let capture = engine.stop_capture().unwrap()["capture"].clone();
+        let empty = engine.captured_pixels(&json!({ "capture": capture, "index": 0 })).unwrap();
+        assert_eq!((empty["width"].as_u64(), empty["height"].as_u64(), empty["rgba"].as_str()), (Some(0), Some(0), Some("")));
     }
 }

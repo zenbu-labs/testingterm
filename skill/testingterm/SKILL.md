@@ -119,6 +119,11 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 - Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`,
   `Home`, `End`, `PageUp`, `PageDown`, `F1`-`F12`, `space`, characters, and
   modifiers: `ctrl+c`, `shift+Tab`, `alt+x`, `cmd+s`.
+- One-frame glitches: checks only see the screen when they run, so to prove
+  something is never shown, capture every frame: `const { frames } = await
+  term.frames(async () => { await term.type("a"); await term.waitForText("done"); })`,
+  then assert on `frames.map((f) => f.text)`. Add `{ pixels: { region } }` for
+  apps drawn with kitty graphics. CLI: `testingterm frames start|stop`.
 
 ## Evidence for the human
 

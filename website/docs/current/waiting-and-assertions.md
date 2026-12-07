@@ -53,6 +53,24 @@ const { exitCode, signal } = await term.waitForExit();
 
 Waits run inside the engine and resolve the moment the condition holds. If the program exits while you wait for text that never came, the wait fails right away instead of timing out.
 
+## Every frame
+
+Checks and waits look at the screen when they run, so a glitch that is on screen for a single frame is usually gone by then. `term.frames(action)` captures every frame the terminal presented while `action` ran: the screen when each synchronized update (mode 2026) ends, and after each batch of output outside one. It doesn't depend on timing, so "this never shows" becomes a test that fails every time it should.
+
+The action does its own waiting; capture stops when it settles:
+
+```js
+const { frames } = await term.frames(async () => {
+  for (const key of "abcdefghij") {
+    await term.type(key);
+    await term.waitForText(`row: ok ${key}`);
+  }
+});
+expect(frames.filter((frame) => frame.text.includes("WRAPPED"))).toEqual([]);
+```
+
+Each frame has `at` (milliseconds since the call), `text` and `screen`. For programs drawn with kitty graphics, pass `{ pixels: { region } }` and read `await frame.pixels()`. A synchronized update a program leaves open ends after 1 second, like in Ghostty. CLI: `testingterm frames start`, then `testingterm frames stop`.
+
 ## Avoiding flaky tests
 
 - **Never sleep.** A fixed delay is either too short on a slow machine or wasted time on a fast one. Wait for the text, title or exit you actually expect.

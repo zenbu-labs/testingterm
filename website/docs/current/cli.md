@@ -54,6 +54,7 @@ description: Every testingterm command.
 | `screenshot [file] [--no-cursor]` | Save a PNG |
 | `record start [file]`, `record stop` | Record a video |
 | `profile start [file]`, `profile stop` | Record a profile |
+| `frames start [--max <n>]`, `frames stop [--json]` | Capture every frame the terminal presents (each synchronized update and output batch); stop prints each one as `--- frame N +<ms>ms` and its text |
 
 ## Other
 

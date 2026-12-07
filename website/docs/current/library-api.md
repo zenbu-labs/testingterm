@@ -70,6 +70,19 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | `setTheme(theme)` | Switch theme live |
 | `setClipboard(text)` | Put text on the in-memory clipboard for programs that read it with OSC 52 (needs `capabilities: { clipboardRead: true }`) |
 
+### Every frame
+
+`frames(action, { pixels, maxFrames })` runs `action` and returns `{ result, frames }`: every distinct frame the terminal presented while it ran, oldest first. A frame is the screen when a synchronized update (mode 2026) ends, and after each batch of output outside one, so a glitch that was on screen for one frame is in the list. Frames identical to the one before (text, colors, cursor and kitty graphics) are left out, and so is the screen before the action.
+
+| Frame field | |
+| --- | --- |
+| `at` | Milliseconds since `frames()` started |
+| `text` | The screen as text, like `text()` |
+| `screen` | The same shape as `screen()` |
+| `pixels()` | The frame's rendered pixels, the same shape as `pixels()`. Only with the `pixels` option |
+
+`pixels: true` (or `{ region, cursor }`, like `pixels()`) renders each frame when it is captured, for programs that draw with kitty graphics and have no useful text. A whole window can be about 10 MB per frame before compression, so a region is much cheaper. If the terminal shrinks during the capture, the region is clipped to the frame (0x0 when none of it is left). The pixels stay readable until the next `frames()` call on the terminal or until it closes. `maxFrames` (default 10000) stops the capture with an error instead of growing without bound. One `frames()` call at a time per terminal. See [every frame](waiting-and-assertions#every-frame).
+
 ### Waiting
 
 `waitForText(text | RegExp, { timeout, scrollback })`, `waitForGone(text)`, `waitForIdle(ms)`, `waitForStable(ms)`, `waitForTitle(text)`, `waitForExit()`. See [waiting and assertions](waiting-and-assertions).

@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.12
+
+- `term.frames(action, { pixels, maxFrames })` returns every frame the terminal presented while `action` ran: the screen when each synchronized update (mode 2026) ends and after each batch of output outside one, with identical frames left out. A one-frame glitch is caught every time instead of only when a check happens to land on it. `pixels` renders each frame when it is captured, for `frame.pixels()`. CLI: `testingterm frames start [--max <n>]` and `testingterm frames stop [--json]`.
+
 ## 0.0.11
 
 - XTVERSION (`CSI > q`) answers like the terminal testingterm imitates: `ghostty <version>` by default (the vendored libghostty-vt version, now `1.3.2-dev`), `XTerm(414)` with the `xterm` preset, `tmux 3.8` with `tmux`, and no answer with `apple-terminal`, `basic` and `dumb`. It used to answer a bare `libghostty`, so programs that pick their fast paths by terminal saw an unknown terminal.
