@@ -21,4 +21,4 @@ description: Settings that apply without changing code.
 | `TESTINGTERM_ENGINE` | Path to a `testingterm-engine` binary to use instead of the bundled one |
 | `TESTINGTERM_CHANNEL` | Release channel `upgrade` follows (`stable` or `alpha`) |
 
-Programs inside the terminal see `TERM` (`xterm-256color` by default, see [capabilities](capabilities)), `COLORTERM=truecolor`, `TERM_PROGRAM=testingterm`, and `LANG=en_US.UTF-8` when you have no locale set.
+Programs inside the terminal see `TERM` (`xterm-256color` by default, see [capabilities](capabilities)), `COLORTERM=truecolor`, `TERM_PROGRAM=testingterm`, and `LANG=en_US.UTF-8` when you have no locale set. `OSC7577_TOKEN` is removed, or set to a fresh token with the [`programResume` capability](capabilities#program-resume-osc-7577).

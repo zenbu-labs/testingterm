@@ -69,6 +69,8 @@ testingterm new --name app -- npm run dev      # prints the terminal id
 testingterm wait --text "ready"
 testingterm screen                              # text, cursor, title, modes
 testingterm clipboard                           # what the program copied (OSC 52)
+testingterm resume-record                       # OSC 7577 resume command (new --enable program-resume)
+testingterm resume                              # quit like a terminal, start that command again
 testingterm press Down Down Enter
 testingterm type "hello\n"
 testingterm click --text "Save"                 # waits for the text, clicks its center

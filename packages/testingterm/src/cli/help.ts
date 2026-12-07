@@ -71,7 +71,9 @@ Options:
                         alternate-screen, kitty-keyboard, kitty-graphics,
                         clipboard, hyperlinks, title, graphemes
   --enable <features>   Turn features back on after a preset, or turn on
-                        clipboard-read (answer OSC 52 read queries)
+                        clipboard-read (answer OSC 52 read queries) or
+                        program-resume (act as an OSC 7577 terminal: give
+                        the program a token and keep its resume record)
   --colors <n>          truecolor, 256, 16, 8 or none
   --term <name>         The TERM the program sees
   --json                Print the terminal's details as JSON
@@ -119,6 +121,44 @@ with control characters shown as \\xNN (--json prints the exact value).
 Exits 1 when nothing was copied. With text, puts it on the clipboard for
 programs that read it with an OSC 52 query (start them with
 --enable clipboard-read). The system clipboard is never touched.
+`,
+  },
+  "resume-record": {
+    summary: "Print the program's OSC 7577 resume record, or every report",
+    usage: "testingterm resume-record [--id <id>] [--json] [--reports]",
+    body: `
+Prints the command the program reported to bring itself back (start the
+terminal with --enable program-resume), with its working directory, owning
+pid and time. Arguments are shown quoted with control characters as \\xNN;
+--json prints the exact record, or null. Exits 1 when there is no record and
+says what happened to the last report.
+
+--reports prints every report the program sent instead, oldest first, with
+what the terminal did with it: accepted, cleared, rejected (and the owner's
+record removed) or ignored, and why. With --json it is an array.
+`,
+  },
+  resume: {
+    summary: "Quit a terminal and start the program's resume command",
+    usage: "testingterm resume [--id <id>] [--json]",
+    body: `
+Closes the terminal the way a terminal quits (the program gets SIGHUP and its
+OSC 7577 record is kept), then starts the recorded command in a new terminal
+with the same settings, in the record's working directory, and prints the new
+id like testingterm new. An --isolate terminal keeps its HOME, so the program
+finds the state it saved. Fails, leaving the terminal open, when there is no
+record or the working directory it would use no longer exists.
+
+The record is what the terminal holds when it closes: reports the program
+sends after the hangup (in its SIGHUP handler) are not seen, like in a real
+terminal that has quit. Programs should report when their command changes,
+not on exit.
+
+Example:
+  testingterm new --enable program-resume --isolate -- ./my-tui
+  testingterm resume-record
+  testingterm resume
+  testingterm screen
 `,
   },
   find: {

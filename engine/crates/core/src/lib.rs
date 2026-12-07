@@ -7,6 +7,7 @@ mod input;
 mod output;
 mod profile;
 mod pty;
+pub mod resume;
 pub mod raster;
 mod screen;
 pub mod themes;

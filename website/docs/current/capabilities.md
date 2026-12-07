@@ -49,9 +49,34 @@ Presets are approximations of those terminals, good for catching programs that a
 | `kittyGraphics` | `true` | The kitty graphics protocol |
 | `clipboard` | `true` | OSC 52 clipboard writes, to the terminal's own in-memory clipboard (`term.clipboard()`) |
 | `clipboardRead` | `false` | Answer OSC 52 read queries with that clipboard. Off by default, as in terminals that refuse or ask before reads: queries get no reply |
+| `programResume` | `false` | Act as an OSC 7577 terminal: give the program a token and keep its resume record. See [program resume](#program-resume-osc-7577) |
 | `hyperlinks` | `true` | OSC 8 links |
 | `title` | `true` | Setting the window title |
 | `graphemes` | `true` | Grapheme clustering (mode 2027), which decides emoji widths |
+
+## Program resume (OSC 7577)
+
+The [Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume) lets a program tell the terminal which command brings it back after the terminal restarts. With `programResume: true`, testingterm is that terminal:
+
+- The program gets a fresh, random `OSC7577_TOKEN` (32 characters). It is never logged, recorded or returned. Without the capability, the program gets no token at all, even if testingterm itself runs in a terminal that set one.
+- Every report is checked the way the spec says: the mac against the token, a 60 second time window, reports older than the last accepted one for the same pid, strict parsing of every key, and whether the pid is a running process of yours. Reports up to 64 KiB with up to 1024 arguments are accepted.
+- The terminal keeps one record, the last accepted report. `clear=1`, a rejected report, or the owner exiting while the terminal is open removes it. Closing the terminal keeps it, like a terminal that quits.
+- The record is what the terminal holds when it closes. Reports the program sends after the hangup, for example in its SIGHUP handler, are not seen, as in a real terminal that has quit. Programs should report when their resume command changes, not on exit.
+
+```js
+test("comes back where it was", async ({ launch }) => {
+  const term = launch(["./my-tui"], { isolate: true, capabilities: { programResume: true } });
+  await term.press("j");
+  await expect(term).toHaveResumeRecord({ argv: ["/usr/local/bin/my-tui", "--session", "1"] });
+
+  const resumed = await term.resume();
+  await expect(resumed).toHaveText("session 1");
+  await resumed.press("q");
+  await expect(resumed).not.toHaveResumeRecord();
+});
+```
+
+`term.resumeReports()` lists every report with its verdict (`accepted`, `cleared`, `rejected` or `ignored`) and the reason, so a test can check that a program's reports are valid, not only that it reports. `term.resume()` starts the record's `argv` directly (no shell) in its working directory, with the same launch options and a new token. An isolated terminal keeps its `HOME`, because programs save their state there. It throws when there is no record, saying what happened to the last report, and when the working directory it would use no longer exists; it checks before closing, so the terminal stays open when it throws.
 
 ## Example: works without a mouse
 
@@ -73,4 +98,4 @@ $ testingterm new --disable mouse,kitty-keyboard --colors 16 -- ./my-tui
 $ testingterm run tests/*.mjs --capabilities basic
 ```
 
-`--enable` turns features back on after a preset, and `--enable clipboard-read` answers clipboard reads; `--term` sets `TERM`. `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.
+`--enable` turns features back on after a preset, `--enable clipboard-read` answers clipboard reads, and `--enable program-resume` turns on OSC 7577 (`testingterm resume-record` and `testingterm resume`); `--term` sets `TERM`. `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.

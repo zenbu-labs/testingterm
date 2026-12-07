@@ -6,6 +6,7 @@ import { currentScope, safeName, settings, type Scope } from "./context.ts";
 import { EngineError, startEngine, type Connection, type Engine, type EngineConfig, type Reply } from "./engine.ts";
 import { newId, removeInstance, socketPath, writeInstance } from "./instances.ts";
 import { resolveCapabilities } from "./capabilities.ts";
+import { resumeTarget, type ResumeState } from "./resume.ts";
 import { syncTheme } from "./sync.ts";
 import { Locator, type TextQuery } from "./locator.ts";
 import type {
@@ -17,6 +18,8 @@ import type {
   Pixels,
   PixelsOptions,
   Point,
+  ResumeRecord,
+  ResumeReport,
   Screen,
   Shot,
   StyledSpan,
@@ -49,6 +52,22 @@ function label(command: string[]): string {
   return path.basename(command[0]);
 }
 
+const keptHomes = new Set<string>();
+let cleanupHooked = false;
+
+// A closed terminal's isolated HOME stays while it has a resume record, so resume() can reuse it; it goes when its scope ends, or at the latest when the process exits.
+function keepHome(home: string, scope: Scope) {
+  if (!cleanupHooked) process.once("exit", () => keptHomes.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
+  cleanupHooked = true;
+  keptHomes.add(home);
+  scope.homes.add(home);
+}
+
+function releaseHome(home: string, scope: Scope) {
+  keptHomes.delete(home);
+  scope.homes.delete(home);
+}
+
 function regexParams(query: TextQuery, key: "text" | "gone" = "text"): Record<string, unknown> {
   if (query instanceof RegExp) return { regex: query.source, flags: query.flags };
   return { [key]: query };
@@ -72,12 +91,17 @@ export class Terminal {
   private closing: Promise<{ video?: string; profile?: string }> | null = null;
   private home: string | null = null;
   private recordingPath: string | null = null;
+  private readonly options: LaunchOptions;
+  private readonly cwd: string;
+  private resumeState: ResumeState | null = null;
+  private resumed: Promise<Terminal> | null = null;
   // fixme: placeholder copy
   /** What this terminal supports, after presets are applied. */
   readonly capabilities: ReturnType<typeof resolveCapabilities>;
 
-  private constructor(options: LaunchOptions, scope: Scope) {
+  private constructor(options: LaunchOptions, scope: Scope, home?: string) {
     this.scope = scope;
+    this.options = options;
     this.id = newId();
     this.command = argv(options.command);
     this.name = safeName(options.name ?? label(this.command));
@@ -91,7 +115,7 @@ export class Terminal {
       else env[key] = value;
     }
     if (options.isolate) {
-      this.home = fs.mkdtempSync(path.join(this.artifacts, `.home-${this.name}-`));
+      this.home = home ?? fs.mkdtempSync(path.join(this.artifacts, `.home-${this.name}-`));
       Object.assign(env, {
         HOME: this.home,
         XDG_CONFIG_HOME: path.join(this.home, ".config"),
@@ -114,9 +138,10 @@ export class Terminal {
     this.capabilities = resolveCapabilities(options.capabilities ?? (settings.capabilities as CapabilitiesOption | undefined));
     const requested = options.theme ?? settings.theme ?? "dark";
     const synced = syncTheme(requested);
+    this.cwd = options.cwd ? path.resolve(options.cwd) : process.cwd();
     const config: EngineConfig = {
       command: this.command,
-      cwd: options.cwd ? path.resolve(options.cwd) : process.cwd(),
+      cwd: this.cwd,
       env,
       cols: options.cols ?? 100,
       rows: options.rows ?? 30,
@@ -168,9 +193,12 @@ export class Terminal {
   // fixme: placeholder copy
   /** Start a program in a new terminal. See {@link launch}. */
   static launch(options: LaunchOptions = {}): Terminal {
-    const scope = currentScope();
+    return Terminal.start(options, currentScope());
+  }
+
+  private static start(options: LaunchOptions, scope: Scope, home?: string): Terminal {
     fs.mkdirSync(path.resolve(options.artifacts ?? scope.artifacts), { recursive: true });
-    const terminal = new Terminal(options, scope);
+    const terminal = new Terminal(options, scope, home);
     scope.terminals.add(terminal);
     return terminal;
   }
@@ -232,6 +260,67 @@ export class Terminal {
   /** Put text on the terminal's in-memory clipboard, for programs that read it with an OSC 52 query (needs `capabilities: { clipboardRead: true }`). */
   async setClipboard(text: string): Promise<void> {
     await this.act("clipboard", { text }, `set clipboard to ${text.length} chars`);
+  }
+
+  private needResume() {
+    // fixme: placeholder copy
+    if (!this.capabilities.programResume) throw new Error("program resume is off; launch with capabilities: { programResume: true }");
+  }
+
+  private async resumeInfo(): Promise<ResumeState> {
+    this.needResume();
+    if (this.closing) {
+      await this.closing;
+      return this.resumeState ?? { record: null, reports: [] };
+    }
+    const { record, reports } = await this.tag(this.connection.request<ResumeState & Reply>("resume"));
+    return { record, reports };
+  }
+
+  // fixme: placeholder copy
+  /**
+   * The program's current OSC 7577 resume record, or null. After {@link close} it is the record the terminal held when it
+   * closed: reports sent after the hangup (in a SIGHUP handler) are not seen, like in a real terminal that has quit.
+   * Needs `capabilities: { programResume: true }`.
+   */
+  async resumeRecord(): Promise<ResumeRecord | null> {
+    return (await this.resumeInfo()).record;
+  }
+
+  // fixme: placeholder copy
+  /** Every OSC 7577 report the program sent, oldest first (the last 1000), with what the terminal did with each. */
+  async resumeReports(): Promise<ResumeReport[]> {
+    return (await this.resumeInfo()).reports;
+  }
+
+  // fixme: placeholder copy
+  /**
+   * Close the terminal the way a terminal quits (the record is kept), then start the program's resume command in a
+   * new terminal with the same options, in the record's working directory. An isolated terminal keeps its HOME.
+   * `options` override the original launch options; an explicit `cwd` wins over the record's. Resumes once:
+   * later calls return the same terminal.
+   */
+  resume(options: LaunchOptions = {}): Promise<Terminal> {
+    this.resumed ??= this.startResumed(options).catch((error: unknown) => {
+      this.resumed = null;
+      throw error;
+    });
+    return this.resumed;
+  }
+
+  private async startResumed(options: LaunchOptions): Promise<Terminal> {
+    this.needResume();
+    const explicitCwd = options.cwd === undefined ? undefined : path.resolve(options.cwd);
+    if (!this.closing) resumeTarget(await this.resumeInfo(), this.cwd, explicitCwd);
+    await this.close();
+    const { argv: command, cwd } = resumeTarget(this.resumeState ?? { record: null, reports: [] }, this.cwd, explicitCwd);
+    // An explicit video or profile path would be overwritten, so the resumed terminal saves new ones in the artifacts folder.
+    const fresh = (value: boolean | string | undefined) => (typeof value === "string" ? true : value);
+    const merged: LaunchOptions = { ...this.options, record: fresh(this.options.record), profile: fresh(this.options.profile), name: this.name, ...options, command, cwd };
+    const home = merged.isolate && this.home ? this.home : undefined;
+    const terminal = Terminal.start(merged, this.scope, home);
+    if (home) releaseHome(home, this.scope);
+    return terminal;
   }
 
   // fixme: placeholder copy
@@ -533,13 +622,17 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** Stop the program and the terminal. Finishes any video and profile and returns their paths. */
+  /**
+   * Stop the program and the terminal. Finishes any video and profile and returns their paths. With program resume on,
+   * the resume record is kept as it was before the hangup; reports the program sends while exiting are not seen.
+   */
   close(options: { keepVideo?: boolean } = {}): Promise<{ video?: string; profile?: string }> {
     this.closing ??= (async () => {
       let summary: { video?: string; profile?: string } = {};
       try {
-        const reply = await this.connection.request<{ video?: string; profile?: string } & Reply>("close");
+        const reply = await this.connection.request<{ video?: string; profile?: string; resume?: ResumeState } & Reply>("close");
         summary = { video: reply.video, profile: reply.profile };
+        this.resumeState = reply.resume ?? null;
       } catch (error) {
         if (!(error instanceof EngineError)) throw error;
       }
@@ -552,7 +645,8 @@ export class Terminal {
       }
       if (summary.video) this.scope.produced.push(summary.video);
       if (summary.profile) this.scope.produced.push(summary.profile);
-      if (this.home) fs.rmSync(this.home, { recursive: true, force: true });
+      if (this.home && this.resumeState?.record) keepHome(this.home, this.scope);
+      else if (this.home) fs.rmSync(this.home, { recursive: true, force: true });
       return summary;
     })();
     return this.closing;

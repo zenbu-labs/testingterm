@@ -122,7 +122,7 @@ export function hookResolution() {
 }
 
 function scopeFor(name: string, file: string | null, artifacts: string): Scope {
-  return { name, file, artifacts, terminals: new Set(), produced: [], steps: [], started: Date.now() };
+  return { name, file, artifacts, terminals: new Set(), homes: new Set(), produced: [], steps: [], started: Date.now() };
 }
 
 function describeError(error: unknown): { message: string; screen?: string } {
@@ -144,6 +144,8 @@ async function finish(scope: Scope, failed: boolean, error?: unknown): Promise<s
     if (summary.video) produced.push(summary.video);
     if (summary.profile) produced.push(summary.profile);
   }
+  for (const home of scope.homes) fs.rmSync(home, { recursive: true, force: true });
+  scope.homes.clear();
   return [...new Set(produced)].filter((file) => fs.existsSync(file));
 }
 

@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+use crate::resume::{Received, MAX_REPORT_BYTES, PREFIX};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Colors {
     Truecolor,
@@ -23,6 +25,7 @@ pub struct Capabilities {
     pub kitty_graphics: Option<bool>,
     pub clipboard: Option<bool>,
     pub clipboard_read: Option<bool>,
+    pub program_resume: Option<bool>,
     pub hyperlinks: Option<bool>,
     pub title: Option<bool>,
     pub graphemes: Option<bool>,
@@ -96,6 +99,10 @@ impl Capabilities {
         self.clipboard_read == Some(true)
     }
 
+    pub fn program_resume(&self) -> bool {
+        self.program_resume == Some(true)
+    }
+
     pub fn env(&self) -> Vec<(String, Option<String>)> {
         let colors = self.colors();
         let term = self.term.clone().unwrap_or_else(|| {
@@ -127,6 +134,9 @@ pub struct Filter {
     state: State,
     sequence: Vec<u8>,
     after_escape: bool,
+    resume: bool,
+    resume_overflow: bool,
+    pub resume_reports: Vec<Received>,
 }
 
 const PALETTE16: [(u8, u8, u8); 16] = [
@@ -160,85 +170,130 @@ fn nearest(rgb: (u8, u8, u8), range: std::ops::Range<u16>) -> u16 {
 
 impl Filter {
     pub fn new(caps: Capabilities) -> Option<Filter> {
-        if !caps.restricted() {
+        let resume = caps.program_resume();
+        if !caps.restricted() && !resume {
             return None;
         }
         let colors = caps.colors();
-        Some(Filter { caps, colors, state: State::Ground, sequence: Vec::new(), after_escape: false })
+        Some(Filter { caps, colors, state: State::Ground, sequence: Vec::new(), after_escape: false, resume, resume_overflow: false, resume_reports: Vec::new() })
     }
 
     pub fn process(&mut self, input: &[u8], out: &mut Vec<u8>, replies: &mut Vec<u8>) {
         for &byte in input {
-            match self.state {
-                State::Ground => {
-                    if byte == 0x1b {
-                        self.sequence.clear();
-                        self.sequence.push(byte);
-                        self.state = State::Escape;
-                    } else {
-                        out.push(byte);
-                    }
-                }
-                State::Escape => {
+            self.step(byte, out, replies);
+        }
+    }
+
+    fn in_resume_report(&self) -> bool {
+        self.resume && self.sequence.starts_with(PREFIX)
+    }
+
+    fn step(&mut self, byte: u8, out: &mut Vec<u8>, replies: &mut Vec<u8>) {
+        match self.state {
+            State::Ground => {
+                if byte == 0x1b {
+                    self.sequence.clear();
                     self.sequence.push(byte);
-                    self.state = match byte {
-                        b'[' => State::Csi,
-                        b']' => State::Osc,
-                        b'_' | b'P' | b'^' => State::String { keep: true, decided: false },
-                        _ => {
-                            out.extend_from_slice(&self.sequence);
-                            State::Ground
-                        }
-                    };
+                    self.state = State::Escape;
+                } else {
+                    out.push(byte);
                 }
-                State::Csi => {
-                    self.sequence.push(byte);
-                    if (0x40..=0x7e).contains(&byte) {
-                        let sequence = std::mem::take(&mut self.sequence);
-                        self.csi(&sequence, out, replies);
-                        self.state = State::Ground;
-                    } else if self.sequence.len() > 4096 {
-                        out.append(&mut self.sequence);
-                        self.state = State::Ground;
-                    }
+            }
+            State::Escape => {
+                // ESC ESC: the first one is abandoned and the second starts the sequence again.
+                if byte == 0x1b {
+                    return;
                 }
-                State::Osc => {
-                    let ends = byte == 0x07 || (self.after_escape && byte == b'\\');
-                    self.after_escape = byte == 0x1b;
-                    self.sequence.push(byte);
-                    if ends {
-                        let sequence = std::mem::take(&mut self.sequence);
-                        if self.osc_allowed(&sequence) {
-                            out.extend_from_slice(&sequence);
-                        }
-                        self.after_escape = false;
-                        self.state = State::Ground;
-                    } else if self.sequence.len() > 8 * 1024 * 1024 {
-                        out.append(&mut self.sequence);
-                        self.state = State::Ground;
-                    }
-                }
-                State::String { keep, decided } => {
-                    let mut keep = keep;
-                    if !decided {
-                        keep = !(self.sequence[1] == b'_' && byte == b'G' && !self.caps.kitty_graphics());
-                        if keep {
-                            out.extend_from_slice(&self.sequence);
-                        }
-                        self.sequence.clear();
-                    }
-                    if keep {
-                        out.push(byte);
-                    }
-                    let ends = self.after_escape && byte == b'\\';
-                    self.after_escape = byte == 0x1b;
-                    self.state = if ends {
-                        self.after_escape = false;
+                self.sequence.push(byte);
+                self.state = match byte {
+                    b'[' => State::Csi,
+                    b']' => State::Osc,
+                    b'_' | b'P' | b'^' => State::String { keep: true, decided: false },
+                    _ => {
+                        out.extend_from_slice(&self.sequence);
                         State::Ground
-                    } else {
-                        State::String { keep, decided: true }
-                    };
+                    }
+                };
+            }
+            State::Csi => {
+                self.sequence.push(byte);
+                if (0x40..=0x7e).contains(&byte) {
+                    let sequence = std::mem::take(&mut self.sequence);
+                    self.csi(&sequence, out, replies);
+                    self.state = State::Ground;
+                } else if self.sequence.len() > 4096 {
+                    out.append(&mut self.sequence);
+                    self.state = State::Ground;
                 }
+            }
+            State::Osc => {
+                let ends = byte == 0x07 || (self.after_escape && byte == b'\\');
+                // CAN, SUB, or an ESC that starts another sequence cuts an OSC off, like in the emulator's own parser.
+                if !ends && (byte == 0x18 || byte == 0x1a || self.after_escape) {
+                    let escaped = self.after_escape;
+                    let mut sequence = std::mem::take(&mut self.sequence);
+                    if escaped {
+                        sequence.pop();
+                    }
+                    if self.resume && sequence.starts_with(PREFIX) {
+                        self.resume_reports.push(if self.resume_overflow { Received::TooLong } else { Received::CutOff });
+                    } else if self.osc_allowed(&[sequence.as_slice(), b"\x07"].concat()) {
+                        out.extend_from_slice(&sequence);
+                        if !escaped {
+                            out.push(byte);
+                        }
+                    }
+                    self.resume_overflow = false;
+                    self.after_escape = false;
+                    self.state = State::Ground;
+                    if escaped {
+                        self.step(0x1b, out, replies);
+                        self.step(byte, out, replies);
+                    }
+                    return;
+                }
+                self.after_escape = byte == 0x1b;
+                self.sequence.push(byte);
+                if ends {
+                    let sequence = std::mem::take(&mut self.sequence);
+                    if self.resume && sequence.starts_with(PREFIX) {
+                        let terminator = if byte == 0x07 { 1 } else { 2 };
+                        let whole = !self.resume_overflow && sequence.len() <= MAX_REPORT_BYTES;
+                        self.resume_reports.push(if whole { Received::Whole(sequence[PREFIX.len()..sequence.len() - terminator].to_vec()) } else { Received::TooLong });
+                        self.resume_overflow = false;
+                    } else if self.osc_allowed(&sequence) {
+                        out.extend_from_slice(&sequence);
+                    }
+                    self.after_escape = false;
+                    self.state = State::Ground;
+                } else if self.sequence.len() > MAX_REPORT_BYTES && self.in_resume_report() {
+                    self.resume_overflow = true;
+                    self.sequence.truncate(PREFIX.len());
+                } else if self.sequence.len() > 8 * 1024 * 1024 {
+                    out.append(&mut self.sequence);
+                    self.state = State::Ground;
+                }
+            }
+            State::String { keep, decided } => {
+                let mut keep = keep;
+                if !decided {
+                    keep = !(self.sequence[1] == b'_' && byte == b'G' && !self.caps.kitty_graphics());
+                    if keep {
+                        out.extend_from_slice(&self.sequence);
+                    }
+                    self.sequence.clear();
+                }
+                if keep {
+                    out.push(byte);
+                }
+                let ends = self.after_escape && byte == b'\\';
+                self.after_escape = byte == 0x1b;
+                self.state = if ends {
+                    self.after_escape = false;
+                    State::Ground
+                } else {
+                    State::String { keep, decided: true }
+                };
             }
         }
     }
@@ -254,6 +309,7 @@ impl Filter {
             }
             "8" => Capabilities::on(self.caps.hyperlinks),
             "0" | "1" | "2" => Capabilities::on(self.caps.title),
+            "7577" => false,
             _ => true,
         }
     }
@@ -376,5 +432,96 @@ impl Filter {
                 vec![code.to_string()]
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resume_filter() -> Filter {
+        Filter::new(Capabilities { program_resume: Some(true), ..Default::default() }).unwrap()
+    }
+
+    fn run(filter: &mut Filter, chunks: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for chunk in chunks {
+            filter.process(chunk, &mut out, &mut Vec::new());
+        }
+        out
+    }
+
+    fn bodies(filter: &mut Filter) -> Vec<String> {
+        std::mem::take(&mut filter.resume_reports)
+            .into_iter()
+            .map(|r| match r {
+                Received::Whole(body) => String::from_utf8(body).unwrap(),
+                Received::CutOff => "<cut off>".into(),
+                Received::TooLong => "<too long>".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_program_resume_or_restrictions_need_a_filter() {
+        assert!(Filter::new(Capabilities::default()).is_none());
+        assert!(Filter::new(Capabilities { program_resume: Some(false), ..Default::default() }).is_none());
+        assert!(Filter::new(Capabilities { program_resume: Some(true), ..Default::default() }).is_some());
+    }
+
+    #[test]
+    fn takes_resume_reports_out_of_the_output() {
+        let mut filter = resume_filter();
+        let out = run(&mut filter, &[b"a\x1b]757", b"7;pid=1:x\x07b\x1b[1;31mc\x1b]7577;two\x1b", b"\\d\x1b]0;title\x07"]);
+        assert_eq!(out, b"ab\x1b[1;31mcd\x1b]0;title\x07");
+        assert_eq!(bodies(&mut filter), vec!["pid=1:x", "two"]);
+    }
+
+    #[test]
+    fn cut_off_and_oversized_reports_are_marked() {
+        let mut filter = resume_filter();
+        let out = run(&mut filter, &[b"\x1b]7577;pid=1\x1b[2Jx\x1b]7577;y\x18z"]);
+        assert_eq!(out, b"\x1b[2Jxz");
+        assert_eq!(bodies(&mut filter), vec!["<cut off>", "<cut off>"]);
+        let big = vec![b'a'; MAX_REPORT_BYTES];
+        let out = run(&mut filter, &[b"\x1b]7577;", &big, b"\x07after"]);
+        assert_eq!(out, b"after");
+        assert_eq!(bodies(&mut filter), vec!["<too long>"]);
+        let fits = vec![b'a'; MAX_REPORT_BYTES - PREFIX.len() - 2];
+        run(&mut filter, &[b"\x1b]7577;", &fits, b"\x1b\\"]);
+        assert_eq!(bodies(&mut filter)[0].len(), fits.len());
+    }
+
+    #[test]
+    fn any_osc_ends_where_another_sequence_or_cancel_cuts_it_off() {
+        let mut filter = Filter::new(Capabilities { mouse: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(run(&mut filter, &[b"\x1b]0;title", b"\x1b[2Jhello"]), b"\x1b]0;title\x1b[2Jhello");
+        assert_eq!(run(&mut filter, &[b"\x1b]2;x\x18after"]), b"\x1b]2;x\x18after");
+        let mut untitled = Filter::new(Capabilities { title: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(run(&mut untitled, &[b"\x1b]0;title\x1b[2Jhello\x1b]2;y\x1aend"]), b"\x1b[2Jhelloend");
+    }
+
+    #[test]
+    fn a_second_escape_restarts_the_sequence() {
+        let mut untitled = Filter::new(Capabilities { title: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(run(&mut untitled, &[b"a\x1b\x1b]0;title\x07b\x1b", b"\x1b[2Jc"]), b"ab\x1b[2Jc");
+        let mut filter = resume_filter();
+        assert_eq!(run(&mut filter, &[b"\x1b]0;a\x1b\x1b]7577;pid=1\x07z"]), b"\x1b]0;az");
+        assert_eq!(bodies(&mut filter), vec!["pid=1"]);
+    }
+
+    #[test]
+    fn an_oversized_report_that_is_cut_off_is_too_long() {
+        let mut filter = resume_filter();
+        let big = vec![b'a'; MAX_REPORT_BYTES + 10];
+        assert_eq!(run(&mut filter, &[b"\x1b]7577;", &big, b"\x18x"]), b"x");
+        assert_eq!(bodies(&mut filter), vec!["<too long>"]);
+    }
+
+    #[test]
+    fn without_program_resume_reports_are_dropped() {
+        let mut filter = Filter::new(Capabilities { mouse: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(run(&mut filter, &[b"a\x1b]7577;pid=1:mac=0\x07b"]), b"ab");
+        assert!(filter.resume_reports.is_empty());
     }
 }

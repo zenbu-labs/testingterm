@@ -4,6 +4,12 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.10
+
+- OSC 7577 (Program Resume Protocol, rev 0.6) behind the new `programResume` capability (`--enable program-resume`): the program gets a fresh `OSC7577_TOKEN`, and testingterm checks its reports like the spec says (mac, 60 second time window, strict parsing, pid). `term.resumeRecord()` and `term.resumeReports()` show what it reported and what the terminal did with each report, and `expect(term).toHaveResumeRecord({ argv, cwd })` waits for a record.
+- `term.resume()` closes the terminal the way a terminal quits (the record is kept) and starts the recorded command in a new terminal with the same options, reusing an isolated `HOME`. CLI: `testingterm resume-record [--reports]` and `testingterm resume`.
+- Programs never see an `OSC7577_TOKEN` from testingterm's own environment, so a test run inside a terminal that supports the protocol doesn't hand its token to the program under test.
+
 ## 0.0.9
 
 - `testingterm run` expands quoted globs (`"tests/**/*.test.mjs"`) and runs directories (every `*.test.*` / `*.spec.*` file inside, skipping `node_modules` and hidden folders), so npm scripts work the same in every shell. A pattern that matches nothing is a clear error.

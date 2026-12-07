@@ -25,7 +25,7 @@ pub fn size(cols: u16, rows: u16, cell: (u32, u32)) -> PtySize {
 }
 
 impl Pty {
-    pub fn spawn(config: &Config, cell: (u32, u32), events: Sender) -> Result<Pty, String> {
+    pub fn spawn(config: &Config, cell: (u32, u32), events: Sender, resume_token: Option<&str>) -> Result<Pty, String> {
         let t0 = std::time::Instant::now();
         let debug = std::env::var_os("TESTINGTERM_DEBUG").is_some();
         let mark = |label: &str| if debug { eprintln!("[pty] {label} {:.2}ms", t0.elapsed().as_secs_f64() * 1000.0) };
@@ -45,6 +45,11 @@ impl Pty {
             }
         }
         command.env("TERM_PROGRAM", "testingterm");
+        // OSC 7577: a terminal must never pass on a token from its own environment.
+        match resume_token {
+            Some(token) => command.env("OSC7577_TOKEN", token),
+            None => command.env_remove("OSC7577_TOKEN"),
+        }
         command.env_remove("TERMINFO");
         if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
             command.env("LANG", "en_US.UTF-8");
