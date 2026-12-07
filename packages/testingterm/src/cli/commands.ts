@@ -8,8 +8,9 @@ import { connectSocket, type Connection, type EngineConfig, type Reply } from ".
 import { DESCRIBE_HEADER, describe, findInstance, listInstances, newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
 import { STATE_DIR, engineBinary } from "../paths.ts";
 import { resolveCapabilities } from "../capabilities.ts";
+import { lastReport, resumeTarget, type ResumeState } from "../resume.ts";
 import { syncTheme } from "../sync.ts";
-import type { Capabilities } from "../types.ts";
+import type { Capabilities, ResumeRecord, ResumeReport } from "../types.ts";
 import type { Args } from "./args.ts";
 import { UsageError } from "./args.ts";
 
@@ -70,6 +71,7 @@ const FEATURES: Record<string, keyof Capabilities> = {
   "kitty-graphics": "kittyGraphics",
   clipboard: "clipboard",
   "clipboard-read": "clipboardRead",
+  "program-resume": "programResume",
   hyperlinks: "hyperlinks",
   title: "title",
   graphemes: "graphemes",
@@ -129,7 +131,6 @@ async function newCommand(args: Args): Promise<number> {
     fs.mkdirSync(home, { recursive: true });
     Object.assign(env, { HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local/share"), XDG_STATE_HOME: path.join(home, ".local/state"), XDG_CACHE_HOME: path.join(home, ".cache"), ZDOTDIR: home });
   }
-  const socket = socketPath(id);
   const config: EngineConfig = {
     command,
     cwd,
@@ -142,7 +143,7 @@ async function newCommand(args: Args): Promise<number> {
     theme,
     headed,
     stdio: false,
-    listen: socket,
+    listen: socketPath(id),
     record: record === undefined ? undefined : record === true ? path.join(artifacts, `${id}.mp4`) : path.resolve(record),
     fps: 30,
     overlay: true,
@@ -152,10 +153,16 @@ async function newCommand(args: Args): Promise<number> {
     title: name ? `testingterm — ${name}` : undefined,
     capabilities,
   };
+  const label = command.length ? (command[0] === "/bin/sh" ? command[2].split(/\s+/)[0] : path.basename(command[0])) : "shell";
+  return start(id, name ?? label, config, json);
+}
+
+async function start(id: string, name: string, config: EngineConfig, json: boolean, extra: Record<string, unknown> = {}): Promise<number> {
+  const socket = config.listen!;
   const logs = path.join(STATE_DIR, "logs");
   fs.mkdirSync(logs, { recursive: true });
   const log = fs.openSync(path.join(logs, `${id}.log`), "a");
-  const child = spawn(engineBinary(headed), ["--config", JSON.stringify(config)], { detached: true, stdio: ["ignore", "ignore", log] });
+  const child = spawn(engineBinary(config.headed), ["--config", JSON.stringify(config)], { detached: true, stdio: ["ignore", "ignore", log] });
   child.unref();
   fs.closeSync(log);
   const deadline = Date.now() + 5000;
@@ -173,24 +180,25 @@ async function newCommand(args: Args): Promise<number> {
       await sleep(3);
     }
   }
-  const label = command.length ? (command[0] === "/bin/sh" ? command[2].split(/\s+/)[0] : path.basename(command[0])) : "shell";
   const instance: InstanceRecord = {
     id,
-    name: name ?? label,
+    name,
     pid: child.pid ?? 0,
     socket,
-    command,
-    cwd,
-    cols,
-    rows,
+    command: config.command,
+    cwd: config.cwd!,
+    cols: config.cols,
+    rows: config.rows,
     createdAt: Date.now(),
     owner: "cli",
     ownerPid: process.pid,
-    artifacts,
-    headed,
+    artifacts: artifactsDir(id),
+    headed: config.headed,
+    config,
   };
   writeInstance(instance);
-  if (json) print(instance);
+  const { config: _, ...shown } = instance;
+  if (json) print({ ...shown, ...extra });
   // fixme: placeholder copy
   else print(`${id}\n(testingterm screen --id ${id} to read it, testingterm close --id ${id} when done)`);
   return 0;
@@ -200,7 +208,7 @@ async function lsCommand(args: Args): Promise<number> {
   const json = args.flag("--json");
   args.positional();
   const all = listInstances();
-  if (json) print(all);
+  if (json) print(all.map(({ config: _, ...record }) => record));
   // fixme: placeholder copy
   else print(all.length ? `${DESCRIBE_HEADER}\n${all.map(describe).join("\n")}` : "no terminals running");
   return 0;
@@ -255,9 +263,78 @@ async function clipboardCommand(args: Args): Promise<number> {
   const reply = await call(args, "clipboard", set ? { text: unescape(values.join(" ")) } : {});
   const text = reply.text as string | null;
   if (json) print(JSON.stringify(text));
-  // The program chose these bytes; escape control characters so they can't drive the terminal printing them.
-  else if (!set && text !== null) print(text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`));
+  else if (!set && text !== null) print(escapeControls(text));
   return text === null ? 1 : 0;
+}
+
+// The program chose these bytes; escape control characters so they can't drive the terminal printing them.
+function escapeControls(text: string): string {
+  return text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+}
+
+function shellWord(word: string): string {
+  return /^[\w@%+=:,./-]+$/.test(word) ? escapeControls(word) : escapeControls(JSON.stringify(word));
+}
+
+function describeReport(report: ResumeReport): string {
+  const parts: string[] = [report.verdict.padEnd(9)];
+  if (report.pid !== undefined) parts.push(`pid ${report.pid}`);
+  if (report.argv) parts.push(report.argv.map(shellWord).join(" "));
+  if (report.cwd !== undefined) parts.push(`(in ${shellWord(report.cwd)})`);
+  if (report.reason) parts.push(`· ${escapeControls(report.reason)}`);
+  return parts.join("  ");
+}
+
+async function resumeRecordCommand(args: Args): Promise<number> {
+  const json = args.flag("--json");
+  const all = args.flag("--reports");
+  args.positional();
+  const reply = await call(args, "resume");
+  const record = reply.record as ResumeRecord | null;
+  const reports = reply.reports as ResumeReport[];
+  if (all) {
+    if (json) print(reports);
+    // fixme: placeholder copy
+    else print(reports.length ? reports.map(describeReport).join("\n") : "no reports");
+    return 0;
+  }
+  if (json) print(record);
+  // fixme: placeholder copy
+  else if (!record) print(`no resume record (${escapeControls(lastReport(reports))})`);
+  // fixme: placeholder copy
+  else print(`argv  ${record.argv.map(shellWord).join(" ")}\ncwd   ${record.cwd === null ? "unknown" : shellWord(record.cwd)}\npid   ${record.pid}\ntime  ${record.time}`);
+  return record ? 0 : 1;
+}
+
+async function resumeCommand(args: Args): Promise<number> {
+  const json = args.flag("--json");
+  args.positional();
+  const instance = findInstance(args.value("--id"));
+  // fixme: placeholder copy
+  if (!instance.config) throw new Error(`terminal ${instance.id} was started by a script, not testingterm new; resume it there with term.resume()`);
+  // fixme: placeholder copy
+  if (!(instance.config.capabilities as Capabilities | undefined)?.programResume) throw new Error(`program resume is off for terminal ${instance.id}; start it with testingterm new --enable program-resume`);
+  const launchCwd = instance.config.cwd!;
+  resumeTarget((await call(args, "resume")) as unknown as ResumeState, launchCwd);
+  const reply = await closeEngine(instance);
+  const files = closedFiles(reply);
+  // fixme: placeholder copy
+  if (!reply) throw new Error(`terminal ${instance.id} did not answer the close request, so its resume record is unknown`);
+  const target = resumeTarget((reply.resume as ResumeState | undefined) ?? { record: null, reports: [] }, launchCwd);
+  const id = newId();
+  const artifacts = artifactsDir(id);
+  const config: EngineConfig = {
+    ...instance.config,
+    command: target.argv,
+    cwd: target.cwd,
+    listen: socketPath(id),
+    record: instance.config.record && path.join(artifacts, `${id}.mp4`),
+    profile: instance.config.profile && path.join(artifacts, `${id}.profile.json`),
+  };
+  const code = await start(id, instance.name, config, json, { closed: { id: instance.id, files } });
+  // fixme: placeholder copy
+  if (!json) print(`closed ${instance.id}${files.length ? `\n${files.join("\n")}` : ""}`);
+  return code;
 }
 
 async function scrollbackCommand(args: Args): Promise<number> {
@@ -487,20 +564,32 @@ async function scrollCommand(args: Args): Promise<number> {
   return 0;
 }
 
-async function closeOne(record: InstanceRecord): Promise<string[]> {
+async function closeEngine(record: InstanceRecord): Promise<Reply | null> {
+  let connection: Connection;
   try {
-    const connection = await connectSocket(record.socket);
-    const reply = await connection.request("close").catch(() => ({}) as Reply);
-    connection.close();
-    return [reply.video, reply.profile].filter((v): v is string => typeof v === "string");
+    connection = await connectSocket(record.socket);
   } catch {
     try {
       process.kill(record.pid, "SIGTERM");
     } catch {}
-    return [];
+    removeInstance(record.id);
+    return null;
+  }
+  // A failed close usually means the engine already exited, and its pid may belong to another process by now.
+  try {
+    return await connection.request("close").catch(() => null);
   } finally {
+    connection.close();
     removeInstance(record.id);
   }
+}
+
+function closedFiles(reply: Reply | null): string[] {
+  return [reply?.video, reply?.profile].filter((v): v is string => typeof v === "string");
+}
+
+async function closeOne(record: InstanceRecord): Promise<string[]> {
+  return closedFiles(await closeEngine(record));
 }
 
 async function closeCommand(args: Args): Promise<number> {
@@ -572,6 +661,8 @@ export const COMMANDS: Record<string, Handler> = {
   screen: screenCommand,
   scrollback: scrollbackCommand,
   clipboard: clipboardCommand,
+  "resume-record": resumeRecordCommand,
+  resume: resumeCommand,
   find: findCommand,
   type: typeCommand,
   press: pressCommand,

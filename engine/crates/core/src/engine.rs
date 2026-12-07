@@ -13,11 +13,14 @@ use crate::output::{write_png, Recorder};
 use crate::profile::Profile;
 use crate::pty::Pty;
 use crate::raster::{Frame, Image, Overlay, Painter};
+use crate::resume::{Host as _, Resume};
 use crate::screen::{Reader, Screen};
 
 const DEFAULT_TIMEOUT: u64 = 5_000;
 const CAPTION_MS: u64 = 1_200;
 const RIPPLE_MS: u64 = 450;
+const RESUME_OWNER_CHECK: Duration = Duration::from_millis(250);
+const RESUME_OWNER_EXIT: Duration = Duration::from_secs(3);
 
 enum Condition {
     Text(String),
@@ -81,6 +84,8 @@ pub struct Engine {
     images: HashMap<(u32, u64), Arc<Vec<u8>>>,
     reports: Vec<Value>,
     filter: Option<crate::filter::Filter>,
+    resume: Option<Resume>,
+    resume_checked: Instant,
     pub quit: bool,
     pub shown: u64,
     started: Instant,
@@ -144,7 +149,19 @@ impl Engine {
         let metrics = painter.metrics();
         let cell = (metrics.width, metrics.height);
         mark("fonts");
-        let pty = Pty::spawn(&config, cell, events)?;
+        // An OSC7577_TOKEN the caller put in env is what the program sees, so reports are checked against it.
+        let resume_token = if config.capabilities.program_resume() {
+            Some(match config.env.get("OSC7577_TOKEN") {
+                Some(token) if crate::resume::valid_token(token) => token.clone(),
+                // fixme: placeholder copy
+                Some(_) => return Err("OSC7577_TOKEN in env must be 22 to 64 characters of A-Z, a-z, 0-9, - and _".into()),
+                // fixme: placeholder copy
+                None => crate::resume::new_token().map_err(|e| format!("could not read /dev/urandom for the OSC 7577 token: {e}"))?,
+            })
+        } else {
+            None
+        };
+        let pty = Pty::spawn(&config, cell, events, resume_token.as_deref())?;
         mark("pty");
         let mut terminal = Terminal::new(config.cols, config.rows, config.scrollback).map_err(|e| e.to_string())?;
         terminal.resize(config.cols, config.rows, cell.0, cell.1).map_err(|e| e.to_string())?;
@@ -207,6 +224,8 @@ impl Engine {
             images: HashMap::new(),
             reports: Vec::new(),
             filter: crate::filter::Filter::new(config.capabilities.clone()),
+            resume: resume_token.map(Resume::new),
+            resume_checked: now,
             quit: false,
             shown: 0,
             started: now,
@@ -228,6 +247,11 @@ impl Engine {
                         filter.process(&bytes, &mut out, &mut replies);
                         self.terminal.write(&out);
                         self.pty.write(&replies);
+                        if let Some(resume) = &mut self.resume {
+                            for received in filter.resume_reports.drain(..) {
+                                resume.receive(received, &crate::resume::System);
+                            }
+                        }
                     }
                     None => self.terminal.write(&bytes),
                 }
@@ -239,6 +263,9 @@ impl Engine {
             }
             Event::OutputEnd => self.output_done = true,
             Event::Exited(code, signal) => {
+                if let (Some(resume), Some(pid)) = (&mut self.resume, self.pty.pid) {
+                    resume.owner_exited(pid as i32);
+                }
                 self.exited_at = Some(Instant::now());
                 self.exit = Some(match signal {
                     Some(signal) => (None, Some(signal_name(&signal))),
@@ -352,6 +379,7 @@ impl Engine {
                 }
                 Ok(json!({ "text": self.terminal.clipboard().map(|bytes| String::from_utf8_lossy(bytes).into_owned()) }))
             }
+            "resume" => self.resume_json(),
             "record" => self.record_op(&request),
             "profile" => self.profile_op(&request),
             "theme" => match serde_json::from_value::<crate::config::ThemeSpec>(request.get("theme").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string()).and_then(|spec| spec.resolve()) {
@@ -382,7 +410,7 @@ impl Engine {
             other => Err(format!("unknown op \"{other}\"")),
         };
         if let Some(profile) = &mut self.profile {
-            if !matches!(op.as_str(), "screen" | "info" | "ping" | "reports" | "clipboard") {
+            if !matches!(op.as_str(), "screen" | "info" | "ping" | "reports" | "clipboard" | "resume") {
                 let args = request.clone();
                 profile.span(1, &op, started, Instant::now(), args);
             }
@@ -1089,8 +1117,26 @@ impl Engine {
         }
     }
 
+    fn resume_json(&mut self) -> Result<Value, String> {
+        // fixme: placeholder copy
+        let resume = self.resume.as_mut().ok_or("program resume is off; turn on the programResume capability (testingterm new --enable program-resume)")?;
+        resume.check_owner(&crate::resume::System);
+        Ok(resume.json())
+    }
+
     pub fn shutdown(&mut self) -> Value {
         let mut summary = json!({});
+        if let Ok(resume) = self.resume_json() {
+            summary["resume"] = resume;
+        }
+        // The hangup only reaches the pty's session, so an owner outside it is not waited for. The leader must still be alive to ask.
+        let session = |pid: i32| unsafe { libc::getsid(pid) };
+        let owner = self
+            .resume
+            .as_ref()
+            .and_then(Resume::record)
+            .map(|record| record.pid)
+            .filter(|pid| self.pty.pid.is_some_and(|leader| session(leader as i32) > 0 && session(leader as i32) == session(*pid)));
         if self.recorder.is_some() {
             if let Ok(video) = self.stop_recording() {
                 summary["video"] = video["path"].clone();
@@ -1102,11 +1148,24 @@ impl Engine {
             }
         }
         self.pty.kill();
+        // A program may save its state on SIGHUP; whatever resumes it must not start until it is done.
+        if let Some(pid) = owner {
+            let deadline = Instant::now() + RESUME_OWNER_EXIT;
+            while crate::resume::System.pid_status(pid) == crate::resume::PidStatus::Running && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         summary
     }
 
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
         self.flush_inputs(now);
+        if let Some(resume) = self.resume.as_mut().filter(|r| r.has_record()) {
+            if now >= self.resume_checked + RESUME_OWNER_CHECK {
+                resume.check_owner(&crate::resume::System);
+                self.resume_checked = now;
+            }
+        }
         if self.finished() && !self.exit_announced {
             self.exit_announced = true;
             let (code, signal) = self.exit.clone().unwrap_or((None, None));
@@ -1145,6 +1204,9 @@ impl Engine {
         }
         if let Some(queued) = self.inputs.front() {
             next.push(queued.at);
+        }
+        if self.resume.as_ref().is_some_and(Resume::has_record) {
+            next.push(self.resume_checked + RESUME_OWNER_CHECK);
         }
         if let Some(recorder) = &self.recorder {
             if self.recorded != self.version || animating {

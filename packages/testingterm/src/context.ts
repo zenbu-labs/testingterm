@@ -15,6 +15,8 @@ export interface Scope {
   file: string | null;
   artifacts: string;
   terminals: Set<{ close(): Promise<unknown>; failureArtifacts(): Promise<string[]> }>;
+  // Isolated HOMEs of closed terminals kept for resume(); removed when the scope ends.
+  homes: Set<string>;
   produced: string[];
   steps: Step[];
   started: number;
@@ -40,6 +42,7 @@ export const rootScope: Scope = {
   file: null,
   artifacts: settings.artifacts,
   terminals: new Set(),
+  homes: new Set(),
   produced: [],
   steps: [],
   started: Date.now(),

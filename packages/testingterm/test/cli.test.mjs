@@ -62,6 +62,110 @@ test("clipboard command reads and sets the in-memory clipboard", () => {
   }
 });
 
+test("program-resume: resume-record shows what the program reported and resume starts it again", () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "resume.mjs");
+  const argv = [process.execPath, fixture, "--resume"];
+  const plain = tt("new", "--isolate", "--", process.execPath, fixture).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "token:none");
+    assert.match(ttStatus("resume-record").stderr, /program resume is off/);
+    const off = ttStatus("resume");
+    assert.equal(off.status, 1);
+    assert.match(off.stderr, /program resume is off for terminal/);
+    assert.match(tt("ls"), new RegExp(`  ${plain} `));
+    tt("wait", "--text", "token:none");
+    const file = path.join(state, "instances", `${plain}.json`);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+  } finally {
+    tt("close", "--id", plain);
+  }
+  const id = tt("new", "--enable", "program-resume", "--isolate", "--record", "--name", "counter", "--", process.execPath, fixture).split("\n")[0].trim();
+  let resumed;
+  try {
+    tt("wait", "--text", "token:32:");
+    tt("press", "a");
+    tt("wait", "--text", "count:1 last:a");
+    assert.equal(JSON.stringify(JSON.parse(tt("resume-record", "--json")).argv), JSON.stringify(argv));
+    assert.match(tt("resume-record"), new RegExp(`^argv  ${process.execPath}.*resume\\.mjs --resume\ncwd   /`));
+    tt("press", "r");
+    tt("wait", "--text", "last:r");
+    const none = ttStatus("resume-record");
+    assert.equal(none.status, 1);
+    assert.equal(none.stdout.trim(), "no resume record (the last report was rejected: argv[0] is a relative path: ./run.sh)");
+    assert.equal(ttStatus("resume-record", "--json").stdout.trim(), "null");
+    const lines = tt("resume-record", "--reports").trim().split("\n");
+    assert.equal(lines.length, 3);
+    assert.match(lines[0], /^accepted /);
+    assert.match(lines[2], /^rejected .*\.\/run\.sh .*· argv\[0\] is a relative path/);
+    assert.equal(JSON.parse(tt("resume-record", "--reports", "--json")).length, 3);
+    tt("press", "a");
+    tt("wait", "--text", "count:2 last:a");
+    const output = tt("resume");
+    resumed = output.split("\n")[0].trim();
+    assert.match(output, new RegExp(`\\nclosed ${id}\\n.*${id}\\.mp4\\n`));
+    assert.notEqual(resumed, id);
+    assert.doesNotMatch(tt("ls"), new RegExp(`^  ${id} `, "m"));
+    tt("wait", "--id", resumed, "--text", "count:2 last:start");
+    assert.match(tt("ls"), new RegExp(`  ${resumed}\\s+counter`));
+    tt("press", "--id", resumed, "q");
+    tt("wait", "--id", resumed, "--exit");
+    const cleared = ttStatus("resume", "--id", resumed);
+    assert.equal(cleared.status, 1);
+    assert.match(cleared.stderr, /no resume record: the last report was cleared/);
+    assert.match(tt("ls"), new RegExp(`  ${resumed} `), "a failed resume leaves the terminal open");
+  } finally {
+    ttStatus("close", "--all");
+  }
+});
+
+test("a kept HOME goes when its test ends, and a resumed terminal takes it over", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-homes-"));
+  const fixture = path.join(import.meta.dirname, "fixtures", "resume.mjs");
+  const homes = () => fs.readdirSync(dir).filter((name) => name.startsWith(".home-"));
+  fs.writeFileSync(path.join(dir, "homes.test.mjs"), `
+import fs from "node:fs";
+import { test, expect } from "testingterm";
+const options = { artifacts: ${JSON.stringify(dir)}, isolate: true, capabilities: { programResume: true } };
+const homes = () => fs.readdirSync(${JSON.stringify(dir)}).filter((name) => name.startsWith(".home-"));
+test("keeps", async ({ launch }) => {
+  const term = launch([process.execPath, ${JSON.stringify(fixture)}], options);
+  await expect(term).toHaveResumeRecord();
+  await term.close();
+  if (homes().length !== 1) throw new Error("kept " + homes().length);
+});
+test("cleaned", async ({ launch }) => {
+  if (homes().length !== 0) throw new Error("left " + homes().length);
+  const term = launch([process.execPath, ${JSON.stringify(fixture)}], options);
+  await expect(term).toHaveResumeRecord();
+  const resumed = await term.resume();
+  await expect(resumed).toHaveText("last:start");
+  await resumed.press("q");
+  await expect(resumed).toHaveExited();
+  await resumed.close();
+  if (homes().length !== 0) throw new Error("not released " + homes().length);
+});
+`);
+  const result = ttStatus("run", path.join(dir, "homes.test.mjs"));
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(homes(), []);
+});
+
+test("resume refuses a terminal a script started, and exits", () => {
+  const instances = path.join(state, "instances");
+  fs.mkdirSync(instances, { recursive: true });
+  const record = { id: "scrp", name: "script", pid: process.pid, socket: path.join(state, "nothing.sock"), command: [], cwd: state, cols: 100, rows: 30, createdAt: Date.now(), owner: "script", ownerPid: process.pid, artifacts: state, headed: false };
+  fs.writeFileSync(path.join(instances, "scrp.json"), JSON.stringify(record));
+  try {
+    const result = spawnSync(process.execPath, [cli, "resume", "--id", "scrp"], { env, encoding: "utf8", timeout: 5000 });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /was started by a script/);
+    assert.ok(fs.existsSync(path.join(instances, "scrp.json")));
+  } finally {
+    fs.rmSync(path.join(instances, "scrp.json"), { force: true });
+  }
+});
+
 test("run expands quoted globs and directories itself", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-glob-"));
   const write = (file) => {

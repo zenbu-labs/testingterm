@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { Locator, type TextQuery } from "./locator.ts";
 import { Terminal } from "./terminal.ts";
-import type { Point } from "./types.ts";
+import type { Point, ResumeRecord, ResumeReport } from "./types.ts";
 
 const POLL_MS = 30;
 
@@ -59,6 +59,12 @@ export interface TerminalAssertions {
   // fixme: placeholder copy
   /** Waits until the program has copied exactly `text` with OSC 52, or something matching the regex. */
   toHaveClipboard(text: TextQuery, options?: { timeout?: number }): Promise<void>;
+  // fixme: placeholder copy
+  /**
+   * Waits until the program has an OSC 7577 resume record, with this `argv` and `cwd` when given. `.not` without
+   * arguments waits until there is no record; with `argv` or `cwd` it waits until the record is not that one.
+   */
+  toHaveResumeRecord(expected?: { argv?: string[]; cwd?: string | null }, options?: { timeout?: number }): Promise<void>;
   // fixme: placeholder copy
   /** Waits until the pixel at `point` (screenshot pixels, or the center of a `{ col, row }` cell) is `color` ("#rrggbb"), each channel within `tolerance` (default 0). */
   toHaveColorAt(point: Point, color: string, options?: { tolerance?: number; timeout?: number }): Promise<void>;
@@ -175,6 +181,23 @@ function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAsser
       const within = tolerance ? ` (±${tolerance} per channel)` : "";
       // fixme: placeholder copy
       if (!ok) fail(`expected the pixel at ${x},${y} ${negated ? "not " : ""}to be ${color.toLowerCase()}${within} within ${timeout}ms, but it is ${hex}`);
+    },
+    async toHaveResumeRecord(expected, options) {
+      const timeout = timeoutOf(options);
+      let last: ResumeRecord | null = null;
+      const fits = (record: ResumeRecord) =>
+        (expected?.argv === undefined || isDeepStrictEqual(record.argv, expected.argv)) && (expected?.cwd === undefined || record.cwd === expected.cwd);
+      const ok = await poll(async () => {
+        last = await terminal.resumeRecord();
+        return (last !== null && fits(last)) !== negated;
+      }, timeout);
+      if (ok) return;
+      const report: ResumeReport | undefined = (await terminal.resumeReports()).at(-1);
+      const wanted = expected?.argv !== undefined || expected?.cwd !== undefined ? ` ${inspect(expected)}` : "";
+      // fixme: placeholder copy
+      const lastReport = report ? `the last report was ${report.verdict}${report.reason ? `: ${report.reason}` : ""}` : "the program sent no reports";
+      // fixme: placeholder copy
+      fail(`expected ${negated ? "no " : "a "}resume record${wanted} within ${timeout}ms, but the record is ${last === null ? "empty" : inspect(last)}; ${lastReport}`);
     },
     async toHaveCursorAt(cell, options) {
       const timeout = timeoutOf(options);

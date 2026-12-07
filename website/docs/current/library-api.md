@@ -50,6 +50,8 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | `scrollback()` | Everything printed, including lines scrolled away |
 | `styles()` | Rows of spans: `{ text, col, fg, bg, bold, italic, faint, underline, overline, strikethrough, inverse }` |
 | `clipboard()` | What the program last copied with OSC 52, or `null`. testingterm keeps its own in-memory clipboard and never touches the system one |
+| `resumeRecord()` | The program's OSC 7577 resume record `{ pid, time, argv, cwd }`, or `null`. After `close()`, the record the terminal kept. Needs `capabilities: { programResume: true }`, see [program resume](capabilities#program-resume-osc-7577) |
+| `resumeReports()` | Every OSC 7577 report, oldest first: `{ verdict, reason?, pid?, time?, argv?, cwd? }` |
 | `find(text)` | Every match: `{ text, row, col, width, x, y, w, h, center }` |
 | `info()` | Engine and program process ids, sizes, recording state |
 
@@ -82,6 +84,7 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | `startProfile({ path })`, `stopProfile()` | Path of the trace |
 | `verify(statement, options)` | [Experimental](verify) |
 | `close()` | Stops the program; returns `{ video, profile }` |
+| `resume(options?)` | Closes the terminal (the resume record is kept) and starts the record's command in a new terminal with the same options plus `options`. Returns the new `Terminal` |
 
 Properties: `id`, `name`, `command`, `artifacts`, `timeout`, `capabilities`, `socket`.
 
@@ -93,7 +96,7 @@ Properties: `id`, `name`, `command`, `artifacts`, `timeout`, `capabilities`, `so
 
 | Target | Matchers |
 | --- | --- |
-| `expect(terminal)` | `toHaveText`, `toHaveScreen`, `toHaveTitle`, `toHaveClipboard`, `toHaveColorAt`, `toHaveCursorAt`, `toHaveExited` |
+| `expect(terminal)` | `toHaveText`, `toHaveScreen`, `toHaveTitle`, `toHaveClipboard`, `toHaveResumeRecord`, `toHaveColorAt`, `toHaveCursorAt`, `toHaveExited` |
 | `expect(locator)` | `toBeVisible`, `toHaveCount` |
 | `expect(value)` | `toBe`, `toEqual`, `toBeTruthy`, `toContain`, `toMatch`, `toBeGreaterThan`, `toBeLessThan` |
 

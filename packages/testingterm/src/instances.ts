@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import type { EngineConfig } from "./engine.ts";
 import { INSTANCES_DIR, SOCKETS_DIR } from "./paths.ts";
 
 export interface InstanceRecord {
@@ -17,6 +18,8 @@ export interface InstanceRecord {
   ownerPid: number;
   artifacts: string;
   headed: boolean;
+  // The engine settings of a terminal started with `testingterm new`, so `testingterm resume` can start it again.
+  config?: EngineConfig;
 }
 
 export function newId(): string {
@@ -27,9 +30,13 @@ export function socketPath(id: string): string {
   return path.join(SOCKETS_DIR, `${id}.sock`);
 }
 
+// Instance files can hold the program's --env values, so only their owner may read them.
 export function writeInstance(record: InstanceRecord) {
-  fs.mkdirSync(INSTANCES_DIR, { recursive: true });
-  fs.writeFileSync(path.join(INSTANCES_DIR, `${record.id}.json`), JSON.stringify(record));
+  fs.mkdirSync(INSTANCES_DIR, { recursive: true, mode: 0o700 });
+  const file = path.join(INSTANCES_DIR, `${record.id}.json`);
+  const temporary = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 });
+  fs.renameSync(temporary, file);
 }
 
 export function removeInstance(id: string) {

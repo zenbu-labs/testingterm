@@ -69,6 +69,13 @@ export interface Capabilities {
   /** Answer OSC 52 read queries with the in-memory clipboard. Default: false, like terminals that refuse reads (queries get no reply). */
   clipboardRead?: boolean;
   // fixme: placeholder copy
+  /**
+   * Act as an OSC 7577 (Program Resume Protocol) terminal: give the program a fresh `OSC7577_TOKEN`, check its
+   * resume reports, and keep the record for {@link Terminal.resume}. Default: false, and the program never sees a token,
+   * even one in testingterm's own environment.
+   */
+  programResume?: boolean;
+  // fixme: placeholder copy
   /** OSC 8 links. */
   hyperlinks?: boolean;
   // fixme: placeholder copy
@@ -149,6 +156,42 @@ export interface LaunchOptions {
   // fixme: placeholder copy
   /** Draw the cursor in screenshots. Default: true. */
   cursor?: boolean;
+}
+
+// fixme: placeholder copy
+/** What an accepted OSC 7577 report told the terminal: how to bring the program back. */
+export interface ResumeRecord {
+  // fixme: placeholder copy
+  /** The process that owns the record. */
+  pid: number;
+  // fixme: placeholder copy
+  /** When the report was made, in seconds since the Unix epoch. */
+  time: number;
+  // fixme: placeholder copy
+  /** The command that resumes the program. */
+  argv: string[];
+  // fixme: placeholder copy
+  /** The report's `cwd`, or the owner's working directory when the report was accepted, or null if neither was known. */
+  cwd: string | null;
+}
+
+// fixme: placeholder copy
+/**
+ * One OSC 7577 sequence the program sent, and what the terminal did with it:
+ * - accepted: it became the record
+ * - cleared: a `clear=1` report removed the owner's record
+ * - rejected: it passed the mac and time checks but broke a rule, so the owner's record was removed
+ * - ignored: it had no effect (wrong mac, time out of the window, cut off, too long)
+ */
+export interface ResumeReport {
+  verdict: "accepted" | "cleared" | "rejected" | "ignored";
+  // fixme: placeholder copy
+  /** Why it was rejected or ignored. */
+  reason?: string;
+  pid?: number;
+  time?: number;
+  argv?: string[];
+  cwd?: string;
 }
 
 export interface Cursor {

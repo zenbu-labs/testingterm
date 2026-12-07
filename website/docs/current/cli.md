@@ -20,6 +20,7 @@ description: Every testingterm command.
 | `new [options] [-- command]` | Start a terminal and print its id |
 | `ls` | List running terminals |
 | `close [--all]` | Close a terminal, finishing any video or profile |
+| `resume` | Close a terminal like a terminal quits and start the program's OSC 7577 resume command in a new one (`new --enable program-resume`) |
 
 ## Reading
 
@@ -28,6 +29,7 @@ description: Every testingterm command.
 | `screen [--styles] [--json]` | Screen text with cursor, title and modes |
 | `scrollback` | Everything printed |
 | `clipboard [text]` | Print what the program copied with OSC 52 (exit 1 if nothing), or set the clipboard |
+| `resume-record [--reports] [--json]` | The program's OSC 7577 resume record (exit 1 if none), or every report with its verdict |
 | `find <text> [--regex]` | Positions in cells and pixels |
 | `info` | Process ids, sizes and recording state |
 

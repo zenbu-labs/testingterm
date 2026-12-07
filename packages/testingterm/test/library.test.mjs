@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -276,6 +277,183 @@ test("clipboardRead answers OSC 52 queries with the clipboard", async () => {
   await noWrites.waitForText("copied");
   assert.equal(await noWrites.clipboard(), "reads work without writes");
   await noWrites.close();
+});
+
+const resumeFixture = path.join(fixtures, "resume.mjs");
+const resumeCommand = [process.execPath, resumeFixture];
+const resumeArgv = [process.execPath, resumeFixture, "--resume"];
+const resumeOptions = { artifacts: out, isolate: true, capabilities: { programResume: true } };
+const fingerprint = (token) => `token:${token.length}:${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}`;
+
+test("programResume gives each terminal a fresh OSC7577_TOKEN and never passes on an inherited one", async () => {
+  const inherited = "inherited-token-from-the-parent-terminal";
+  const saved = process.env.OSC7577_TOKEN;
+  process.env.OSC7577_TOKEN = inherited;
+  try {
+    const off = launch(resumeCommand, { artifacts: out, isolate: true });
+    await expect(off).toHaveText("token:none");
+    await assert.rejects(off.resumeRecord(), /program resume is off/);
+    await assert.rejects(off.resume(), /program resume is off/);
+    await off.close();
+
+    const on = launch(resumeCommand, resumeOptions);
+    const other = launch(resumeCommand, resumeOptions);
+    const token = await on.waitForText(/token:\S+/);
+    assert.match(token, /^token:32:/);
+    assert.notEqual(token, fingerprint(inherited));
+    assert.notEqual(await other.waitForText(/token:\S+/), token);
+    await on.close();
+    await other.close();
+
+    const given = launch(resumeCommand, { ...resumeOptions, env: { OSC7577_TOKEN: "dummy-token-replace-me" } });
+    await expect(given).toHaveText(fingerprint("dummy-token-replace-me"));
+    await expect(given).toHaveResumeRecord({ argv: resumeArgv });
+    await given.close();
+
+    for (const token of ["", "too-short", "has spaces in it so it is no good", "x".repeat(65)]) {
+      const bad = launch(resumeCommand, { ...resumeOptions, env: { OSC7577_TOKEN: token } });
+      await assert.rejects(bad.waitForText("count"), /OSC7577_TOKEN in env must be 22 to 64 characters/);
+      await bad.close();
+    }
+
+    const swallowed = launch(resumeCommand, { artifacts: out, isolate: true, env: { OSC7577_TOKEN: "dummy-token-replace-me" } });
+    await expect(swallowed).toHaveText("count:0 last:start");
+    assert.equal((await swallowed.text()).split("\n")[0], "count:0 last:start");
+    await swallowed.close();
+  } finally {
+    if (saved === undefined) delete process.env.OSC7577_TOKEN;
+    else process.env.OSC7577_TOKEN = saved;
+  }
+});
+
+test("resume reports are checked: a bad mac is ignored, a relative argv is rejected and clears the record", async () => {
+  const term = launch(resumeCommand, resumeOptions);
+  await expect(term).toHaveResumeRecord({ argv: resumeArgv, cwd: fs.realpathSync(process.cwd()) });
+  const record = await term.resumeRecord();
+  assert.equal(record.pid, (await term.info()).programPid);
+  assert.ok(Math.abs(record.time - Date.now() / 1000) < 5);
+  assert.deepEqual(await term.resumeReports(), [{ verdict: "accepted", pid: record.pid, time: record.time, argv: resumeArgv }]);
+
+  await term.press("b");
+  await expect(term).toHaveText("last:b");
+  assert.deepEqual((await term.resumeReports()).at(-1), { verdict: "ignored", reason: "mac does not match" });
+  assert.deepEqual(await term.resumeRecord(), record);
+
+  await term.press("r");
+  await expect(term).toHaveText("last:r");
+  const rejected = (await term.resumeReports()).at(-1);
+  assert.equal(rejected.verdict, "rejected");
+  assert.equal(rejected.reason, "argv[0] is a relative path: ./run.sh");
+  assert.deepEqual(rejected.argv, ["./run.sh"]);
+  assert.equal(await term.resumeRecord(), null);
+  await expect(term).not.toHaveResumeRecord();
+  await assert.rejects(expect(term).toHaveResumeRecord(undefined, { timeout: 100 }), /expected a resume record within 100ms, but the record is empty; the last report was rejected: argv\[0\] is a relative path: \.\/run\.sh/);
+  await assert.rejects(term.resume(), /^Error: no resume record: the last report was rejected: argv\[0\] is a relative path: \.\/run\.sh$/);
+  await term.press("a");
+  await expect(term).toHaveText("count:1 last:a", { timeout: 1000 });
+  await term.close();
+});
+
+test("closing keeps the resume record and resume() brings the program back with its state", async () => {
+  const term = launch(resumeCommand, { ...resumeOptions, name: "counter" });
+  await expect(term).toHaveText("count:0");
+  await term.press("a");
+  await term.press("a");
+  await expect(term).toHaveText("count:2 last:a");
+  await expect(term).toHaveResumeRecord({ argv: resumeArgv });
+  await term.close();
+  assert.deepEqual((await term.resumeRecord()).argv, resumeArgv);
+  assert.ok((await term.resumeReports()).every((report) => report.verdict === "accepted"));
+
+  const resumed = await term.resume();
+  assert.equal(await term.resume(), resumed);
+  assert.notEqual(resumed.id, term.id);
+  assert.equal(resumed.name, "counter");
+  assert.deepEqual(resumed.command, resumeArgv);
+  await expect(resumed).toHaveText("count:2 last:start");
+  await expect(resumed).toHaveResumeRecord({ argv: resumeArgv });
+  assert.notEqual((await resumed.resumeRecord()).pid, (await term.resumeRecord()).pid);
+  await resumed.press("a");
+  await expect(resumed).toHaveText("count:3");
+
+  await resumed.press("q");
+  await expect(resumed).toHaveExited({ code: 0 });
+  await expect(resumed).not.toHaveResumeRecord();
+  assert.equal((await resumed.resumeReports()).at(-1).verdict, "cleared");
+  await resumed.close();
+  assert.equal(await resumed.resumeRecord(), null);
+  await assert.rejects(resumed.resume(), /no resume record: the last report was cleared/);
+});
+
+test("the record goes away when its owner exits, and a missing reported cwd is not resumed", async () => {
+  const term = launch(resumeCommand, resumeOptions);
+  await expect(term).toHaveResumeRecord();
+  await term.press("x");
+  await expect(term).toHaveExited();
+  await expect(term).not.toHaveResumeRecord();
+  await term.close();
+
+  const nested = launch(["/bin/sh", "-c", `"$0" "$1"; echo shell still here; sleep 5`, ...resumeCommand], resumeOptions);
+  await expect(nested).toHaveResumeRecord();
+  assert.notEqual((await nested.resumeRecord()).pid, (await nested.info()).programPid);
+  await nested.press("x");
+  await expect(nested).toHaveText("shell still here");
+  await expect(nested).not.toHaveResumeRecord();
+  await nested.close();
+
+  const moved = launch(resumeCommand, resumeOptions);
+  await moved.press("c");
+  await expect(moved).toHaveResumeRecord({ argv: resumeArgv, cwd: "/no/such/dir" });
+  await assert.rejects(moved.resume(), /not resuming: the reported working directory \/no\/such\/dir no longer exists/);
+
+  const elsewhere = launch(resumeCommand, resumeOptions);
+  await elsewhere.press("c");
+  await expect(elsewhere).toHaveResumeRecord({ cwd: "/no/such/dir" });
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-resume-cwd-")));
+  const there = await elsewhere.resume({ cwd: dir });
+  await expect(there).toHaveText(`cwd:${dir}`);
+  await assert.rejects(there.resume({ cwd: "/no/such/dir" }), /not resuming: the working directory \/no\/such\/dir does not exist/);
+
+  const gone = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-resume-gone-")));
+  const wrapped = launch(["/usr/bin/env", ...resumeCommand], { ...resumeOptions, cwd: gone });
+  await expect(wrapped).toHaveResumeRecord({ cwd: gone });
+  assert.equal(wrapped.name, "env");
+  await wrapped.close();
+  fs.rmSync(gone, { recursive: true });
+  await assert.rejects(wrapped.resume(), new RegExp(`not resuming: the working directory ${gone} does not exist`));
+  const named = await wrapped.resume({ cwd: os.tmpdir() });
+  assert.equal(named.name, "env");
+  await expect(named).toHaveText("count:0 last:start");
+  await named.close();
+});
+
+test("closing waits for a resume owner that saves its state on SIGHUP before resume() starts it again", async () => {
+  const term = launch(resumeCommand, { ...resumeOptions, env: { RESUME_FIXTURE_SAVE_ON_HUP: "1" } });
+  await term.press("a");
+  await expect(term).toHaveText("count:1 last:a");
+  await expect(term).toHaveResumeRecord({ argv: resumeArgv });
+  const started = Date.now();
+  await term.close();
+  assert.ok(Date.now() - started >= 250, "close waited for the owner to exit");
+  const resumed = await term.resume();
+  await expect(resumed).toHaveText("count:101 last:start");
+  await resumed.close();
+
+  const outside = launch(resumeCommand, resumeOptions);
+  await outside.press("d");
+  const pid = Number((await outside.waitForText(/last:d\d+/)).slice(6));
+  await expect(outside).toHaveResumeRecord();
+  assert.equal((await outside.resumeRecord()).pid, pid);
+  const leaving = Date.now();
+  await outside.close();
+  assert.ok(Date.now() - leaving < 1000, "an owner outside the terminal's session is not waited for");
+  process.kill(pid, "SIGKILL");
+
+  const quick = launch(resumeCommand, resumeOptions);
+  await expect(quick).toHaveResumeRecord();
+  const closing = Date.now();
+  await quick.close();
+  assert.ok(Date.now() - closing < 250, "an owner that exits on SIGHUP right away is not waited for long");
 });
 
 test("toHaveColorAt waits for a pixel color", async () => {
