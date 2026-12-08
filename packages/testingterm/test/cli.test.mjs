@@ -272,3 +272,21 @@ test("drag spreads its moves over --duration", () => {
     tt("close", "--id", id);
   }
 });
+
+test("font-size zooms and prints the new grid and cell size", () => {
+  const id = tt("new", "--size", "80x12", "--", "node", path.join(import.meta.dirname, "fixtures", "zoom.mjs")).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "#1 ");
+    const info = JSON.parse(tt("info"));
+    const zoomed = JSON.parse(tt("font-size", "9", "--json"));
+    assert.ok(zoomed.cols > 80 && zoomed.rows > 12 && zoomed.cellWidth < info.cellWidth, JSON.stringify(zoomed));
+    tt("wait", "--text", `#2 grid ${zoomed.cols}x${zoomed.rows} cell ${zoomed.cellWidth}x${zoomed.cellHeight}`);
+    assert.equal(tt("font-size", "13"), `font size 13: 80x12 grid, ${info.cellWidth}x${info.cellHeight}px cells\n`);
+    assert.deepEqual([JSON.parse(tt("info")).width, JSON.parse(tt("info")).height], [info.width, info.height]);
+    assert.equal(ttStatus("font-size", "200").status, 1);
+    assert.match(ttStatus("font-size").stderr, /needs a font size/);
+    for (const bad of ["abc", "0x10", "1e1", "-9"]) assert.match(ttStatus("font-size", bad).stderr, new RegExp(`got "${bad}"`));
+  } finally {
+    tt("close", "--id", id);
+  }
+});

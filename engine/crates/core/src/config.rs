@@ -174,7 +174,7 @@ pub struct Config {
     pub env: BTreeMap<String, String>,
     pub cols: u16,
     pub rows: u16,
-    pub font_size: f32,
+    pub font_size: f64,
     pub scale: f32,
     pub padding: u32,
     pub theme: ThemeSpec,
@@ -218,6 +218,14 @@ impl Default for Config {
             capabilities: Default::default(),
         }
     }
+}
+
+pub const MIN_FONT_SIZE: f64 = 4.0;
+pub const MAX_FONT_SIZE: f64 = 96.0;
+
+pub fn font_size(points: Option<f64>, shown: impl std::fmt::Display) -> Result<f64, String> {
+    // fixme: placeholder copy
+    points.filter(|p| p.is_finite() && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(p)).ok_or_else(|| format!("font size must be a number of points from {MIN_FONT_SIZE} to {MAX_FONT_SIZE}, got {shown}"))
 }
 
 #[cfg(test)]

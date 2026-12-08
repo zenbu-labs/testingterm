@@ -55,7 +55,7 @@ pub struct Fonts {
     faces: [FontArc; 4],
     fallbacks: Vec<Option<FontArc>>,
     loaded: usize,
-    size: f32,
+    pub size: f32,
     pub metrics: Metrics,
     cache: HashMap<(String, u8, bool), Glyph>,
 }

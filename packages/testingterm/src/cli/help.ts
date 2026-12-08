@@ -360,6 +360,23 @@ Examples:
     usage: "testingterm resize [--id <id>] <cols> <rows>",
     body: "",
   },
+  "font-size": {
+    summary: "Change the font size like cmd+plus/minus",
+    usage: "testingterm font-size [--id <id>] <points> [--json]",
+    body: `
+Zooms like a real terminal: the window keeps its pixel size, the cells get
+bigger or smaller (4 to 96 points; the launch font size is 13 unless set)
+and the grid is recomputed. The program gets SIGWINCH with the new cols/rows
+and cell pixel size. Prints the new grid and cell size.
+
+Options:
+  --json                Print { cols, rows, cellWidth, cellHeight }
+
+Examples:
+  testingterm font-size 9
+  testingterm font-size 20 --json
+`,
+  },
   signal: {
     summary: "Send a signal to the program",
     usage: "testingterm signal [--id <id>] <signal>",

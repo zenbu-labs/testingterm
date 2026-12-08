@@ -78,6 +78,57 @@ test("resizes and the program sees it", async () => {
   await term.close();
 });
 
+test("setFontSize zooms like cmd+minus: same window, smaller cells, more cols and rows", async () => {
+  const report = async (n) => {
+    await term.waitForText(`#${n} `);
+    const [, cols, rows, cellWidth, cellHeight, width, height] = (await term.text()).replace(/\n/g, "").match(/grid (\d+)x(\d+) cell (\d+)x(\d+) text (\d+)x(\d+)/).map(Number);
+    return { cols, rows, cellWidth, cellHeight, width, height };
+  };
+  const term = launch(["node", path.join(fixtures, "zoom.mjs")], { artifacts: out, cols: 80, rows: 12, record: true });
+  const before = await report(1);
+  const info = await term.info();
+  const shot = await term.screenshot();
+  assert.deepEqual([before.cols, before.rows, before.cellWidth, before.cellHeight], [80, 12, info.cellWidth, info.cellHeight]);
+
+  const zoomed = await term.setFontSize(9);
+  assert.ok(zoomed.cols > 80 && zoomed.rows > 12, JSON.stringify(zoomed));
+  assert.ok(zoomed.cellWidth < before.cellWidth && zoomed.cellHeight < before.cellHeight, JSON.stringify(zoomed));
+  const seen = await report(2);
+  assert.deepEqual([seen.cols, seen.rows, seen.cellWidth, seen.cellHeight], [zoomed.cols, zoomed.rows, zoomed.cellWidth, zoomed.cellHeight]);
+  assert.ok(before.width - seen.width >= 0 && before.width - seen.width < zoomed.cellWidth, `${seen.width} vs ${before.width}`);
+  assert.ok(before.height - seen.height >= 0 && before.height - seen.height < zoomed.cellHeight, `${seen.height} vs ${before.height}`);
+
+  const after = await term.info();
+  assert.deepEqual([after.width, after.height, after.cols, after.rows, after.fontSize], [info.width, info.height, zoomed.cols, zoomed.rows, 9]);
+  const zoomedShot = await term.screenshot();
+  assert.deepEqual([zoomedShot.width, zoomedShot.height], [shot.width, shot.height]);
+  const [match] = await term.find("#2");
+  assert.deepEqual([match.x, match.y, match.h], [after.padding, after.padding, zoomed.cellHeight]);
+
+  await assert.rejects(term.setFontSize(3), /4 to 96/);
+  await assert.rejects(term.setFontSize(200), /4 to 96/);
+  await assert.rejects(term.setFontSize(NaN), /finite number/);
+  assert.deepEqual(await term.setFontSize(13), { cols: 80, rows: 12, cellWidth: before.cellWidth, cellHeight: before.cellHeight });
+  await report(3);
+  const { video } = await term.close();
+  assert.ok(video && fs.statSync(video).size > 1000);
+
+  await assert.rejects(launch("true", { artifacts: out, fontSize: 200 }).waitForText("never"), /4 to 96/);
+});
+
+test("a zoom that keeps the grid still reaches the program with the new cell size", async () => {
+  const term = launch(["node", path.join(fixtures, "zoom.mjs")], { artifacts: out, cols: 14, rows: 3 });
+  await term.waitForText("#1 ");
+  const before = await term.info();
+  const zoomed = await term.setFontSize(12.7);
+  assert.deepEqual([zoomed.cols, zoomed.rows], [14, 3]);
+  assert.notDeepEqual([zoomed.cellWidth, zoomed.cellHeight], [before.cellWidth, before.cellHeight]);
+  await term.waitForText("#2 ");
+  assert.match((await term.text()).replace(/\n/g, ""), new RegExp(`grid 14x3 cell ${zoomed.cellWidth}x${zoomed.cellHeight} `));
+  assert.equal((await term.info()).fontSize, 12.7);
+  await term.close();
+});
+
 test("screenshot, video and profile files", async () => {
   const term = launch(menu, { artifacts: out, record: true, profile: true });
   await expect(term).toHaveText("demo menu");

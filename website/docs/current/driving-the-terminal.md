@@ -72,9 +72,10 @@ Locators wait for the text to appear, and they're strict: if `"Save"` is on scre
 
 ```js
 await term.resize(120, 40);
+await term.setFontSize(9);
 await term.signal("SIGINT");
 await term.focus(false);
 await term.scroll(-10);
 ```
 
-`resize` sends the program `SIGWINCH`. `focus` reports focus changes to programs that asked for them. `scroll` moves the terminal's own view into history and only changes what screenshots show.
+`resize` sends the program `SIGWINCH`. `setFontSize` zooms like cmd+plus/minus: the window keeps its pixel size, the cells get smaller or bigger, and the grid is recomputed to fit, so the program gets `SIGWINCH` with new cols/rows and a new cell pixel size (`TIOCGWINSZ`, `CSI 14t`/`16t`). Pixel-drawing programs like kitty graphics apps take a different path for that than for a resize. It returns `{ cols, rows, cellWidth, cellHeight }`. `focus` reports focus changes to programs that asked for them. `scroll` moves the terminal's own view into history and only changes what screenshots show.

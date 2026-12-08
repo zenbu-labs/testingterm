@@ -620,6 +620,16 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
+  /** Change the font size (4 to 96 points) like cmd+plus/minus: the window keeps its pixel size, the cells change size and the grid is recomputed. The program gets SIGWINCH with the new cols/rows and cell pixel size. */
+  async setFontSize(points: number): Promise<{ cols: number; rows: number; cellWidth: number; cellHeight: number }> {
+    // fixme: placeholder copy
+    if (typeof points !== "number" || !Number.isFinite(points)) throw new Error(`font size must be a finite number of points, got ${points}`);
+    this.geometry = null;
+    const { cols, rows, cellWidth, cellHeight } = await this.act<{ cols: number; rows: number; cellWidth: number; cellHeight: number } & Reply>("fontSize", { points }, `font size ${points}`);
+    return { cols, rows, cellWidth, cellHeight };
+  }
+
+  // fixme: placeholder copy
   /** Send a signal to the program, like "SIGINT" or "SIGTERM". */
   async signal(signal: string): Promise<void> {
     await this.act("signal", { signal }, `signal ${signal}`);

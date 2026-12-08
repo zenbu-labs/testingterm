@@ -565,6 +565,20 @@ async function resizeCommand(args: Args): Promise<number> {
   return 0;
 }
 
+async function fontSizeCommand(args: Args): Promise<number> {
+  const json = args.flag("--json");
+  const [points] = args.positional();
+  // fixme: placeholder copy
+  if (points === undefined) throw new UsageError("needs a font size in points, like 9");
+  // fixme: placeholder copy
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(points)) throw new UsageError(`font size must be a number of points like 9 or 12.5, got "${points}"`);
+  const { cols, rows, cellWidth, cellHeight } = await call(args, "fontSize", { points: Number(points) });
+  if (json) print({ cols, rows, cellWidth, cellHeight });
+  // fixme: placeholder copy
+  else print(`font size ${points}: ${cols}x${rows} grid, ${cellWidth}x${cellHeight}px cells`);
+  return 0;
+}
+
 async function signalCommand(args: Args): Promise<number> {
   const [signal] = args.positional();
   // fixme: placeholder copy
@@ -692,6 +706,7 @@ export const COMMANDS: Record<string, Handler> = {
   frames: framesCommand,
   profile: profileCommand,
   resize: resizeCommand,
+  "font-size": fontSizeCommand,
   signal: signalCommand,
   scroll: scrollCommand,
   close: closeCommand,
