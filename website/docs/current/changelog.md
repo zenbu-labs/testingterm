@@ -4,6 +4,13 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.13
+
+- `term.drag(from, to, { steps, duration })` takes a `duration` in ms that spreads the `steps` moves evenly over it, like a person dragging, so apps that do work on each pointer event see paced input instead of one burst. Without it the moves go 5ms apart as before; a `duration` shorter than `steps` × 5ms sends them faster than that. The engine times the moves, so the gaps don't depend on request round trips, and the drag is one request that shows up as a step. `drag` also takes `button` and `modifiers`. CLI: `testingterm drag ... --steps <n> --duration <ms>`.
+- Input still queued when the program exits (a timed `drag`, `type` with a `delay`, several keys) is dropped instead of written to the closed terminal. A request that got some of its input to the program still resolves; one that got none fails with the same "program has exited" error a new request gets.
+- `steps` goes up to 10000 and `duration` up to 600000 ms (10 minutes); `type`'s `delay` is capped at 600000 ms too, and `click` count, `press` count and `wheel` lines at 1000. Unknown mouse buttons and modifiers are errors. A request whose input fails to encode stops there and fails. Input written right after a bare ESC waits 60ms whichever request it comes from, so it isn't read as alt+key. Input queued behind a timed drag (mouse requests, `type`, `press`, `paste`) is encoded, captioned and profiled when it is sent, not when it is queued, so it sees the modes the program set in the meantime, like bracketed paste.
+- On Linux, a program killed by a signal reports its name (`SIGINT`, `SIGTERM`, ...) in `waitForExit()`, `toHaveExited({ signal })` and the exit event, like on macOS, instead of a description like `Interrupt`.
+
 ## 0.0.12
 
 - `term.frames(action, { pixels, maxFrames })` returns every frame the terminal presented while `action` ran: the screen when each synchronized update (mode 2026) ends and after each batch of output outside one, with identical frames left out. A one-frame glitch is caught every time instead of only when a check happens to land on it. `pixels` renders each frame when it is captured, for `frame.pixels()`. CLI: `testingterm frames start [--max <n>]` and `testingterm frames stop [--json]`.

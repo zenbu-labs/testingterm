@@ -41,7 +41,7 @@ description: Every testingterm command.
 | `press <keys...> [--count n]` | Press keys |
 | `paste <text>` | Paste text |
 | `click <x> <y>`, `click --cell <col> <row>`, `click --text <text>` | Click; `--right`, `--middle`, `--double`, `--nth` |
-| `move`, `drag`, `wheel` | Mouse movement |
+| `move`, `drag`, `wheel` | Mouse movement; `drag --steps <n> --duration <ms>` spreads the moves evenly over that time (5ms apart without it) |
 | `resize <cols> <rows>` | Resize |
 | `signal <signal>` | Send a signal |
 | `theme <name>` | Switch theme |

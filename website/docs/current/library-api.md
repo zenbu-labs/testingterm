@@ -64,7 +64,7 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | `paste(text)` | Bracketed paste when enabled |
 | `click(point, { button, count, modifiers })` | Point is `{ x, y }` pixels or `{ col, row }`; returns `{ sent }` |
 | `dblclick(point)`, `move(point)`, `down(point)`, `up(point)` | |
-| `drag(from, to, { steps })` | |
+| `drag(from, to, { steps, duration, button, modifiers })` | `steps` even moves (default 5), 5ms apart; `duration` ms spreads them evenly over that time instead, so one shorter than `steps` × 5ms is faster than the default |
 | `wheel(lines, at?)` | Positive scrolls down |
 | `resize(cols, rows)`, `signal(name)`, `focus(bool)`, `scroll(lines)` | |
 | `setTheme(theme)` | Switch theme live |

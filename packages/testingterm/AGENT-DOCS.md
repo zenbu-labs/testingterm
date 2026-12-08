@@ -39,7 +39,7 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 
 terminal.screen() / text() / scrollback() / styles() / info() / clipboard()
 terminal.type(text, { delay }) / press(keys, { count }) / paste(text)
-terminal.click(point, { button, count, modifiers }) / dblclick / move / down / up / drag(from, to) / wheel(lines, at?)
+terminal.click(point, { button, count, modifiers }) / dblclick / move / down / up / drag(from, to, { steps = 5, duration = 0, button, modifiers }) / wheel(lines, at?)
 terminal.getByText(text | RegExp, { exact }) -> Locator: first() last() nth(i) all() count() box() waitFor() click() hover()
 terminal.find(text | RegExp) -> Box[]
 terminal.waitForText / waitForGone / waitForIdle(ms) / waitForStable(ms) / waitForTitle / waitForExit

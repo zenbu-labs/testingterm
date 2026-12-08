@@ -234,8 +234,18 @@ Examples:
   },
   drag: {
     summary: "Drag with the left button from one point to another",
-    usage: "testingterm drag [--id <id>] <x1> <y1> <x2> <y2> [--cell]",
-    body: "",
+    usage: "testingterm drag [--id <id>] <x1> <y1> <x2> <y2> [--cell] [--steps <n>] [--duration <ms>]",
+    body: `
+Presses at the first point, moves to the second in --steps even moves
+(default 5, up to 10000), and releases. The moves go 5ms apart unless
+--duration (up to 600000) spreads them evenly over that many milliseconds,
+like a person dragging. A duration shorter than steps x 5ms sends them
+faster than the default.
+
+Examples:
+  testingterm drag --cell 2 2 30 4
+  testingterm drag --cell 2 2 30 4 --steps 30 --duration 500
+`,
   },
   wheel: {
     summary: "Scroll the mouse wheel (positive is down)",

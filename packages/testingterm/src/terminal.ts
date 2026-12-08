@@ -432,18 +432,18 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** Drag from one point to another with the left button held. */
-  async drag(from: Point, to: Point, options: { steps?: number } = {}): Promise<void> {
-    await this.down(from);
-    const steps = Math.max(1, options.steps ?? 5);
-    const geometry = await this.geometryInfo();
-    const pixel = (p: Point) => ("col" in p ? { x: geometry.padding + (p.col + 0.5) * geometry.cellWidth, y: geometry.padding + (p.row + 0.5) * geometry.cellHeight } : p);
-    const a = pixel(from);
-    const b = pixel(to);
-    for (let i = 1; i <= steps; i++) {
-      await this.connection.request("mouse", { action: "move", x: a.x + ((b.x - a.x) * i) / steps, y: a.y + ((b.y - a.y) * i) / steps });
-    }
-    await this.up(to);
+  /**
+   * Drag from one point to another with a button held (left by default), moving in `steps` even moves (default 5, up to 10000).
+   * Without `duration` the moves go 5ms apart. `duration` (ms, up to 600000) spreads them evenly over that time instead, like a person dragging,
+   * for apps that do work per pointer event; a duration shorter than steps × 5ms sends them faster than the default.
+   */
+  async drag(from: Point, to: Point, options: { steps?: number; duration?: number; button?: ClickOptions["button"]; modifiers?: ClickOptions["modifiers"] } = {}): Promise<void> {
+    // fixme: placeholder copy
+    if (options.steps !== undefined && !Number.isInteger(options.steps)) throw new Error(`drag steps must be a whole number, got ${options.steps}`);
+    // fixme: placeholder copy
+    if (options.duration !== undefined && !Number.isFinite(options.duration)) throw new Error(`drag duration must be a finite number of milliseconds, got ${options.duration}`);
+    const timing = options.duration ? ` over ${options.duration}ms` : "";
+    await this.act("drag", { from: this.point(from), to: this.point(to), steps: options.steps, duration: options.duration, button: options.button, mods: options.modifiers }, `drag ${this.describePoint(from)} to ${this.describePoint(to)}${timing}`);
   }
 
   // fixme: placeholder copy

@@ -432,19 +432,10 @@ async function moveCommand(args: Args): Promise<number> {
 
 async function dragCommand(args: Args): Promise<number> {
   const cell = args.flag("--cell");
+  const steps = args.number("--steps");
+  const duration = args.number("--duration");
   const [x1, y1, x2, y2] = args.positional();
-  const { connection } = await open(args);
-  try {
-    await connection.request("mouse", { action: "down", ...point([x1, y1], cell) });
-    for (let i = 1; i <= 5; i++) {
-      const x = Number(x1) + ((Number(x2) - Number(x1)) * i) / 5;
-      const y = Number(y1) + ((Number(y2) - Number(y1)) * i) / 5;
-      await connection.request("mouse", { action: "move", ...point([String(x), String(y)], cell) });
-    }
-    await connection.request("mouse", { action: "up", ...point([x2, y2], cell) });
-  } finally {
-    connection.close();
-  }
+  await call(args, "drag", { from: point([x1, y1], cell), to: point([x2, y2], cell), steps, duration });
   return 0;
 }
 
