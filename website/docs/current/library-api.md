@@ -67,6 +67,7 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | `drag(from, to, { steps, duration, button, modifiers })` | `steps` even moves (default 5), 5ms apart; `duration` ms spreads them evenly over that time instead, so one shorter than `steps` × 5ms is faster than the default |
 | `wheel(lines, at?)` | Positive scrolls down |
 | `resize(cols, rows)`, `signal(name)`, `focus(bool)`, `scroll(lines)` | |
+| `setFontSize(points)` | Zoom like cmd+plus/minus (4 to 96 points; the launch font size is 13 unless set): the window keeps its pixel size, the cells change size and the grid is recomputed, and the program gets `SIGWINCH` with the new cell pixel size. Returns `{ cols, rows, cellWidth, cellHeight }` |
 | `setTheme(theme)` | Switch theme live |
 | `setClipboard(text)` | Put text on the in-memory clipboard for programs that read it with OSC 52 (needs `capabilities: { clipboardRead: true }`) |
 

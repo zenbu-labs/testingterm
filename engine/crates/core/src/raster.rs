@@ -188,11 +188,12 @@ pub struct Painter {
     pub padding: u32,
     pub scale: f32,
     pub blank_kitty_placeholders: bool,
+    pub window: Option<(u32, u32)>,
 }
 
 impl Painter {
     pub fn new(font_size: f32, scale: f32, padding: u32) -> Painter {
-        Painter { fonts: None, font_px: font_size * scale, padding: (padding as f32 * scale).round() as u32, scale, blank_kitty_placeholders: false }
+        Painter { fonts: None, font_px: font_size * scale, padding: (padding as f32 * scale).round() as u32, scale, blank_kitty_placeholders: false, window: None }
     }
 
     fn fonts(&mut self) -> &mut Fonts {
@@ -204,7 +205,19 @@ impl Painter {
         self.fonts().metrics
     }
 
+    pub fn fonts_at(&self, font_size: f32) -> Fonts {
+        Fonts::new(font_size * self.scale)
+    }
+
+    pub fn use_fonts(&mut self, fonts: Fonts) {
+        self.font_px = fonts.size;
+        self.fonts = Some(fonts);
+    }
+
     pub fn size(&mut self, cols: u16, rows: u16) -> (u32, u32) {
+        if let Some(window) = self.window {
+            return window;
+        }
         let m = self.metrics();
         let w = cols as u32 * m.width + 2 * self.padding;
         let h = rows as u32 * m.height + 2 * self.padding;

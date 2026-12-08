@@ -49,6 +49,7 @@ terminal.frames(action, { pixels: true | { region, cursor }, maxFrames = 10000 }
 terminal.startRecording({ path, fps }) / stopRecording()
 terminal.startProfile({ path }) / stopProfile()
 terminal.resize(cols, rows) / signal(name) / focus(bool) / scroll(lines)
+terminal.setFontSize(points) -> { cols, rows, cellWidth, cellHeight }   (zoom like cmd+plus/minus: window keeps its pixel size, cells resize, grid recomputed, SIGWINCH; 4 to 96; the launch font size is 13 unless set)
 terminal.setClipboard(text)   (OSC 52 reads need capabilities: { clipboardRead: true })
 terminal.resumeRecord() -> { pid, time, argv, cwd } | null / resumeReports() -> [{ verdict, reason?, pid?, time?, argv?, cwd? }]
 terminal.resume(options?) -> Terminal   (OSC 7577: needs capabilities: { programResume: true }; quits like a terminal, keeps the record, starts its argv in its cwd, same isolated HOME)

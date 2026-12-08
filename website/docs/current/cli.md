@@ -43,6 +43,7 @@ description: Every testingterm command.
 | `click <x> <y>`, `click --cell <col> <row>`, `click --text <text>` | Click; `--right`, `--middle`, `--double`, `--nth` |
 | `move`, `drag`, `wheel` | Mouse movement; `drag --steps <n> --duration <ms>` spreads the moves evenly over that time (5ms apart without it) |
 | `resize <cols> <rows>` | Resize |
+| `font-size <points> [--json]` | Zoom like cmd+plus/minus: the window keeps its pixel size, the cells change size and the grid is recomputed; prints the new grid and cell size |
 | `signal <signal>` | Send a signal |
 | `theme <name>` | Switch theme |
 | `wait <condition>` | `--text`, `--regex`, `--gone`, `--idle`, `--stable`, `--title`, `--exit` |

@@ -115,7 +115,7 @@ export interface LaunchOptions {
   /** Rows in the terminal grid. Default: 30. */
   rows?: number;
   // fixme: placeholder copy
-  /** Font size in points. Default: 13. */
+  /** Font size in points, 4 to 96. Default: 13. */
   fontSize?: number;
   // fixme: placeholder copy
   /** Pixel density of screenshots and videos (2 is retina). Default: 2. */

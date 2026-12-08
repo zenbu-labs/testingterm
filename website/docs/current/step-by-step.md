@@ -43,6 +43,7 @@ With one terminal running, commands use it. With several, pass `--id <id>`; `tes
 | `click` | `testingterm click 412 230`, `--cell 10 4`, `--text "Save"`, `--double`, `--right` |
 | `move`, `drag`, `wheel` | `testingterm drag 10 4 30 4 --cell` |
 | `resize` | `testingterm resize 120 40` |
+| `font-size` | `testingterm font-size 9` |
 | `signal` | `testingterm signal SIGINT` |
 | `theme` | `testingterm theme Dracula` |
 

@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.14
+
+- `term.setFontSize(points)` changes the font size mid-session like cmd+plus/minus: the window keeps its pixel size, the cells get bigger or smaller, and the grid is recomputed to fit, with the leftover pixels as margin. The program gets `SIGWINCH` with the new cols/rows and cell pixel size (`TIOCGWINSZ`, `CSI 14t`/`16t`), so pixel-drawing programs run their zoom path, which `resize()` never did since it keeps the cell size. Screenshots, `pixels()`, videos and the headed window keep their size; clicks, `find()` and kitty graphics use the new cells, and a click in the margin lands on the nearest cell. It returns `{ cols, rows, cellWidth, cellHeight }` and takes 4 to 96 points (the launch font size is 13 unless set). `launch({ fontSize })` and the size synced from Ghostty are checked against the same range. A later `resize()` sizes the window to the grid again. CLI: `testingterm font-size <points> [--json]`.
+
 ## 0.0.13
 
 - `term.drag(from, to, { steps, duration })` takes a `duration` in ms that spreads the `steps` moves evenly over it, like a person dragging, so apps that do work on each pointer event see paced input instead of one burst. Without it the moves go 5ms apart as before; a `duration` shorter than `steps` × 5ms sends them faster than that. The engine times the moves, so the gaps don't depend on request round trips, and the drag is one request that shows up as a step. `drag` also takes `button` and `modifiers`. CLI: `testingterm drag ... --steps <n> --duration <ms>`.

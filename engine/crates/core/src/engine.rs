@@ -196,6 +196,11 @@ fn drag_schedule(steps: u64, duration_ms: f64) -> Vec<Duration> {
     (0..=steps).map(|i| if duration_ms == 0.0 || i == steps { KEY_GAP } else { at(i + 1).saturating_sub(at(i)) }).collect()
 }
 
+fn fit_grid((width, height): (u32, u32), padding: u32, (cell_width, cell_height): (u32, u32)) -> (u16, u16) {
+    let fit = |size: u32, cell: u32| (size.saturating_sub(2 * padding) / cell).clamp(1, u16::MAX as u32) as u16;
+    (fit(width, cell_width), fit(height, cell_height))
+}
+
 fn bounded(request: &Value, key: &str, default: i64, min: i64, max: i64, name: &str) -> Result<i64, String> {
     match param(request, key) {
         None => Ok(default),
@@ -214,9 +219,10 @@ impl Engine {
         let debug = std::env::var_os("TESTINGTERM_DEBUG").is_some();
         let t0 = Instant::now();
         config.capabilities.validate()?;
+        crate::config::font_size(Some(config.font_size), config.font_size)?;
         let mark = |label: &str| if debug { eprintln!("[engine] {label} {:.2}ms", t0.elapsed().as_secs_f64() * 1000.0) };
         let theme = config.theme.resolve()?;
-        let mut painter = Painter::new(config.font_size, config.scale, config.padding);
+        let mut painter = Painter::new(config.font_size as f32, config.scale, config.padding);
         painter.blank_kitty_placeholders = config.capabilities.kitty_graphics();
         let metrics = painter.metrics();
         let cell = (metrics.width, metrics.height);
@@ -444,6 +450,7 @@ impl Engine {
                 Ok(json!({}))
             }
             "resize" => self.resize(&request),
+            "fontSize" => self.set_font_size(&request),
             "focus" => {
                 let focused = param(&request, "focused").and_then(|v| v.as_bool()).unwrap_or(true);
                 if self.terminal.mode_get(1004).unwrap_or(false) {
@@ -543,6 +550,7 @@ impl Engine {
             "rows": self.config.rows,
             "cellWidth": metrics.width,
             "cellHeight": metrics.height,
+            "fontSize": self.config.font_size,
             "width": width,
             "height": height,
             "padding": self.painter.padding,
@@ -913,7 +921,8 @@ impl Engine {
             None => event.clear_button(),
         }
         event.set_mods(mods);
-        event.set_position((x - pad).max(0.0), (y - pad).max(0.0));
+        let (right, bottom) = ((self.config.cols as u32 * metrics.width) as f32 - 1.0, (self.config.rows as u32 * metrics.height) as f32 - 1.0);
+        event.set_position((x - pad).clamp(0.0, right.max(0.0)), (y - pad).clamp(0.0, bottom.max(0.0)));
         self.mouse.encode(&event).map_err(|e| e.to_string())
     }
 
@@ -999,8 +1008,8 @@ impl Engine {
         let sent = !bytes.is_empty();
         let metrics = self.painter.metrics();
         let pad = self.painter.padding as f32;
-        let col = ((x - pad).max(0.0) / metrics.width as f32) as u32;
-        let row = ((y - pad).max(0.0) / metrics.height as f32) as u32;
+        let col = (((x - pad).max(0.0) / metrics.width as f32) as u32).min(self.config.cols.saturating_sub(1) as u32);
+        let row = (((y - pad).max(0.0) / metrics.height as f32) as u32).min(self.config.rows.saturating_sub(1) as u32);
         let value = json!({ "sent": sent, "col": col, "row": row, "mouseTracking": self.terminal.mouse_tracking_enabled().unwrap_or(false) });
         self.presented();
         Ok((bytes, value))
@@ -1040,13 +1049,44 @@ impl Engine {
         let rows = param(request, "rows").and_then(|v| v.as_u64()).unwrap_or(self.config.rows as u64) as u16;
         let metrics = self.painter.metrics();
         self.terminal.resize(cols, rows, metrics.width, metrics.height).map_err(|e| e.to_string())?;
+        self.painter.window = None;
+        self.resized(cols, rows);
+        Ok(json!({ "cols": cols, "rows": rows }))
+    }
+
+    // After the emulator took the new grid: tell the program and present it.
+    fn resized(&mut self, cols: u16, rows: u16) {
+        let metrics = self.painter.metrics();
         self.pty.resize(cols, rows, (metrics.width, metrics.height));
         self.config.cols = cols;
         self.config.rows = rows;
         self.end_sync();
         self.version += 1;
         self.presented();
-        Ok(json!({ "cols": cols, "rows": rows }))
+    }
+
+    // A zoom keeps the window's pixel size and fits as many of the new cells as it can; the leftover is margin.
+    fn set_font_size(&mut self, request: &Value) -> Result<Value, String> {
+        let points = crate::config::font_size(param(request, "points").and_then(|v| v.as_f64()), request.get("points").unwrap_or(&Value::Null))?;
+        let before = self.painter.metrics();
+        let window = self.painter.size(self.config.cols, self.config.rows);
+        let fonts = self.painter.fonts_at(points as f32);
+        let metrics = fonts.metrics;
+        let (cols, rows) = fit_grid(window, self.painter.padding, (metrics.width, metrics.height));
+        let changed = (metrics.width, metrics.height) != (before.width, before.height) || (cols, rows) != (self.config.cols, self.config.rows);
+        if changed {
+            self.terminal.resize(cols, rows, metrics.width, metrics.height).map_err(|e| e.to_string())?;
+        }
+        self.painter.use_fonts(fonts);
+        self.painter.window = Some(window);
+        self.config.font_size = points;
+        if changed {
+            self.resized(cols, rows);
+        } else {
+            self.version += 1;
+            self.presented();
+        }
+        Ok(json!({ "cols": cols, "rows": rows, "cellWidth": metrics.width, "cellHeight": metrics.height }))
     }
 
     // Ghostty ends a synchronized update on resize and when it times out (resetSynchronizedOutput).
@@ -1387,6 +1427,8 @@ impl Engine {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.screen.as_ref().unwrap().1.hash(&mut hasher);
         self.graphics_hash.hash(&mut hasher);
+        let metrics = self.painter.metrics();
+        (metrics.width, metrics.height, self.config.font_size.to_bits()).hash(&mut hasher);
         hasher.finish()
     }
 
@@ -2086,6 +2128,83 @@ mod tests {
         let capture = engine.stop_capture().unwrap()["capture"].clone();
         let empty = engine.captured_pixels(&json!({ "capture": capture, "index": 0 })).unwrap();
         assert_eq!((empty["width"].as_u64(), empty["height"].as_u64(), empty["rgba"].as_str()), (Some(0), Some(0), Some("")));
+    }
+
+    #[test]
+    fn a_zoom_fits_the_grid_to_the_window_with_at_least_one_cell() {
+        assert_eq!(fit_grid((176, 64), 4, (8, 16)), (21, 3));
+        assert_eq!(fit_grid((182, 70), 4, (8, 16)), (21, 3));
+        assert_eq!(fit_grid((20, 20), 4, (40, 80)), (1, 1));
+        assert_eq!(fit_grid((4, 4), 4, (8, 16)), (1, 1));
+    }
+
+    #[test]
+    fn a_font_size_change_keeps_the_window_and_recomputes_the_grid() {
+        let mut engine = engine();
+        let window = engine.painter.size(20, 3);
+        let before = engine.painter.metrics();
+        engine.start_capture(&json!({ "pixels": true })).unwrap();
+        let zoomed = engine.set_font_size(&json!({ "points": 9 })).unwrap();
+        let (cols, rows) = (zoomed["cols"].as_u64().unwrap(), zoomed["rows"].as_u64().unwrap());
+        assert!(cols > 20 && rows > 3, "{zoomed}");
+        assert!(zoomed["cellWidth"].as_u64().unwrap() < before.width as u64);
+        assert_eq!((engine.config.cols as u64, engine.config.rows as u64), (cols, rows));
+        assert_eq!(engine.painter.size(engine.config.cols, engine.config.rows), window);
+        let frame = engine.render(false, false);
+        assert_eq!((frame.width, frame.height), window);
+        let capture = engine.stop_capture().unwrap();
+        assert_eq!(frame_texts(&capture).len(), 1);
+        let pixels = engine.captured_pixels(&json!({ "index": 0 })).unwrap();
+        assert_eq!((pixels["width"].as_u64().unwrap(), pixels["height"].as_u64().unwrap()), (window.0 as u64, window.1 as u64));
+
+        let version = engine.version;
+        let same = engine.set_font_size(&json!({ "points": 9.01 })).unwrap();
+        assert_eq!((same["cols"].as_u64(), same["rows"].as_u64()), (Some(cols), Some(rows)));
+        assert!(engine.version == version + 1, "an unchanged cell size is not a resize");
+
+        engine.resize(&json!({ "cols": 10, "rows": 2 })).unwrap();
+        let metrics = engine.painter.metrics();
+        assert_eq!(engine.painter.size(10, 2), (10 * metrics.width + 2 * engine.painter.padding, 2 * metrics.height + 2 * engine.painter.padding));
+        for bad in [json!(3.9), json!(97), json!("12"), Value::Null] {
+            assert!(engine.set_font_size(&json!({ "points": bad })).is_err());
+        }
+    }
+
+    #[test]
+    fn a_zoom_that_keeps_the_grid_is_still_a_frame() {
+        let mut engine = engine();
+        engine.resize(&json!({ "cols": 1, "rows": 1 })).unwrap();
+        let before = engine.painter.metrics();
+        engine.start_capture(&json!({ "pixels": true })).unwrap();
+        let zoomed = engine.set_font_size(&json!({ "points": 12 })).unwrap();
+        assert_eq!((zoomed["cols"].as_u64(), zoomed["rows"].as_u64()), (Some(1), Some(1)));
+        assert_ne!((zoomed["cellWidth"].as_u64(), zoomed["cellHeight"].as_u64()), (Some(before.width as u64), Some(before.height as u64)));
+        engine.set_font_size(&json!({ "points": 12.01 })).unwrap();
+        assert_eq!(frame_texts(&engine.stop_capture().unwrap()).len(), 2);
+    }
+
+    #[test]
+    fn a_click_in_the_zoom_margin_lands_on_the_last_cell() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1000h\x1b[?1006h");
+        let zoomed = engine.set_font_size(&json!({ "points": 9 })).unwrap();
+        let (cols, rows) = (zoomed["cols"].as_u64().unwrap(), zoomed["rows"].as_u64().unwrap());
+        let (width, height) = engine.painter.size(engine.config.cols, engine.config.rows);
+        let (bytes, value) = engine.perform_mouse(&json!({ "action": "click", "x": width - 1, "y": height - 1 })).unwrap();
+        assert_eq!((value["col"].as_u64(), value["row"].as_u64()), (Some(cols - 1), Some(rows - 1)));
+        assert_eq!(String::from_utf8(bytes).unwrap(), format!("\x1b[<0;{cols};{rows}M\x1b[<0;{cols};{rows}m"));
+    }
+
+    #[test]
+    fn the_font_size_is_checked_at_launch_and_reported_as_given() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::mem::forget(rx);
+        let config = Config { command: vec!["/bin/sleep".into(), "30".into()], font_size: 200.0, ..Config::default() };
+        let error = Engine::new(config, Sender::new(tx, Arc::new(|| {}))).err().unwrap();
+        assert!(error.contains("4 to 96"), "{error}");
+        let mut engine = engine();
+        engine.set_font_size(&json!({ "points": 13.1 })).unwrap();
+        assert_eq!(engine.info()["fontSize"], json!(13.1));
     }
 
     fn ms(durations: impl IntoIterator<Item = Duration>) -> Vec<f64> {

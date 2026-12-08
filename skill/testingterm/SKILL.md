@@ -107,6 +107,9 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   <name>`, `testingterm themes [filter]`.
 - `theme: "ghostty"` / `"rex"` (or `:light` / `:dark`) use the human's own
   Ghostty config or Rex settings, so screenshots look like their terminal.
+- `term.setFontSize(9)` zooms like cmd+minus: same window pixel size, smaller
+  cells, more cols/rows, SIGWINCH with the new cell pixels. CLI: `testingterm
+  font-size <points>`.
 - Capabilities: test how a program behaves in other terminals with
   `capabilities: "apple-terminal"` (or `xterm`, `tmux`, `basic`, `dumb`) or
   individual features like `{ mouse: false, colors: 256, kittyKeyboard: false }`.
