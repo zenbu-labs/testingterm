@@ -719,3 +719,90 @@ test("frames() waits for an open synchronized update to be presented before stop
   assert.deepEqual(frames.map((frame) => frame.text), ["late!"]);
   await term.close();
 });
+
+const drag = ["node", path.join(fixtures, "drag.mjs")];
+const dragResult = async (term) => {
+  const [, moves, took, from, to, gaps] = (await term.waitForText(/moves (\d+) took (\d+) from (\S+) to (\S+) gaps (\S*)/)).match(/moves (\d+) took (\d+) from (\S+) to (\S+) gaps (\S*)/);
+  return { moves: Number(moves), took: Number(took), from, to, gaps: gaps.split(",").map(Number) };
+};
+
+test("drag with a duration spreads its moves over it", async () => {
+  const term = launch(drag, { artifacts: out, cols: 100, rows: 6 });
+  await term.waitForText("drag me");
+  const started = performance.now();
+  await term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }, { steps: 10, duration: 300 });
+  const elapsed = performance.now() - started;
+  const result = await dragResult(term);
+  assert.equal(result.moves, 10);
+  assert.deepEqual([result.from, result.to], ["3,3", "61,5"]);
+  assert.ok(result.took >= 290 && result.took < 600, `took ${result.took}ms`);
+  assert.ok(Math.min(...result.gaps) >= 20, `gaps ${result.gaps}`);
+  assert.ok(elapsed >= 290, `drag resolved after ${elapsed}ms`);
+  await term.close();
+});
+
+test("drag without a duration sends its moves back to back", async () => {
+  const term = launch(drag, { artifacts: out, cols: 100, rows: 6 });
+  await term.waitForText("drag me");
+  await term.drag({ col: 2, row: 2 }, { col: 60, row: 4 });
+  const result = await dragResult(term);
+  assert.equal(result.moves, 5);
+  assert.ok(result.took < 200, `took ${result.took}ms`);
+  await assert.rejects(term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }, { steps: 0 }), /steps/);
+  await assert.rejects(term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }, { duration: -5 }), /duration/);
+  await assert.rejects(term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }, { steps: 10001 }), /from 1 to 10000/);
+  await assert.rejects(term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }, { duration: 600001 }), /10 minutes/);
+  await term.close();
+});
+
+test("drag moves are encoded with the mouse modes the program turned on after the press", async () => {
+  const term = launch([...drag, "late"], { artifacts: out, cols: 100, rows: 6 });
+  await term.waitForText("drag me");
+  await term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }, { steps: 6, duration: 300 });
+  const result = await dragResult(term);
+  assert.equal(result.moves, 6);
+  assert.deepEqual([result.from, result.to], ["3,3", "61,5"]);
+  await term.close();
+});
+
+test("a drag cut short by the program exiting after the press resolves, and one after the exit rejects", async () => {
+  const term = launch([...drag, "exit"], { artifacts: out, cols: 100, rows: 6 });
+  await term.waitForText("drag me");
+  await term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }, { steps: 10, duration: 1000 });
+  await term.waitForExit();
+  await assert.rejects(term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }), /program has exited/);
+  await term.close();
+});
+
+test("keys pressed while the program quits on the first one resolve", async () => {
+  const term = launch("sleep 30", { artifacts: out });
+  await term.press(["ctrl+c", "ctrl+c"], { count: 20 });
+  assert.deepEqual(await term.waitForExit(), { exitCode: null, signal: "SIGINT" });
+  await term.close();
+});
+
+test("a paste queued behind a drag is bracketed when the program turned bracketed paste on during the drag", async () => {
+  const term = launch([...drag, "paste"], { artifacts: out, cols: 100, rows: 6 });
+  await term.waitForText("drag me");
+  await Promise.all([term.drag({ col: 2, row: 2 }, { col: 60, row: 2 }, { steps: 5, duration: 300 }), term.paste("hello")]);
+  await term.waitForText("bracketed paste: hello");
+  await term.close();
+});
+
+test("drag says which option is not a number", async () => {
+  const term = launch(drag, { artifacts: out, cols: 100, rows: 6 });
+  await assert.rejects(term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }, { steps: NaN }), /drag steps must be a whole number, got NaN/);
+  await assert.rejects(term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }, { steps: 2.5 }), /drag steps/);
+  await assert.rejects(term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }, { duration: Infinity }), /drag duration must be a finite number of milliseconds, got Infinity/);
+  await term.close();
+});
+
+test("queued input options are bounded", async () => {
+  const term = launch(drag, { artifacts: out, cols: 100, rows: 6 });
+  await term.waitForText("drag me");
+  await assert.rejects(term.type("ab", { delay: 600001 }), /type delay must be a whole number from 0 to 600000/);
+  await assert.rejects(term.click({ col: 1, row: 1 }, { count: 1001 }), /click count must be a whole number from 1 to 1000/);
+  await assert.rejects(term.wheel(5000), /wheel deltaY/);
+  await assert.rejects(term.press("a", { count: 1001 }), /press count/);
+  await term.close();
+});

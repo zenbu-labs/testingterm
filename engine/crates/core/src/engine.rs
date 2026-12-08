@@ -43,11 +43,57 @@ struct Wait {
     scrollback: bool,
 }
 
+// Input is encoded when its chunk is written, so it sees the terminal modes the program has set by then.
+enum Input {
+    None,
+    Text(String),
+    Key(input::Key),
+    Paste(String),
+    Mouse(Value),
+}
+
+struct Chunk {
+    input: Input,
+    gap: Duration,
+    caption: Option<String>,
+}
+
+impl Chunk {
+    fn new(input: Input, gap: Duration) -> Chunk {
+        Chunk { input, gap, caption: None }
+    }
+}
+
+struct Pending {
+    client: ClientId,
+    id: Value,
+    value: Value,
+    op: String,
+    started: Instant,
+    args: Option<Value>,
+}
+
 struct Queued {
     at: Instant,
-    bytes: Vec<u8>,
-    reply: Option<(ClientId, Value, Value)>,
+    input: Input,
+    caption: Option<String>,
+    first: bool,
+    reply: Option<Pending>,
 }
+
+#[derive(Default)]
+struct Progress {
+    written: bool,
+    sent: Option<bool>,
+    value: Option<Value>,
+    error: Option<String>,
+}
+
+const MAX_DRAG_STEPS: u64 = 10_000;
+const MAX_DRAG_DURATION_MS: f64 = 600_000.0;
+const MAX_DELAY_MS: f64 = MAX_DRAG_DURATION_MS;
+const MAX_REPEAT: u64 = 1000;
+const MOUSE_ACTIONS: [&str; 6] = ["move", "down", "up", "click", "dblclick", "wheel"];
 
 const KEY_GAP: Duration = Duration::from_millis(5);
 const ESCAPE_GAP: Duration = Duration::from_millis(60);
@@ -65,6 +111,7 @@ pub struct Engine {
     waits: Vec<Wait>,
     inputs: std::collections::VecDeque<Queued>,
     input_ready: Instant,
+    progress: Progress,
     exited_at: Option<Instant>,
     screen: Option<(u64, Screen)>,
     version: u64,
@@ -143,6 +190,25 @@ fn text_param(request: &Value, key: &str) -> Option<String> {
     param(request, key).and_then(|v| v.as_str()).map(str::to_string)
 }
 
+// The gap after the press and after each of the `steps` moves: move i lands at duration * i / steps, then the release follows.
+fn drag_schedule(steps: u64, duration_ms: f64) -> Vec<Duration> {
+    let at = |i: u64| Duration::from_micros((duration_ms * 1000.0 * i as f64 / steps as f64).round() as u64);
+    (0..=steps).map(|i| if duration_ms == 0.0 || i == steps { KEY_GAP } else { at(i + 1).saturating_sub(at(i)) }).collect()
+}
+
+fn bounded(request: &Value, key: &str, default: i64, min: i64, max: i64, name: &str) -> Result<i64, String> {
+    match param(request, key) {
+        None => Ok(default),
+        // fixme: placeholder copy
+        Some(v) => v.as_i64().filter(|n| (min..=max).contains(n)).ok_or_else(|| format!("{name} must be a whole number from {min} to {max}, got {v}")),
+    }
+}
+
+fn unknown_mouse_action(action: &str) -> String {
+    // fixme: placeholder copy
+    format!("unknown mouse action \"{action}\" (move, down, up, click, dblclick, wheel)")
+}
+
 impl Engine {
     pub fn new(config: Config, events: Sender) -> Result<Engine, String> {
         let debug = std::env::var_os("TESTINGTERM_DEBUG").is_some();
@@ -213,6 +279,7 @@ impl Engine {
             waits: Vec::new(),
             inputs: std::collections::VecDeque::new(),
             input_ready: now,
+            progress: Progress::default(),
             exited_at: None,
             screen: None,
             version: 1,
@@ -350,22 +417,22 @@ impl Engine {
             "screen" => Ok(self.screen_json(&request)),
             "scrollback" => self.scrollback().map(|text| json!({ "text": text })),
             "find" => self.find(&request),
-            "type" | "press" | "paste" | "mouse" => {
+            "type" | "press" | "paste" | "mouse" | "drag" => {
                 let prepared = match self.exited_error() {
                     Some(error) => Err(error),
                     None => match op.as_str() {
                         "type" => self.type_text(&request),
                         "press" => self.press(&request),
                         "paste" => self.paste(&request),
+                        "drag" => self.drag(&request),
                         _ => self.mouse_op(&request),
                     },
                 };
+                let args = self.profile.is_some().then(|| request.clone());
+                let pending = Pending { client, id, value: json!({}), op, started, args };
                 match prepared {
-                    Ok((chunks, value)) => self.enqueue(chunks, (client, id, value)),
-                    Err(error) => self.reply(client, id, Err(error)),
-                }
-                if let Some(profile) = &mut self.profile {
-                    profile.span(1, &op, started, Instant::now(), request.clone());
+                    Ok((chunks, value)) => self.enqueue(chunks, Pending { value, ..pending }),
+                    Err(error) => self.answer(pending, Err(error), Instant::now()),
                 }
                 return;
             }
@@ -605,93 +672,202 @@ impl Engine {
         Some(format!("the program has exited ({code}), so there is nothing to send input to"))
     }
 
-    fn enqueue(&mut self, chunks: Vec<(Vec<u8>, Duration)>, reply: (ClientId, Value, Value)) {
+    fn enqueue(&mut self, mut chunks: Vec<Chunk>, pending: Pending) {
         let now = Instant::now();
-        let mut at = self.input_ready.max(now);
-        let count = chunks.len();
-        for (index, (bytes, gap)) in chunks.into_iter().enumerate() {
-            let last = index + 1 == count;
-            self.inputs.push_back(Queued { at, bytes, reply: None });
-            if last {
-                self.inputs.back_mut().unwrap().reply = Some(reply.clone());
-            }
-            at += gap;
+        if chunks.is_empty() {
+            chunks.push(Chunk::new(Input::None, Duration::ZERO));
         }
-        if count == 0 {
-            self.inputs.push_back(Queued { at, bytes: Vec::new(), reply: Some(reply) });
+        let mut times = Vec::with_capacity(chunks.len());
+        let mut at = self.input_ready.max(now);
+        for chunk in &chunks {
+            times.push(at);
+            let Some(next) = at.checked_add(chunk.gap) else {
+                // fixme: placeholder copy
+                return self.answer(pending, Err("this input would take too long to send".into()), now);
+            };
+            at = next;
+        }
+        let count = chunks.len();
+        let mut pending = Some(pending);
+        for (index, (chunk, at)) in chunks.into_iter().zip(times).enumerate() {
+            let reply = if index + 1 == count { pending.take() } else { None };
+            self.inputs.push_back(Queued { at, input: chunk.input, caption: chunk.caption, first: index == 0, reply });
         }
         self.input_ready = at;
         self.flush_inputs(now);
     }
 
-    fn flush_inputs(&mut self, now: Instant) {
-        while self.inputs.front().is_some_and(|q| q.at <= now) {
-            let queued = self.inputs.pop_front().unwrap();
-            self.pty.write(&queued.bytes);
-            if let Some((client, id, value)) = queued.reply {
-                self.reply(client, id, Ok(value));
+    fn answer(&mut self, pending: Pending, result: Result<Value, String>, now: Instant) {
+        self.reply(pending.client, pending.id, result);
+        if let (Some(profile), Some(args)) = (&mut self.profile, pending.args) {
+            profile.span(1, &pending.op, pending.started, now, args);
+        }
+    }
+
+    // A request that got any of its input to the program before it exited still succeeds; one that got none fails.
+    fn finish(&mut self, pending: Pending, exited: Option<String>, now: Instant) {
+        let progress = std::mem::take(&mut self.progress);
+        let result = match (progress.error, exited) {
+            (Some(error), _) => Err(error),
+            (None, Some(error)) if !progress.written => Err(error),
+            _ => Ok(match (progress.value, progress.sent) {
+                (Some(mut value), Some(sent)) => {
+                    value["sent"] = json!(sent);
+                    value
+                }
+                (Some(value), None) => value,
+                (None, _) => pending.value.clone(),
+            }),
+        };
+        self.answer(pending, result, now);
+    }
+
+    fn encode_input(&mut self, input: Input) -> Result<(Vec<u8>, Option<Value>), String> {
+        match input {
+            Input::None => Ok((Vec::new(), None)),
+            Input::Text(text) => Ok((self.encode_text(&text)?, None)),
+            Input::Key(key) => Ok((input::encode(&self.terminal, &mut self.keys, &key)?, None)),
+            Input::Paste(text) => {
+                let bracketed = self.terminal.mode_get(2004).unwrap_or(false);
+                let bytes = if bracketed {
+                    [b"\x1b[200~".as_slice(), text.replace("\x1b[201~", "").as_bytes(), b"\x1b[201~"].concat()
+                } else {
+                    text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+                };
+                Ok((bytes, Some(json!({ "bracketed": bracketed }))))
+            }
+            Input::Mouse(request) => {
+                let (bytes, value) = self.perform_mouse(&request)?;
+                self.progress.sent = Some(self.progress.sent.unwrap_or(false) || !bytes.is_empty());
+                Ok((bytes, Some(value)))
             }
         }
     }
 
-    fn type_text(&mut self, request: &Value) -> Result<(Vec<(Vec<u8>, Duration)>, Value), String> {
-        let text = text_param(request, "text").unwrap_or_default();
-        let delay = param(request, "delay").and_then(|v| v.as_u64()).unwrap_or(0);
-        let display: String = text.chars().map(|c| if c == '\n' { '⏎' } else { c }).collect();
-        self.show_caption(format!("type {display}"));
-        if delay == 0 {
-            return Ok((vec![(self.encode_text(&text)?, KEY_GAP)], json!({})));
+    fn flush_inputs(&mut self, now: Instant) {
+        if let Some(error) = self.exited_error().filter(|_| !self.inputs.is_empty()) {
+            for queued in std::mem::take(&mut self.inputs) {
+                if queued.first {
+                    self.progress = Progress::default();
+                }
+                if let Some(pending) = queued.reply {
+                    self.finish(pending, Some(error.clone()), now);
+                }
+            }
+            if self.held.take().is_some() {
+                self.version += 1;
+                self.presented();
+            }
+            return;
         }
-        let mut chunks = Vec::new();
-        for c in text.chars() {
-            chunks.push((self.encode_text(&c.to_string())?, Duration::from_millis(delay)));
+        while self.inputs.front().is_some_and(|q| q.at <= now) {
+            let queued = self.inputs.pop_front().unwrap();
+            if queued.first {
+                self.progress = Progress::default();
+            }
+            if let Some(caption) = queued.caption {
+                self.show_caption(caption);
+            }
+            let mut reply = queued.reply;
+            match self.encode_input(queued.input) {
+                Ok((bytes, value)) => {
+                    self.pty.write(&bytes);
+                    self.progress.written = true;
+                    if value.is_some() {
+                        self.progress.value = value;
+                    }
+                    if bytes == b"\x1b" {
+                        self.after_escape(now);
+                    }
+                }
+                Err(error) => {
+                    self.progress.error = Some(error);
+                    let mut mouse = false;
+                    while reply.is_none() {
+                        let Some(dropped) = self.inputs.pop_front() else { break };
+                        mouse |= matches!(dropped.input, Input::Mouse(_));
+                        reply = dropped.reply;
+                    }
+                    if mouse && self.held.take().is_some() {
+                        self.version += 1;
+                        self.presented();
+                    }
+                }
+            }
+            if let Some(pending) = reply {
+                self.finish(pending, None, now);
+            }
+        }
+    }
+
+    // A lone ESC followed too soon by more input reads as alt+key, so whatever comes next waits.
+    fn after_escape(&mut self, now: Instant) {
+        let target = now + ESCAPE_GAP;
+        match self.inputs.front().map(|q| q.at) {
+            Some(next) if next < target => {
+                let delay = target - next;
+                for queued in &mut self.inputs {
+                    queued.at += delay;
+                }
+                self.input_ready += delay;
+            }
+            Some(_) => {}
+            None => self.input_ready = self.input_ready.max(target),
+        }
+    }
+
+    fn type_text(&mut self, request: &Value) -> Result<(Vec<Chunk>, Value), String> {
+        let text = text_param(request, "text").unwrap_or_default();
+        let delay = match request.get("delay") {
+            None => 0,
+            // fixme: placeholder copy
+            Some(v) => v.as_u64().filter(|d| *d as f64 <= MAX_DELAY_MS).ok_or_else(|| format!("type delay must be a whole number from 0 to {MAX_DELAY_MS} milliseconds (10 minutes), got {v}"))?,
+        };
+        let display: String = text.chars().map(|c| if c == '\n' { '⏎' } else { c }).collect();
+        let mut chunks = if delay == 0 {
+            vec![Chunk::new(Input::Text(text), KEY_GAP)]
+        } else {
+            text.chars().map(|c| Chunk::new(Input::Text(c.to_string()), Duration::from_millis(delay))).collect()
+        };
+        if let Some(first) = chunks.first_mut() {
+            first.caption = Some(format!("type {display}"));
         }
         Ok((chunks, json!({})))
     }
 
-    fn press(&mut self, request: &Value) -> Result<(Vec<(Vec<u8>, Duration)>, Value), String> {
+    fn press(&mut self, request: &Value) -> Result<(Vec<Chunk>, Value), String> {
         let keys: Vec<String> = match param(request, "keys") {
             Some(Value::Array(list)) => list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
             Some(Value::String(key)) => vec![key.clone()],
             // fixme: placeholder copy
             _ => return Err("press needs keys, like \"Enter\" or \"ctrl+c\"".into()),
         };
-        let count = param(request, "count").and_then(|v| v.as_u64()).unwrap_or(1).max(1);
+        let count = bounded(request, "count", 1, 1, MAX_REPEAT as i64, "press count")? as u64;
         let mut chunks = Vec::new();
         for _ in 0..count {
             for key in &keys {
                 let parsed = input::parse_key(key)?;
-                let bytes = input::encode(&self.terminal, &mut self.keys, &parsed)?;
-                let gap = if bytes == b"\x1b" { ESCAPE_GAP } else { KEY_GAP };
-                chunks.push((bytes, gap));
+                chunks.push(Chunk::new(Input::Key(parsed), KEY_GAP));
             }
         }
-        let label = if count > 1 { format!("{} ×{count}", keys.join(" ")) } else { keys.join(" ") };
-        self.show_caption(label);
+        if let Some(first) = chunks.first_mut() {
+            first.caption = Some(if count > 1 { format!("{} ×{count}", keys.join(" ")) } else { keys.join(" ") });
+        }
         Ok((chunks, json!({})))
     }
 
-    fn paste(&mut self, request: &Value) -> Result<(Vec<(Vec<u8>, Duration)>, Value), String> {
+    fn paste(&mut self, request: &Value) -> Result<(Vec<Chunk>, Value), String> {
         let text = text_param(request, "text").unwrap_or_default();
-        let bracketed = self.terminal.mode_get(2004).unwrap_or(false);
-        let mut bytes = Vec::new();
-        if bracketed {
-            bytes.extend(b"\x1b[200~");
-            bytes.extend(text.replace("\x1b[201~", "").as_bytes());
-            bytes.extend(b"\x1b[201~");
-        } else {
-            bytes.extend(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
-        }
-        self.show_caption(format!("paste {} chars", text.chars().count()));
-        Ok((vec![(bytes, KEY_GAP)], json!({ "bracketed": bracketed })))
+        let caption = Some(format!("paste {} chars", text.chars().count()));
+        Ok((vec![Chunk { input: Input::Paste(text), gap: KEY_GAP, caption }], json!({})))
     }
 
-    fn point(&mut self, request: &Value) -> Result<(f32, f32), String> {
+    fn point(&mut self, request: &Value, name: &str) -> Result<(f32, f32), String> {
         let x = param(request, "x").and_then(|v| v.as_f64());
         let y = param(request, "y").and_then(|v| v.as_f64());
         let (Some(x), Some(y)) = (x, y) else {
             // fixme: placeholder copy
-            return Err("mouse needs x and y".into());
+            return Err(format!("{name} needs x and y"));
         };
         let metrics = self.painter.metrics();
         let pad = self.painter.padding as f64;
@@ -701,14 +877,15 @@ impl Engine {
         Ok((x as f32, y as f32))
     }
 
-    fn mouse_op(&mut self, request: &Value) -> Result<(Vec<(Vec<u8>, Duration)>, Value), String> {
-        let action = text_param(request, "action").unwrap_or_else(|| "click".into());
-        let (x, y) = self.point(request)?;
-        let button = match text_param(request, "button").as_deref() {
+    fn mouse_button(request: &Value) -> ffi::GhosttyMouseButton {
+        match text_param(request, "button").as_deref() {
             Some("right") => ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_RIGHT,
             Some("middle") => ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_MIDDLE,
             _ => ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_LEFT,
-        };
+        }
+    }
+
+    fn mouse_mods(request: &Value) -> u16 {
         let mut mods = 0u16;
         if let Some(Value::Array(list)) = param(request, "mods") {
             for m in list.iter().filter_map(|v| v.as_str()) {
@@ -721,24 +898,61 @@ impl Engine {
                 } as u16;
             }
         }
-        self.pointer = Some((x, y));
-        self.version += 1;
+        mods
+    }
+
+    fn encode_mouse(&mut self, kind: ffi::GhosttyMouseAction, button: Option<ffi::GhosttyMouseButton>, mods: u16, (x, y): (f32, f32)) -> Result<Vec<u8>, String> {
         let metrics = self.painter.metrics();
         let pad = self.painter.padding as f32;
-        let grid = (self.config.cols as u32 * metrics.width, self.config.rows as u32 * metrics.height);
+        self.mouse.set_from_terminal(&self.terminal);
+        self.mouse.set_size(self.config.cols as u32 * metrics.width, self.config.rows as u32 * metrics.height, metrics.width, metrics.height);
+        let mut event = MouseEvent::new().map_err(|e| e.to_string())?;
+        event.set_action(kind);
+        match button {
+            Some(b) => event.set_button(b),
+            None => event.clear_button(),
+        }
+        event.set_mods(mods);
+        event.set_position((x - pad).max(0.0), (y - pad).max(0.0));
+        self.mouse.encode(&event).map_err(|e| e.to_string())
+    }
+
+    fn check_mouse_options(request: &Value) -> Result<(), String> {
+        if let Some(button) = param(request, "button").filter(|b| !matches!(b.as_str(), Some("left" | "right" | "middle"))) {
+            // fixme: placeholder copy
+            return Err(format!("unknown mouse button {button} (left, right, middle)"));
+        }
+        match param(request, "mods") {
+            None => {}
+            Some(Value::Array(list)) if list.iter().all(|m| matches!(m.as_str(), Some("shift" | "ctrl" | "control" | "alt" | "option" | "cmd" | "super"))) => {}
+            // fixme: placeholder copy
+            Some(mods) => return Err(format!("unknown mouse modifiers {mods} (a list of shift, ctrl, alt, cmd)")),
+        }
+        Ok(())
+    }
+
+    fn mouse_op(&mut self, request: &Value) -> Result<(Vec<Chunk>, Value), String> {
+        self.point(request, "mouse")?;
+        let action = text_param(request, "action").unwrap_or_else(|| "click".into());
+        if !MOUSE_ACTIONS.contains(&action.as_str()) {
+            return Err(unknown_mouse_action(&action));
+        }
+        Self::check_mouse_options(request)?;
+        bounded(request, "count", 1, 1, MAX_REPEAT as i64, "click count")?;
+        bounded(request, "deltaY", 3, -(MAX_REPEAT as i64), MAX_REPEAT as i64, "wheel deltaY")?;
+        Ok((vec![Chunk::new(Input::Mouse(request.clone()), KEY_GAP)], json!({})))
+    }
+
+    fn perform_mouse(&mut self, request: &Value) -> Result<(Vec<u8>, Value), String> {
+        let action = text_param(request, "action").unwrap_or_else(|| "click".into());
+        let (x, y) = self.point(request, "mouse")?;
+        let button = Self::mouse_button(request);
+        let mods = Self::mouse_mods(request);
+        self.pointer = Some((x, y));
+        self.version += 1;
         let mut bytes = Vec::new();
         let mut emit = |engine: &mut Engine, kind: ffi::GhosttyMouseAction, button: Option<ffi::GhosttyMouseButton>| -> Result<(), String> {
-            engine.mouse.set_from_terminal(&engine.terminal);
-            engine.mouse.set_size(grid.0, grid.1, metrics.width, metrics.height);
-            let mut event = MouseEvent::new().map_err(|e| e.to_string())?;
-            event.set_action(kind);
-            match button {
-                Some(b) => event.set_button(b),
-                None => event.clear_button(),
-            }
-            event.set_mods(mods);
-            event.set_position((x - pad).max(0.0), (y - pad).max(0.0));
-            bytes.extend(engine.mouse.encode(&event).map_err(|e| e.to_string())?);
+            bytes.extend(engine.encode_mouse(kind, button, mods, (x, y))?);
             Ok(())
         };
         let press = ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS;
@@ -755,7 +969,7 @@ impl Engine {
                 emit(self, release, Some(button))?;
             }
             "click" | "dblclick" => {
-                let clicks = if action == "dblclick" { 2 } else { param(request, "count").and_then(|v| v.as_u64()).unwrap_or(1) };
+                let clicks = if action == "dblclick" { 2 } else { bounded(request, "count", 1, 1, MAX_REPEAT as i64, "click count")? };
                 for _ in 0..clicks {
                     emit(self, press, Some(button))?;
                     emit(self, release, Some(button))?;
@@ -763,7 +977,7 @@ impl Engine {
                 self.ripple = Some((x, y, Instant::now()));
             }
             "wheel" => {
-                let delta = param(request, "deltaY").and_then(|v| v.as_i64()).unwrap_or(3);
+                let delta = bounded(request, "deltaY", 3, -(MAX_REPEAT as i64), MAX_REPEAT as i64, "wheel deltaY")?;
                 let tracking = self.terminal.mouse_tracking_enabled().unwrap_or(false);
                 let alt = self.terminal.active_screen().ok() == Some(ActiveScreen::Alternate);
                 if tracking {
@@ -780,16 +994,45 @@ impl Engine {
                     self.terminal.scroll_viewport_delta(delta as isize);
                 }
             }
-            // fixme: placeholder copy
-            other => return Err(format!("unknown mouse action \"{other}\" (move, down, up, click, dblclick, wheel)")),
+            other => return Err(unknown_mouse_action(other)),
         }
         let sent = !bytes.is_empty();
         let metrics = self.painter.metrics();
+        let pad = self.painter.padding as f32;
         let col = ((x - pad).max(0.0) / metrics.width as f32) as u32;
         let row = ((y - pad).max(0.0) / metrics.height as f32) as u32;
         let value = json!({ "sent": sent, "col": col, "row": row, "mouseTracking": self.terminal.mouse_tracking_enabled().unwrap_or(false) });
         self.presented();
-        Ok((vec![(bytes, KEY_GAP)], value))
+        Ok((bytes, value))
+    }
+
+    fn drag(&mut self, request: &Value) -> Result<(Vec<Chunk>, Value), String> {
+        let steps = match request.get("steps") {
+            None => 5,
+            // fixme: placeholder copy
+            Some(v) => v.as_u64().filter(|s| (1..=MAX_DRAG_STEPS).contains(s)).ok_or_else(|| format!("drag steps must be a whole number from 1 to {MAX_DRAG_STEPS}, got {v}"))?,
+        };
+        let duration = match request.get("duration") {
+            None => 0.0,
+            // fixme: placeholder copy
+            Some(v) => v.as_f64().filter(|d| (0.0..=MAX_DRAG_DURATION_MS).contains(d)).ok_or_else(|| format!("drag duration must be from 0 to {MAX_DRAG_DURATION_MS} milliseconds (10 minutes), got {v}"))?,
+        };
+        let (Some(from), Some(to)) = (param(request, "from"), param(request, "to")) else {
+            // fixme: placeholder copy
+            return Err("drag needs from and to points".into());
+        };
+        let (from, to) = (self.point(from, "drag from")?, self.point(to, "drag to")?);
+        Self::check_mouse_options(request)?;
+        let (button, mods) = (param(request, "button").cloned(), param(request, "mods").cloned());
+        let schedule = drag_schedule(steps, duration);
+        let event = |action: &str, (x, y): (f32, f32), gap| Chunk::new(Input::Mouse(json!({ "action": action, "x": x, "y": y, "button": button, "mods": mods })), gap);
+        let mut chunks = vec![event("down", from, schedule[0])];
+        for (i, gap) in (1..=steps).zip(&schedule[1..]) {
+            let t = i as f32 / steps as f32;
+            chunks.push(event("move", (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t), *gap));
+        }
+        chunks.push(event("up", to, KEY_GAP));
+        Ok((chunks, json!({})))
     }
 
     fn resize(&mut self, request: &Value) -> Result<Value, String> {
@@ -1490,20 +1733,51 @@ fn pixels_json(x: u32, y: u32, width: u32, height: u32, rgba: &[u8]) -> Value {
     json!({ "x": x, "y": y, "width": width, "height": height, "rgba": base64::engine::general_purpose::STANDARD.encode(rgba) })
 }
 
+const SIGNALS: [(i32, &str); 29] = [
+    (libc::SIGHUP, "SIGHUP"),
+    (libc::SIGINT, "SIGINT"),
+    (libc::SIGQUIT, "SIGQUIT"),
+    (libc::SIGILL, "SIGILL"),
+    (libc::SIGTRAP, "SIGTRAP"),
+    (libc::SIGABRT, "SIGABRT"),
+    (libc::SIGBUS, "SIGBUS"),
+    (libc::SIGFPE, "SIGFPE"),
+    (libc::SIGKILL, "SIGKILL"),
+    (libc::SIGUSR1, "SIGUSR1"),
+    (libc::SIGSEGV, "SIGSEGV"),
+    (libc::SIGUSR2, "SIGUSR2"),
+    (libc::SIGPIPE, "SIGPIPE"),
+    (libc::SIGALRM, "SIGALRM"),
+    (libc::SIGTERM, "SIGTERM"),
+    (libc::SIGCHLD, "SIGCHLD"),
+    (libc::SIGCONT, "SIGCONT"),
+    (libc::SIGSTOP, "SIGSTOP"),
+    (libc::SIGTSTP, "SIGTSTP"),
+    (libc::SIGTTIN, "SIGTTIN"),
+    (libc::SIGTTOU, "SIGTTOU"),
+    (libc::SIGURG, "SIGURG"),
+    (libc::SIGXCPU, "SIGXCPU"),
+    (libc::SIGXFSZ, "SIGXFSZ"),
+    (libc::SIGVTALRM, "SIGVTALRM"),
+    (libc::SIGPROF, "SIGPROF"),
+    (libc::SIGWINCH, "SIGWINCH"),
+    (libc::SIGIO, "SIGIO"),
+    (libc::SIGSYS, "SIGSYS"),
+];
+
+fn strsignal(number: i32) -> Option<String> {
+    let text = unsafe { libc::strsignal(number) };
+    (!text.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned())
+}
+
+// portable-pty reports a signal as this libc's strsignal() text ("Interrupt" on glibc, "Interrupt: 2" on macOS), or "Signal 2".
 fn signal_name(text: &str) -> String {
-    let number = text.rsplit(|c: char| !c.is_ascii_digit()).find(|part| !part.is_empty()).and_then(|n| n.parse::<i32>().ok());
-    let name = match number {
-        Some(1) => "SIGHUP",
-        Some(2) => "SIGINT",
-        Some(3) => "SIGQUIT",
-        Some(6) => "SIGABRT",
-        Some(9) => "SIGKILL",
-        Some(11) => "SIGSEGV",
-        Some(13) => "SIGPIPE",
-        Some(15) => "SIGTERM",
-        _ => return text.to_string(),
+    let described = SIGNALS.iter().find(|(number, _)| strsignal(*number).as_deref() == Some(text));
+    let numbered = || {
+        let number = text.strip_prefix("Signal ")?.trim().parse::<i32>().ok()?;
+        SIGNALS.iter().find(|(n, _)| *n == number)
     };
-    name.to_string()
+    described.or_else(numbered).map_or_else(|| text.to_string(), |(_, name)| name.to_string())
 }
 
 fn decode_png(bytes: &[u8]) -> Option<Vec<u8>> {
@@ -1812,5 +2086,227 @@ mod tests {
         let capture = engine.stop_capture().unwrap()["capture"].clone();
         let empty = engine.captured_pixels(&json!({ "capture": capture, "index": 0 })).unwrap();
         assert_eq!((empty["width"].as_u64(), empty["height"].as_u64(), empty["rgba"].as_str()), (Some(0), Some(0), Some("")));
+    }
+
+    fn ms(durations: impl IntoIterator<Item = Duration>) -> Vec<f64> {
+        durations.into_iter().map(|d| (d.as_secs_f64() * 1000.0 * 100.0).round() / 100.0).collect()
+    }
+
+    #[test]
+    fn a_drag_spreads_its_moves_over_the_duration_and_replies_after_the_release() {
+        assert_eq!(ms(drag_schedule(4, 100.0)), [25.0, 25.0, 25.0, 25.0, 5.0]);
+        assert_eq!(ms(drag_schedule(3, 0.0)), [5.0, 5.0, 5.0, 5.0]);
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":0,"y":0,"unit":"cell"},"to":{"x":8,"y":2,"unit":"cell"},"steps":4,"duration":100}"#);
+        let (from, to) = (engine.point(&json!({ "x": 0, "y": 0, "unit": "cell" }), "from").unwrap(), engine.point(&json!({ "x": 8, "y": 2, "unit": "cell" }), "to").unwrap());
+        assert_eq!((engine.pointer, engine.held.is_some()), (Some(from), true));
+        let first = engine.inputs.front().unwrap().at;
+        assert_eq!(ms(engine.inputs.iter().map(|q| q.at - first)), [0.0, 25.0, 50.0, 75.0, 80.0]);
+        engine.tick(first + Duration::from_millis(50));
+        assert!(replies.take().is_empty());
+        assert_eq!(engine.inputs.len(), 2);
+        assert!(engine.pointer.unwrap().0 > from.0 && engine.pointer.unwrap().0 < to.0);
+        engine.tick(first + Duration::from_millis(80));
+        let reply = replies.take();
+        assert_eq!((reply[0]["id"].as_u64(), reply[0]["ok"].as_bool()), (Some(1), Some(true)));
+        assert_eq!((engine.pointer, engine.held), (Some(to), None));
+    }
+
+    #[test]
+    fn a_drag_with_bad_steps_duration_or_points_is_an_error() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        let bad = [r#""steps":0"#, r#""steps":2.5"#, r#""steps":10001"#, r#""steps":1e10"#, r#""duration":-1"#, r#""duration":"fast""#, r#""duration":600001"#, r#""duration":1e300"#];
+        for (id, extra) in bad.iter().enumerate() {
+            engine.request(7, &format!(r#"{{"id":{id},"op":"drag","from":{{"x":1,"y":1}},"to":{{"x":5,"y":5}},{extra}}}"#));
+        }
+        engine.request(7, r#"{"id":99,"op":"drag","from":{"x":1,"y":1}}"#);
+        let errors: Vec<String> = replies.take().iter().map(|r| r["error"].as_str().unwrap().to_string()).collect();
+        assert_eq!(errors.len(), 9);
+        assert!(errors[..4].iter().all(|e| e.contains("steps must be a whole number from 1 to 10000")), "{errors:?}");
+        assert!(errors[4..8].iter().all(|e| e.contains("duration must be from 0 to 600000")), "{errors:?}");
+        assert!(errors[8].contains("from and to"), "{errors:?}");
+        assert!(engine.inputs.is_empty());
+    }
+
+    #[test]
+    fn the_longest_drag_is_scheduled_and_input_too_far_out_is_an_error() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":1,"y":1},"to":{"x":5,"y":5},"steps":10000,"duration":600000}"#);
+        assert_eq!(engine.inputs.len(), 10001);
+        engine.inputs.clear();
+        engine.input_ready = Instant::now();
+        let pending = Pending { client: 7, id: json!(2), value: json!({}), op: "type".into(), started: Instant::now(), args: None };
+        engine.enqueue(vec![Chunk::new(Input::Text("a".into()), Duration::MAX), Chunk::new(Input::Text("b".into()), Duration::MAX)], pending);
+        let reply = replies.take();
+        assert!(reply[0]["error"].as_str().unwrap().contains("too long"), "{reply:?}");
+        assert!(engine.inputs.is_empty());
+    }
+
+    #[test]
+    fn queued_input_options_are_bounded() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        let bad = [
+            (r#"{"op":"type","text":"ab","delay":600001}"#, "type delay must be a whole number from 0 to 600000"),
+            (r#"{"op":"type","text":"ab","delay":null}"#, "type delay"),
+            (r#"{"op":"press","keys":["a"],"count":1001}"#, "press count must be a whole number from 1 to 1000"),
+            (r#"{"op":"mouse","action":"click","x":1,"y":1,"count":1001}"#, "click count must be a whole number from 1 to 1000"),
+            (r#"{"op":"mouse","action":"click","x":1,"y":1,"count":0}"#, "click count"),
+            (r#"{"op":"mouse","action":"wheel","x":1,"y":1,"deltaY":-1001}"#, "wheel deltaY must be a whole number from -1000 to 1000"),
+            (r#"{"op":"mouse","action":"wheel","x":1,"y":1,"deltaY":1.5}"#, "wheel deltaY"),
+            (r#"{"op":"mouse","action":"click","x":1,"y":1,"button":"thumb"}"#, "unknown mouse button \"thumb\""),
+            (r#"{"op":"mouse","action":"click","x":1,"y":1,"mods":["hyper"]}"#, "unknown mouse modifiers"),
+            (r#"{"op":"drag","from":{"x":1,"y":1},"to":{"x":5,"y":5},"mods":"shift"}"#, "unknown mouse modifiers"),
+        ];
+        for (request, _) in bad {
+            engine.request(7, request);
+        }
+        let errors: Vec<String> = replies.take().iter().map(|r| r["error"].as_str().unwrap_or("").to_string()).collect();
+        for ((request, expected), error) in bad.iter().zip(&errors) {
+            assert!(error.contains(expected), "{request}: {error}");
+        }
+        assert_eq!(errors.len(), bad.len());
+        assert!(engine.inputs.is_empty());
+    }
+
+    #[test]
+    fn input_after_a_bare_escape_waits_and_unambiguous_escapes_do_not() {
+        let mut engine = engine();
+        let before = Instant::now();
+        engine.request(7, r#"{"id":1,"op":"type","text":"\u001ba","delay":1}"#);
+        assert!(engine.inputs.front().unwrap().at >= before + ESCAPE_GAP);
+        assert!(engine.input_ready >= before + ESCAPE_GAP);
+        engine.inputs.clear();
+        engine.input_ready = Instant::now();
+        engine.request(7, r#"{"id":2,"op":"press","keys":["Escape"]}"#);
+        assert!(engine.input_ready >= before + ESCAPE_GAP);
+        engine.input_ready = Instant::now();
+        output(&mut engine, "\x1b[>1u");
+        let before = Instant::now();
+        engine.request(7, r#"{"id":3,"op":"press","keys":["Escape","a"]}"#);
+        assert!(engine.inputs.front().unwrap().at < before + Duration::from_millis(30));
+    }
+
+    #[test]
+    fn a_chunk_that_fails_to_encode_drops_the_rest_of_its_request() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        let event = |action: &str, gap| Chunk::new(Input::Mouse(json!({ "action": action, "x": 1, "y": 1 })), gap);
+        let pending = Pending { client: 7, id: json!(1), value: json!({}), op: "drag".into(), started: Instant::now(), args: None };
+        let second = Duration::from_secs(1);
+        engine.enqueue(vec![event("down", second), event("bogus", second), Chunk::new(Input::Text("x".into()), second), event("up", KEY_GAP)], pending);
+        engine.request(7, r#"{"id":2,"op":"type","text":"later"}"#);
+        assert!(engine.held.is_some() && id_replies(&replies).is_empty());
+        engine.tick(Instant::now() + Duration::from_millis(1100));
+        let reply = id_replies(&replies);
+        assert_eq!(reply.len(), 1);
+        assert!(reply[0]["error"].as_str().unwrap().contains("\"bogus\""), "{reply:?}");
+        assert_eq!(engine.inputs.len(), 1, "only the later type is left");
+        assert!(engine.held.is_none());
+    }
+
+    fn exit(engine: &mut Engine) {
+        engine.handle(Event::Exited(Some(3), None));
+        engine.handle(Event::OutputEnd);
+        engine.tick(Instant::now());
+    }
+
+    fn id_replies(replies: &Replies) -> Vec<Value> {
+        replies.take().into_iter().filter(|r| r.get("id").is_some()).collect()
+    }
+
+    #[test]
+    fn on_exit_queued_input_is_dropped_and_only_requests_that_sent_nothing_fail() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":1,"y":1},"to":{"x":50,"y":20},"steps":4,"duration":1000}"#);
+        engine.request(7, r#"{"id":2,"op":"type","text":"abc","delay":100}"#);
+        assert!(engine.held.is_some());
+        exit(&mut engine);
+        let replies_now = id_replies(&replies);
+        assert_eq!(replies_now.len(), 2);
+        assert_eq!((replies_now[0]["id"].as_u64(), replies_now[0]["ok"].as_bool()), (Some(1), Some(true)));
+        assert_eq!((replies_now[1]["id"].as_u64(), replies_now[1]["ok"].as_bool()), (Some(2), Some(false)));
+        assert!(replies_now[1]["error"].as_str().unwrap().contains("has exited (code 3)"));
+        assert!(engine.inputs.is_empty());
+        assert!(engine.held.is_none());
+        engine.request(7, r#"{"id":3,"op":"drag","from":{"x":1,"y":1},"to":{"x":50,"y":20}}"#);
+        assert!(id_replies(&replies)[0]["error"].as_str().unwrap().contains("has exited"));
+    }
+
+    #[test]
+    fn a_mouse_request_behind_a_drag_changes_the_pointer_when_it_is_written() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":10,"y":10},"to":{"x":50,"y":20},"steps":2,"duration":100}"#);
+        engine.request(7, r#"{"id":2,"op":"mouse","action":"click","x":200,"y":30}"#);
+        assert_eq!(engine.pointer, Some((10.0, 10.0)));
+        assert!(engine.held.is_some());
+        engine.tick(Instant::now() + Duration::from_millis(200));
+        let reply = id_replies(&replies);
+        assert_eq!(reply.len(), 2);
+        assert_eq!((reply[1]["ok"].as_bool(), reply[1]["sent"].as_bool(), reply[1]["mouseTracking"].as_bool()), (Some(true), Some(false), Some(false)));
+        assert_eq!((engine.pointer, engine.held), (Some((200.0, 30.0)), None));
+    }
+
+    #[test]
+    fn queued_input_is_encoded_and_captioned_when_it_is_written() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":1,"y":1},"to":{"x":50,"y":20},"steps":2,"duration":100}"#);
+        engine.request(7, r#"{"id":2,"op":"paste","text":"hi"}"#);
+        assert!(engine.caption.is_none());
+        output(&mut engine, "\x1b[?2004h");
+        engine.tick(Instant::now() + Duration::from_millis(200));
+        let reply = id_replies(&replies);
+        assert_eq!((reply[1]["id"].as_u64(), reply[1]["bracketed"].as_bool()), (Some(2), Some(true)));
+        assert_eq!(engine.caption.as_ref().map(|(c, _)| c.as_str()), Some("paste 2 chars"));
+    }
+
+    #[test]
+    fn a_queued_request_is_profiled_until_its_last_chunk_is_written() {
+        let mut engine = engine();
+        let path = std::env::temp_dir().join(format!("testingterm-drag-profile-{}.json", std::process::id()));
+        engine.request(7, &json!({ "id": 0, "op": "profile", "action": "start", "path": path }).to_string());
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":1,"y":1},"to":{"x":50,"y":20},"steps":4,"duration":400}"#);
+        engine.tick(Instant::now() + Duration::from_millis(500));
+        engine.request(7, r#"{"id":2,"op":"profile","action":"stop"}"#);
+        let trace: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let drag = trace["traceEvents"].as_array().unwrap().iter().find(|e| e["name"] == "drag").unwrap().clone();
+        assert!(drag["dur"].as_f64().unwrap() >= 400_000.0, "{drag}");
+    }
+
+    #[test]
+    fn drag_point_errors_say_which_point() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":1},"to":{"x":5,"y":5}}"#);
+        engine.request(7, r#"{"id":2,"op":"drag","from":{"x":1,"y":1},"to":{"y":5}}"#);
+        engine.request(7, r#"{"id":3,"op":"drag","from":{"x":1,"y":1},"to":{"x":5,"y":5},"steps":null}"#);
+        engine.request(7, r#"{"id":4,"op":"drag","from":{"x":1,"y":1},"to":{"x":5,"y":5},"duration":null}"#);
+        let errors: Vec<String> = id_replies(&replies).iter().map(|r| r["error"].as_str().unwrap().to_string()).collect();
+        assert_eq!(errors[0], "drag from needs x and y");
+        assert_eq!(errors[1], "drag to needs x and y");
+        assert!(errors[2].contains("steps") && errors[2].contains("null"), "{errors:?}");
+        assert!(errors[3].contains("duration") && errors[3].contains("null"), "{errors:?}");
+    }
+
+    #[test]
+    fn exit_signals_are_reported_by_their_sig_name() {
+        for (number, name) in SIGNALS {
+            assert_eq!(signal_name(&strsignal(number).unwrap()), name, "signal {number}");
+            assert_eq!(signal_name(&format!("Signal {number}")), name);
+        }
+        assert_eq!(signal_name("Signal 200"), "Signal 200");
+        #[cfg(target_os = "linux")]
+        for (glibc, name) in [("Hangup", "SIGHUP"), ("Interrupt", "SIGINT"), ("Quit", "SIGQUIT"), ("Aborted", "SIGABRT"), ("Killed", "SIGKILL"), ("Segmentation fault", "SIGSEGV"), ("Broken pipe", "SIGPIPE"), ("Terminated", "SIGTERM")] {
+            assert_eq!(signal_name(glibc), name);
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(signal_name("Interrupt: 2"), "SIGINT");
     }
 }

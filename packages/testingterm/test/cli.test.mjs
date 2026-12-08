@@ -257,3 +257,18 @@ test("frames start and stop print every frame", () => {
     tt("close", "--id", id);
   }
 });
+
+test("drag spreads its moves over --duration", () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "drag.mjs");
+  const id = tt("new", "--size", "100x6", "--", "node", fixture).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "drag me");
+    tt("drag", "--cell", "2", "2", "60", "4", "--steps", "8", "--duration", "200");
+    tt("wait", "--text", "moves 8");
+    const took = Number(tt("screen").match(/took (\d+)/)[1]);
+    assert.ok(took >= 190 && took < 500, `took ${took}ms`);
+    assert.equal(ttStatus("drag", "2", "2", "6", "4", "--steps", "0").status, 1);
+  } finally {
+    tt("close", "--id", id);
+  }
+});
