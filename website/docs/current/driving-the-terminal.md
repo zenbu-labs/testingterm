@@ -75,7 +75,8 @@ await term.resize(120, 40);
 await term.setFontSize(9);
 await term.signal("SIGINT");
 await term.focus(false);
+await term.setVisible(false);
 await term.scroll(-10);
 ```
 
-`resize` sends the program `SIGWINCH`. `setFontSize` zooms like cmd+plus/minus: the window keeps its pixel size, the cells get smaller or bigger, and the grid is recomputed to fit, so the program gets `SIGWINCH` with new cols/rows and a new cell pixel size (`TIOCGWINSZ`, `CSI 14t`/`16t`). Pixel-drawing programs like kitty graphics apps take a different path for that than for a resize. It returns `{ cols, rows, cellWidth, cellHeight }`. `focus` reports focus changes to programs that asked for them. `scroll` moves the terminal's own view into history and only changes what screenshots show.
+`resize` sends the program `SIGWINCH`. `setFontSize` zooms like cmd+plus/minus: the window keeps its pixel size, the cells get smaller or bigger, and the grid is recomputed to fit, so the program gets `SIGWINCH` with new cols/rows and a new cell pixel size (`TIOCGWINSZ`, `CSI 14t`/`16t`). Pixel-drawing programs like kitty graphics apps take a different path for that than for a resize. It returns `{ cols, rows, cellWidth, cellHeight }`. `focus` reports focus changes to programs that asked for them. `setVisible` hides or shows the terminal, like switching to another tab and back: programs that turned on visibility reports (mode 2033) get `CSI ? 999 ; 2 n` when it is hidden and `CSI ? 999 ; 1 n` when it is shown again, and `CSI ? 998 n` queries answer with the current state. Nothing is sent when the state doesn't change. `launch({ visible: false })` starts hidden, so the report a program gets when it turns the mode on already says hidden. Hiding only changes the reports: rendering, screenshots, recordings and focus stay the same, so call `focus(false)` too to imitate a background tab. `scroll` moves the terminal's own view into history and only changes what screenshots show.

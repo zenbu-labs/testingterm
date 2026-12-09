@@ -17,7 +17,7 @@ description: Every testingterm command.
 
 | Command | Description |
 | --- | --- |
-| `new [options] [-- command]` | Start a terminal and print its id. Options include `--capabilities`, `--term` and `--xtversion <reply>` (its answer to XTVERSION, `""` for none); see [capabilities](capabilities) |
+| `new [options] [-- command]` | Start a terminal and print its id. Options include `--hidden` (start hidden, see `visibility`), `--capabilities`, `--term` and `--xtversion <reply>` (its answer to XTVERSION, `""` for none); see [capabilities](capabilities) |
 | `ls` | List running terminals |
 | `close [--all]` | Close a terminal, finishing any video or profile |
 | `resume` | Close a terminal like a terminal quits and start the program's OSC 7577 resume command in a new one (`new --enable program-resume`) |
@@ -44,6 +44,7 @@ description: Every testingterm command.
 | `move`, `drag`, `wheel` | Mouse movement; `drag --steps <n> --duration <ms>` spreads the moves evenly over that time (5ms apart without it) |
 | `resize <cols> <rows>` | Resize |
 | `font-size <points> [--json]` | Zoom like cmd+plus/minus: the window keeps its pixel size, the cells change size and the grid is recomputed; prints the new grid and cell size |
+| `visibility <visible\|hidden>` | Show or hide the terminal: programs with visibility reports on (mode 2033) are told when it changes; rendering and screenshots stay the same |
 | `signal <signal>` | Send a signal |
 | `theme <name>` | Switch theme |
 | `wait <condition>` | `--text`, `--regex`, `--gone`, `--idle`, `--stable`, `--title`, `--exit` |

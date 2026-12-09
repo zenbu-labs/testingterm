@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.15
+
+- `term.setVisible(false)` hides the terminal for programs that use visibility reports (mode 2033): they get `CSI ? 999 ; 2 n`, and `CSI ? 999 ; 1 n` again on `setVisible(true)`. Every visibility answer follows it: the report sent when the program turns the mode on, `CSI ? 998 n` queries, and change reports, which go out only while the mode is on and the state changed. `launch({ visible: false })` starts hidden, like a background tab that was never shown. Hiding only changes the reports; rendering, screenshots, recordings and focus stay the same. `info()` reports `visible` and `screen()` has `visibilityReports`. CLI: `testingterm visibility <visible|hidden>` and `testingterm new --hidden`.
+
 ## 0.0.14
 
 - `term.setFontSize(points)` changes the font size mid-session like cmd+plus/minus: the window keeps its pixel size, the cells get bigger or smaller, and the grid is recomputed to fit, with the leftover pixels as margin. The program gets `SIGWINCH` with the new cols/rows and cell pixel size (`TIOCGWINSZ`, `CSI 14t`/`16t`), so pixel-drawing programs run their zoom path, which `resize()` never did since it keeps the cell size. Screenshots, `pixels()`, videos and the headed window keep their size; clicks, `find()` and kitty graphics use the new cells, and a click in the margin lands on the nearest cell. It returns `{ cols, rows, cellWidth, cellHeight }` and takes 4 to 96 points (the launch font size is 13 unless set). `launch({ fontSize })` and the size synced from Ghostty are checked against the same range. A later `resize()` sizes the window to the grid again. CLI: `testingterm font-size <points> [--json]`.

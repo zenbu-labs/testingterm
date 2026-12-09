@@ -78,6 +78,49 @@ test("resizes and the program sees it", async () => {
   await term.close();
 });
 
+const visibility = (...args) => ["node", path.join(fixtures, "visibility.mjs"), ...args];
+
+test("setVisible(false) and (true) send hidden then visible reports, once per change", async () => {
+  const term = launch(visibility(), { artifacts: out, cols: 40, rows: 10 });
+  await expect(term).toHaveText("1: visible");
+  assert.equal((await term.screen()).visibilityReports, true);
+  assert.equal((await term.info()).visible, true);
+  await term.setVisible(false);
+  await expect(term).toHaveText("2: HIDDEN");
+  await term.setVisible(false);
+  assert.equal((await term.info()).visible, false);
+  await term.type("q");
+  await expect(term).toHaveText("3: HIDDEN");
+  await term.setVisible(true);
+  await expect(term).toHaveText("4: visible");
+  await term.type("q");
+  await expect(term).toHaveText("5: visible");
+  assert.doesNotMatch(await term.text(), /6:/);
+  await assert.rejects(term.setVisible("no"), /true or false/);
+  await term.close();
+});
+
+test("launch({ visible: false }) starts hidden and a program without mode 2033 gets no reports", async () => {
+  const hidden = launch(visibility(), { artifacts: out, cols: 40, rows: 10, visible: false });
+  await expect(hidden).toHaveText("1: HIDDEN");
+  assert.equal((await hidden.info()).visible, false);
+  await hidden.setVisible(true);
+  await expect(hidden).toHaveText("2: visible");
+  await hidden.close();
+
+  const off = launch(visibility("--off"), { artifacts: out, cols: 40, rows: 10 });
+  await expect(off).toHaveText("ready");
+  assert.equal((await off.screen()).visibilityReports, false);
+  await off.setVisible(false);
+  await off.setVisible(true);
+  await off.type("x");
+  await expect(off).toHaveText("other: x");
+  assert.doesNotMatch(await off.text(), /\d: /);
+  await off.type("q");
+  await expect(off).toHaveText("1: visible");
+  await off.close();
+});
+
 test("setFontSize zooms like cmd+minus: same window, smaller cells, more cols and rows", async () => {
   const report = async (n) => {
     await term.waitForText(`#${n} `);

@@ -44,6 +44,7 @@ With one terminal running, commands use it. With several, pass `--id <id>`; `tes
 | `move`, `drag`, `wheel` | `testingterm drag 10 4 30 4 --cell` |
 | `resize` | `testingterm resize 120 40` |
 | `font-size` | `testingterm font-size 9` |
+| `visibility` | `testingterm visibility hidden` |
 | `signal` | `testingterm signal SIGINT` |
 | `theme` | `testingterm theme Dracula` |
 

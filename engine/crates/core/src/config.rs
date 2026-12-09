@@ -189,6 +189,7 @@ pub struct Config {
     pub keep_alive: bool,
     pub cursor: bool,
     pub title: Option<String>,
+    pub visible: bool,
     pub capabilities: crate::filter::Capabilities,
 }
 
@@ -215,6 +216,7 @@ impl Default for Config {
             keep_alive: false,
             cursor: true,
             title: None,
+            visible: true,
             capabilities: Default::default(),
         }
     }
