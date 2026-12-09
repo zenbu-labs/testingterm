@@ -63,6 +63,8 @@ Options:
   --record [file]       Record a video from the start
   --profile [file]      Record a profile from the start
   --isolate             Give the program a fresh, empty HOME
+  --hidden              Start hidden, like a background tab that was never
+                        shown (see testingterm visibility)
   --capabilities <preset>
                         Imitate another terminal: full, xterm, apple-terminal,
                         tmux, basic, dumb (default full)
@@ -375,6 +377,23 @@ Options:
 Examples:
   testingterm font-size 9
   testingterm font-size 20 --json
+`,
+  },
+  visibility: {
+    summary: "Show or hide the terminal for programs that watch visibility",
+    usage: "testingterm visibility [--id <id>] <visible|hidden>",
+    body: `
+Sets whether the terminal is visible, like switching to another tab and
+back. Programs that asked for visibility reports (mode 2033) get
+CSI ? 999 ; 2 n when it becomes hidden and CSI ? 999 ; 1 n when it is shown
+again, and CSI ? 998 n queries answer with it. Nothing is sent when the
+state doesn't change. Only the reports change: rendering, screenshots,
+recordings and focus stay the same. Start a terminal hidden with
+testingterm new --hidden.
+
+Examples:
+  testingterm visibility hidden
+  testingterm visibility visible
 `,
   },
   signal: {

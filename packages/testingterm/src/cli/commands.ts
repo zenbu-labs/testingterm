@@ -122,6 +122,7 @@ async function newCommand(args: Args): Promise<number> {
   const record = args.optional("--record");
   const profile = args.optional("--profile");
   const isolate = args.flag("--isolate");
+  const hidden = args.flag("--hidden");
   const capabilities = capabilitiesFrom(args);
   const json = args.flag("--json");
   args.positional();
@@ -153,6 +154,7 @@ async function newCommand(args: Args): Promise<number> {
     keepAlive: true,
     cursor: true,
     title: name ? `testingterm — ${name}` : undefined,
+    visible: !hidden,
     capabilities,
   };
   const label = command.length ? (command[0] === "/bin/sh" ? command[2].split(/\s+/)[0] : path.basename(command[0])) : "shell";
@@ -579,6 +581,14 @@ async function fontSizeCommand(args: Args): Promise<number> {
   return 0;
 }
 
+async function visibilityCommand(args: Args): Promise<number> {
+  const [state, extra] = args.positional();
+  // fixme: placeholder copy
+  if ((state !== "visible" && state !== "hidden") || extra !== undefined) throw new UsageError("needs visible or hidden");
+  await call(args, "visibility", { visible: state === "visible" });
+  return 0;
+}
+
 async function signalCommand(args: Args): Promise<number> {
   const [signal] = args.positional();
   // fixme: placeholder copy
@@ -707,6 +717,7 @@ export const COMMANDS: Record<string, Handler> = {
   profile: profileCommand,
   resize: resizeCommand,
   "font-size": fontSizeCommand,
+  visibility: visibilityCommand,
   signal: signalCommand,
   scroll: scrollCommand,
   close: closeCommand,

@@ -162,6 +162,9 @@ export interface LaunchOptions {
   // fixme: placeholder copy
   /** Draw the cursor in screenshots. Default: true. */
   cursor?: boolean;
+  // fixme: placeholder copy
+  /** Start hidden, like a background tab that was never shown: visibility reports (mode 2033) say hidden until `setVisible(true)`. Only the reports change; rendering, screenshots and focus don't. Default: true. */
+  visible?: boolean;
 }
 
 // fixme: placeholder copy
@@ -227,6 +230,9 @@ export interface Screen {
   // fixme: placeholder copy
   /** Kitty keyboard protocol flags the program enabled (0 when off). */
   kittyKeyboard: number;
+  // fixme: placeholder copy
+  /** Whether the program asked for visibility reports (mode 2033). */
+  visibilityReports: boolean;
   exited: boolean;
   exitCode: number | null;
   signal: string | null;

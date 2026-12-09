@@ -273,6 +273,24 @@ test("drag spreads its moves over --duration", () => {
   }
 });
 
+test("visibility hides and shows the terminal, and new --hidden starts hidden", () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "visibility.mjs");
+  const id = tt("new", "--hidden", "--", "node", fixture).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "1: HIDDEN");
+    assert.equal(JSON.parse(tt("info")).visible, false);
+    tt("visibility", "visible");
+    tt("wait", "--text", "2: visible");
+    tt("visibility", "hidden");
+    tt("wait", "--text", "3: HIDDEN");
+    assert.equal(JSON.parse(tt("info")).visible, false);
+    assert.match(ttStatus("visibility").stderr, /needs visible or hidden/);
+    assert.match(ttStatus("visibility", "shown").stderr, /needs visible or hidden/);
+  } finally {
+    tt("close", "--id", id);
+  }
+});
+
 test("font-size zooms and prints the new grid and cell size", () => {
   const id = tt("new", "--size", "80x12", "--", "node", path.join(import.meta.dirname, "fixtures", "zoom.mjs")).split("\n")[0].trim();
   try {

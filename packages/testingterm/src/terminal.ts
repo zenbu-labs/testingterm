@@ -192,6 +192,7 @@ export class Terminal {
       keepAlive: false,
       cursor: options.cursor ?? true,
       title: options.name ? `testingterm — ${options.name}` : undefined,
+      visible: options.visible ?? true,
       capabilities: this.capabilities,
     };
     const saved: Record<string, string | undefined> = {};
@@ -639,6 +640,14 @@ export class Terminal {
   /** Tell the program the terminal gained or lost focus (if it asked to know). */
   async focus(focused = true): Promise<void> {
     await this.act("focus", { focused }, focused ? "focus" : "blur");
+  }
+
+  // fixme: placeholder copy
+  /** Show or hide the terminal, like switching to another tab and back. Programs that asked for visibility reports (mode 2033) are told when it changes, and `CSI ? 998 n` answers with it. Only the reports change: rendering, screenshots, recordings and focus don't (call `focus(false)` too for a background tab). */
+  async setVisible(visible: boolean): Promise<void> {
+    // fixme: placeholder copy
+    if (typeof visible !== "boolean") throw new Error(`setVisible takes true or false, got ${visible}`);
+    await this.act("visibility", { visible }, visible ? "show" : "hide");
   }
 
   // fixme: placeholder copy

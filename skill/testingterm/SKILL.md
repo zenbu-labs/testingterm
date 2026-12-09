@@ -110,6 +110,10 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 - `term.setFontSize(9)` zooms like cmd+minus: same window pixel size, smaller
   cells, more cols/rows, SIGWINCH with the new cell pixels. CLI: `testingterm
   font-size <points>`.
+- `term.setVisible(false)` hides the terminal for programs that use visibility
+  reports (mode 2033); `launch({ visible: false })` starts hidden. Only the
+  reports change, not rendering or focus. CLI: `testingterm visibility
+  <visible|hidden>`, `new --hidden`.
 - Capabilities: test how a program behaves in other terminals with
   `capabilities: "apple-terminal"` (or `xterm`, `tmux`, `basic`, `dumb`) or
   individual features like `{ mouse: false, colors: 256, kittyKeyboard: false }`.

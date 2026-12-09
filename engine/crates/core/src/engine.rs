@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -95,6 +96,13 @@ const MAX_DELAY_MS: f64 = MAX_DRAG_DURATION_MS;
 const MAX_REPEAT: u64 = 1000;
 const MOUSE_ACTIONS: [&str; 6] = ["move", "down", "up", "click", "dblclick", "wheel"];
 
+const VISIBLE_REPORT: &[u8] = b"\x1b[?999;1n";
+const HIDDEN_REPORT: &[u8] = b"\x1b[?999;2n";
+
+fn visibility_report(visible: bool) -> &'static [u8] {
+    if visible { VISIBLE_REPORT } else { HIDDEN_REPORT }
+}
+
 const KEY_GAP: Duration = Duration::from_millis(5);
 const ESCAPE_GAP: Duration = Duration::from_millis(60);
 
@@ -105,6 +113,7 @@ pub struct Engine {
     reader: Reader,
     painter: Painter,
     pty: Pty,
+    visible: Arc<AtomicBool>,
     keys: KeyEncoder,
     mouse: MouseEncoder,
     clients: HashMap<ClientId, Box<dyn Write + Send>>,
@@ -258,8 +267,12 @@ impl Engine {
             let _ = terminal.mode_set(2027, false);
         }
         let writer = pty.writer.clone();
+        let visible = Arc::new(AtomicBool::new(config.visible));
+        let reported = visible.clone();
         terminal
             .set_write_pty_callback(move |bytes| {
+                // libghostty answers mode 2033 and CSI ? 998 n as always visible; swap in the state set_visible keeps.
+                let bytes = if bytes == VISIBLE_REPORT { visibility_report(reported.load(Ordering::Relaxed)) } else { bytes };
                 if let Ok(mut w) = writer.lock() {
                     let _ = w.write_all(bytes);
                     let _ = w.flush();
@@ -281,6 +294,7 @@ impl Engine {
             },
             mouse: MouseEncoder::new().map_err(|e| e.to_string())?,
             pty,
+            visible,
             clients: HashMap::new(),
             waits: Vec::new(),
             inputs: std::collections::VecDeque::new(),
@@ -458,6 +472,7 @@ impl Engine {
                 }
                 Ok(json!({}))
             }
+            "visibility" => self.set_visible(&request),
             "signal" => self.pty.signal(&text_param(&request, "signal").unwrap_or_else(|| "INT".into())).map(|_| json!({})),
             "wait" => return self.start_wait(client, id, &request),
             "screenshot" => self.screenshot(&request),
@@ -561,6 +576,7 @@ impl Engine {
             "recording": self.recorder.as_ref().map(|r| r.path.clone()),
             "profiling": self.profile.as_ref().map(|p| p.path.clone()),
             "uptimeMs": self.started.elapsed().as_millis() as u64,
+            "visible": self.visible.load(Ordering::Relaxed),
         })
     }
 
@@ -571,6 +587,7 @@ impl Engine {
         let mouse = self.terminal.mouse_tracking_enabled().unwrap_or(false);
         let paste = self.terminal.mode_get(2004).unwrap_or(false);
         let kitty = self.terminal.kitty_keyboard_flags().unwrap_or(0);
+        let visibility = self.terminal.mode_get(2033).unwrap_or(false);
         let finished = self.finished();
         let exit = self.exit.clone();
         let version = self.version;
@@ -586,6 +603,7 @@ impl Engine {
             "mouseTracking": mouse,
             "bracketedPaste": paste,
             "kittyKeyboard": kitty,
+            "visibilityReports": visibility,
             "exited": finished,
             "exitCode": if finished { exit.as_ref().and_then(|e| e.0) } else { None },
             "signal": if finished { exit.as_ref().and_then(|e| e.1.clone()) } else { None },
@@ -1066,6 +1084,15 @@ impl Engine {
     }
 
     // A zoom keeps the window's pixel size and fits as many of the new cells as it can; the leftover is margin.
+    fn set_visible(&mut self, request: &Value) -> Result<Value, String> {
+        // fixme: placeholder copy
+        let visible = param(request, "visible").and_then(|v| v.as_bool()).ok_or("visibility needs visible: true or false")?;
+        if self.visible.swap(visible, Ordering::Relaxed) != visible && self.terminal.mode_get(2033).unwrap_or(false) {
+            self.pty.write(visibility_report(visible));
+        }
+        Ok(json!({}))
+    }
+
     fn set_font_size(&mut self, request: &Value) -> Result<Value, String> {
         let points = crate::config::font_size(param(request, "points").and_then(|v| v.as_f64()), request.get("points").unwrap_or(&Value::Null))?;
         let before = self.painter.metrics();
@@ -2205,6 +2232,88 @@ mod tests {
         let mut engine = engine();
         engine.set_font_size(&json!({ "points": 13.1 })).unwrap();
         assert_eq!(engine.info()["fontSize"], json!(13.1));
+    }
+
+    #[derive(Clone, Default)]
+    struct Sent(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Sent {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Sent {
+        fn to_program(engine: &Engine) -> Sent {
+            let sent = Sent::default();
+            *engine.pty.writer.lock().unwrap() = Box::new(sent.clone());
+            sent
+        }
+
+        fn take(&self) -> String {
+            String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap())).unwrap()
+        }
+    }
+
+    const VISIBLE: &str = "\x1b[?999;1n";
+    const HIDDEN: &str = "\x1b[?999;2n";
+
+    #[test]
+    fn visibility_reports_follow_set_visible_and_only_go_out_on_a_change_with_mode_2033_on() {
+        let mut engine = engine();
+        let sent = Sent::to_program(&engine);
+        let set = |engine: &mut Engine, visible: bool| engine.set_visible(&json!({ "visible": visible })).unwrap();
+
+        set(&mut engine, false);
+        assert_eq!(sent.take(), "", "mode 2033 is off");
+        assert_eq!(engine.info()["visible"], json!(false));
+        output(&mut engine, "\x1b[?998n");
+        assert_eq!(sent.take(), HIDDEN);
+        assert_eq!(engine.screen_json(&json!({}))["visibilityReports"], json!(false));
+
+        output(&mut engine, "\x1b[?2033h");
+        assert_eq!(sent.take(), HIDDEN);
+        assert_eq!(engine.screen_json(&json!({}))["visibilityReports"], json!(true));
+        set(&mut engine, false);
+        assert_eq!(sent.take(), "", "the state did not change");
+        set(&mut engine, true);
+        assert_eq!(sent.take(), VISIBLE);
+        set(&mut engine, true);
+        assert_eq!(sent.take(), "");
+        set(&mut engine, false);
+        assert_eq!(sent.take(), HIDDEN);
+        output(&mut engine, "\x1b[?2033h\x1b[?998n");
+        assert_eq!(sent.take(), format!("{HIDDEN}{HIDDEN}"));
+
+        output(&mut engine, "\x1b[?2033l");
+        set(&mut engine, true);
+        assert_eq!(sent.take(), "", "mode 2033 was turned off");
+        assert_eq!(engine.info()["visible"], json!(true));
+        output(&mut engine, "\x1b[?998n");
+        assert_eq!(sent.take(), VISIBLE);
+
+        for bad in [json!("false"), json!(0), Value::Null] {
+            assert!(engine.set_visible(&json!({ "visible": bad })).is_err());
+        }
+    }
+
+    #[test]
+    fn a_terminal_launched_hidden_reports_hidden_when_the_program_enables_reports() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::mem::forget(rx);
+        let config = Config { command: vec!["/bin/sleep".into(), "30".into()], visible: false, ..Config::default() };
+        let mut engine = Engine::new(config, Sender::new(tx, Arc::new(|| {}))).unwrap();
+        let sent = Sent::to_program(&engine);
+        assert_eq!(engine.info()["visible"], json!(false));
+        output(&mut engine, "\x1b[?2033h");
+        assert_eq!(sent.take(), HIDDEN);
+        engine.set_visible(&json!({ "visible": true })).unwrap();
+        assert_eq!(sent.take(), VISIBLE);
     }
 
     fn ms(durations: impl IntoIterator<Item = Duration>) -> Vec<f64> {
