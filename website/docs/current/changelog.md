@@ -4,6 +4,12 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.16
+
+- Profiles measure the program's whole process tree: the `program` counter track sums CPU and memory over the process testingterm started and all its descendants, found again at each 50ms sample, so a launcher whose work happens in a child (node starting Electron, for example) no longer shows ~0% while it's busy. A process that joins the tree late counts from when it joined, a reused pid counts as a new process, and children that finish between samples are counted through the process that waited for them, so a launcher running many short jobs doesn't look idle. Each process also gets its own counter track, named like `node (pid 4242)`, for up to 32 processes.
+- On macOS profiles also record `interrupt_wakeups_per_s`, `pkg_idle_wakeups_per_s` and, on Apple silicon with macOS 14 and later, `energy_mw` (milliwatts), for the tree and for each process. Linux has no such counters and leaves them out; Intel Macs leave out `energy_mw`.
+- The trace's `metadata.summary.program` has the averages over the profile (`cpu_percent`, `rss_mb`, `max_rss_mb`, the wakeup rates, `energy_mw`, `samples`), and `testingterm profile stop` prints them. Time after the program exited counts as zero usage.
+
 ## 0.0.15
 
 - `term.setVisible(false)` hides the terminal for programs that use visibility reports (mode 2033): they get `CSI ? 999 ; 2 n`, and `CSI ? 999 ; 1 n` again on `setVisible(true)`. Every visibility answer follows it: the report sent when the program turns the mode on, `CSI ? 998 n` queries, and change reports, which go out only while the mode is on and the state changed. `launch({ visible: false })` starts hidden, like a background tab that was never shown. Hiding only changes the reports; rendering, screenshots, recordings and focus stay the same. `info()` reports `visible` and `screen()` has `visibilityReports`. CLI: `testingterm visibility <visible|hidden>` and `testingterm new --hidden`.

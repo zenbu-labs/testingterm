@@ -368,6 +368,9 @@ impl Engine {
                     resume.owner_exited(pid as i32);
                 }
                 self.exited_at = Some(Instant::now());
+                if let Some(profile) = &mut self.profile {
+                    profile.program_exited();
+                }
                 self.exit = Some(match signal {
                     Some(signal) => (None, Some(signal_name(&signal))),
                     None => (code, None),
@@ -1648,14 +1651,18 @@ impl Engine {
                 }
                 // fixme: placeholder copy
                 let path = text_param(request, "path").ok_or("profile start needs a path")?;
-                self.profile = Some(Profile::start(&path, self.pty.pid));
+                let mut profile = Profile::start(&path, self.pty.pid);
+                if self.exited_at.is_some() {
+                    profile.program_exited();
+                }
+                self.profile = Some(profile);
                 Ok(json!({ "path": path }))
             }
             Some("stop") => {
                 // fixme: placeholder copy
                 let profile = self.profile.take().ok_or("not profiling")?;
-                let path = profile.finish(json!({ "cols": self.config.cols, "rows": self.config.rows }))?;
-                Ok(json!({ "path": path }))
+                let (path, summary) = profile.finish(json!({ "cols": self.config.cols, "rows": self.config.rows }))?;
+                Ok(json!({ "path": path, "summary": summary }))
             }
             // fixme: placeholder copy
             _ => Err("profile needs action start or stop".into()),
@@ -1688,7 +1695,7 @@ impl Engine {
             }
         }
         if let Some(profile) = self.profile.take() {
-            if let Ok(path) = profile.finish(json!({})) {
+            if let Ok((path, _)) = profile.finish(json!({})) {
                 summary["profile"] = json!(path);
             }
         }

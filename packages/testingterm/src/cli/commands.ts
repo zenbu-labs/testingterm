@@ -546,9 +546,11 @@ async function profileCommand(args: Args): Promise<number> {
       // fixme: placeholder copy
       print(`profiling to ${target} (testingterm profile stop to finish)`);
     } else if (action === "stop") {
-      const reply = await connection.request("profile", { action: "stop" });
+      const reply = await connection.request<{ path: string; summary?: { program?: Record<string, number> } }>("profile", { action: "stop" });
       // fixme: placeholder copy
       print(`${reply.path}\nopen it at https://ui.perfetto.dev`);
+      const program = reply.summary?.program;
+      if (program) print(describeProgram(program));
     } else {
       // fixme: placeholder copy
       throw new UsageError("needs start or stop");
@@ -557,6 +559,19 @@ async function profileCommand(args: Args): Promise<number> {
     connection.close();
   }
   return 0;
+}
+
+function describeProgram(program: Record<string, number>): string {
+  // fixme: placeholder copy
+  const parts = [
+    program.cpu_percent !== undefined && `${program.cpu_percent}% cpu`,
+    `${program.rss_mb} MB rss (max ${program.max_rss_mb} MB)`,
+    program.interrupt_wakeups_per_s !== undefined && `${program.interrupt_wakeups_per_s} interrupt wakeups/s`,
+    program.pkg_idle_wakeups_per_s !== undefined && `${program.pkg_idle_wakeups_per_s} package idle wakeups/s`,
+    program.energy_mw !== undefined && `${program.energy_mw} mW`,
+  ];
+  // fixme: placeholder copy
+  return `program and its child processes, on average: ${parts.filter(Boolean).join(", ")}`;
 }
 
 async function resizeCommand(args: Args): Promise<number> {

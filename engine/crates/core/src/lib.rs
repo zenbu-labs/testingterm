@@ -13,6 +13,7 @@ pub mod raster;
 mod screen;
 pub mod themes;
 mod transport;
+mod usage;
 
 use std::sync::mpsc;
 use std::time::Instant;

@@ -47,7 +47,7 @@ terminal.screenshot({ path, name, cursor }) -> { path, width, height }
 terminal.pixels({ region: { x, y, w, h }, cursor }) -> { x, y, width, height, rgba, at(x, y) -> [r, g, b, a] }
 terminal.frames(action, { pixels: true | { region, cursor }, maxFrames = 10000 }) -> { result, frames: [{ at, text, screen, pixels() }] }   (every frame shown while action ran: each mode 2026 update end and each output batch outside one; identical frames dropped)
 terminal.startRecording({ path, fps }) / stopRecording()
-terminal.startProfile({ path }) / stopProfile()
+terminal.startProfile({ path }) / stopProfile()   ("program" counters sum the process tree: cpu_percent, rss_mb, macOS interrupt_wakeups_per_s, pkg_idle_wakeups_per_s, energy_mw on Apple silicon; children reaped between samples count; time after exit counts as zero; one track per process with its own usage, up to 32; averages in metadata.summary.program)
 terminal.resize(cols, rows) / signal(name) / focus(bool) / scroll(lines)
 terminal.setVisible(bool)   (visibility reports, mode 2033: hidden sends CSI ? 999 ; 2 n, shown CSI ? 999 ; 1 n, only on a change while the mode is on; CSI ? 998 n answers with it; launch({ visible: false }) starts hidden; rendering, screenshots and focus unchanged)
 terminal.setFontSize(points) -> { cols, rows, cellWidth, cellHeight }   (zoom like cmd+plus/minus: window keeps its pixel size, cells resize, grid recomputed, SIGWINCH; 4 to 96; the launch font size is 13 unless set)
