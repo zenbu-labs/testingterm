@@ -38,6 +38,8 @@ Every terminal also listens on a unix socket and is listed by `testingterm ls`, 
 launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Terminal
 
 terminal.screen() / text() / scrollback() / styles() / info() / clipboard()
+terminal.info() -> { pid, programPid, cols, rows, cellWidth, cellHeight, fontSize, width, height, exited, exitCode, visible, ... }   (pid is the engine; programPid is the program, null once it exited)
+terminal.processes() -> [{ pid, ppid, name }]   (the program and its live descendants, program first; [] once it exited; use these instead of ps/pgrep)
 terminal.type(text, { delay }) / press(keys, { count }) / paste(text)
 terminal.click(point, { button, count, modifiers }) / dblclick / move / down / up / drag(from, to, { steps = 5, duration = 0, button, modifiers }) / wheel(lines, at?)
 terminal.getByText(text | RegExp, { exact }) -> Locator: first() last() nth(i) all() count() box() waitFor() click() hover()

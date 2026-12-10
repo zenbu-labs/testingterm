@@ -146,7 +146,7 @@ pub fn tree(root: u32) -> Vec<(u32, u32)> {
     pids
 }
 
-pub use os::{clock, name, read};
+pub use os::{clock, exists, name, read, zombie};
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 struct Stat {
@@ -155,6 +155,24 @@ struct Stat {
     reaped_cpu_ticks: u64,
     started: u64,
     rss_pages: u64,
+}
+
+// Like macOS's proc_name: the executable's name. comm is the main thread's name, which programs rename (node-MainThread)
+// and Linux cuts to 15 bytes, so it is only the last resort.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn name_from(exe: Option<std::path::PathBuf>, cmdline: Option<Vec<u8>>, comm: Option<Vec<u8>>) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let base = |bytes: &[u8]| -> Option<String> {
+        let name = bytes.rsplit(|b| *b == b'/').next().unwrap_or(bytes);
+        (!name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
+    };
+    exe.and_then(|exe| {
+        let path = exe.as_os_str().as_bytes();
+        base(path.strip_suffix(b" (deleted)").unwrap_or(path))
+    })
+    .or_else(|| cmdline.and_then(|cmdline| base(cmdline.split(|b| *b == 0).next().unwrap_or_default())))
+    .or_else(|| comm.map(|comm| String::from_utf8_lossy(comm.strip_suffix(b"\n").unwrap_or(&comm)).into_owned()).filter(|comm| !comm.is_empty()))
+    .unwrap_or_else(|| "?".into())
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -311,10 +329,24 @@ mod os {
         })
     }
 
-    pub fn name(pid: u32) -> Option<String> {
+    pub fn name(pid: u32) -> String {
         let mut buffer = [0u8; 256];
         let read = unsafe { proc_name(pid as i32, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
-        (read > 0).then(|| String::from_utf8_lossy(&buffer[..read as usize]).into_owned())
+        if read > 0 {
+            String::from_utf8_lossy(&buffer[..read as usize]).into_owned()
+        } else {
+            "?".into()
+        }
+    }
+
+    // A process that exited but was not reaped yet.
+    pub fn zombie(pid: u32) -> bool {
+        // proc_pidinfo fails for zombies, so read struct kinfo_proc (648 bytes on 64-bit macOS) whose kp_proc.p_stat is at byte 36.
+        let mut info = [0u8; 648];
+        let mut size = info.len();
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid as i32];
+        let read = unsafe { libc::sysctl(mib.as_mut_ptr(), 4, info.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) };
+        read == 0 && size == info.len() && info[36] as u32 == libc::SZOMB
     }
 
     pub fn exists(pid: u32) -> bool {
@@ -339,7 +371,7 @@ mod os {
 
 #[cfg(not(target_os = "macos"))]
 mod os {
-    use super::{parse_stat, Reading, Totals};
+    use super::{name_from, parse_stat, Reading, Totals};
     use std::collections::HashMap;
 
     fn ticks_per_second() -> u64 {
@@ -368,8 +400,16 @@ mod os {
         })
     }
 
-    pub fn name(pid: u32) -> Option<String> {
-        Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string())
+    pub fn name(pid: u32) -> String {
+        name_from(std::fs::read_link(format!("/proc/{pid}/exe")).ok(), std::fs::read(format!("/proc/{pid}/cmdline")).ok(), std::fs::read(format!("/proc/{pid}/comm")).ok())
+    }
+
+    // A process that exited but was not reaped yet.
+    pub fn zombie(pid: u32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
     }
 
     pub enum Children {
@@ -569,6 +609,33 @@ mod tests {
     }
 
     #[test]
+    fn linux_names_come_from_the_executable_then_argv0_then_comm() {
+        let bytes = |s: &str| Some(s.as_bytes().to_vec());
+        let comm = bytes("node-MainThrea\n");
+        assert_eq!(name_from(Some("/usr/bin/node".into()), bytes("node\0-e\0"), comm.clone()), "node");
+        assert_eq!(name_from(Some("/opt/app/pixel (deleted)".into()), None, None), "pixel");
+        assert_eq!(name_from(None, bytes("/usr/local/bin/électron\0--flag\0"), comm.clone()), "électron");
+        assert_eq!(name_from(None, bytes(""), comm.clone()), "node-MainThrea");
+        assert_eq!(name_from(None, None, Some(b"caf\xc3\n".to_vec())), "caf\u{fffd}");
+        assert_eq!(name_from(None, None, Some(b"kworker/0:1\n".to_vec())), "kworker/0:1");
+        assert_eq!(name_from(None, None, Some(b"\n".to_vec())), "?");
+        assert_eq!(name_from(None, None, None), "?");
+    }
+
+    #[test]
+    fn a_child_that_exited_unreaped_is_a_zombie() {
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !zombie(child.id()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(zombie(child.id()));
+        assert!(!zombie(std::process::id()));
+        child.wait().unwrap();
+        assert!(!zombie(child.id()));
+    }
+
+    #[test]
     fn parses_proc_stat_with_spaces_in_the_name() {
         let stat = "4242 (my (odd) prog) S 17 4242 4242 0 -1 4194304 100 0 0 0 30 12 7 3 20 0 3 0 987654 1000000 250 18446744073709551615";
         let stat = parse_stat(stat).unwrap();
@@ -590,7 +657,7 @@ mod tests {
         let before = read(std::process::id(), 0).unwrap();
         assert!(before.rss > 0);
         assert!(before.started <= clock());
-        assert!(!name(std::process::id()).unwrap_or_default().is_empty());
+        assert_ne!(name(std::process::id()), "?");
         let status = std::process::Command::new("sh").args(["-c", "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done"]).status().unwrap();
         assert!(status.success());
         let after = read(std::process::id(), 0).unwrap();

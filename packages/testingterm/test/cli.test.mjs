@@ -308,3 +308,48 @@ test("font-size zooms and prints the new grid and cell size", () => {
     tt("close", "--id", id);
   }
 });
+
+test("processes lists the program's tree and ls shows the engine and program pids", () => {
+  const id = tt("new", "--name", "tree", "--", "node", path.join(import.meta.dirname, "fixtures", "tree.mjs")).split("\n")[0].trim();
+  try {
+    tt("wait", "--regex", "child \\d+");
+    const child = Number(tt("screen").match(/child (\d+)/)[1]);
+    const info = JSON.parse(tt("info"));
+    assert.match(tt("ls"), new RegExp(`${id}\\s+tree\\s+${info.pid}\\s+${info.programPid}\\s`));
+    const processes = JSON.parse(tt("processes", "--json"));
+    assert.deepEqual(processes[0], { pid: info.programPid, ppid: info.pid, name: "node" });
+    assert.deepEqual(processes.find((p) => p.pid === child), { pid: child, ppid: info.programPid, name: "node" });
+    const rows = tt("processes").trim().split("\n").map((line) => line.split(/\s+/));
+    assert.deepEqual(rows[0], ["pid", "ppid", "name"]);
+    assert.ok(rows.some((row) => row.join(" ") === `${child} ${info.programPid} node`), JSON.stringify(rows));
+    tt("press", "q");
+    tt("wait", "--exit");
+    assert.deepEqual(JSON.parse(tt("processes", "--json")), []);
+    assert.equal(JSON.parse(tt("info")).programPid, null);
+  } finally {
+    tt("close", "--id", id);
+  }
+});
+
+test("processes escapes control characters in names, and --json keeps them exact", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-names-"));
+  const name = "zz\x1b[31m\tz";
+  const program = path.join(dir, name);
+  // A copy, not a symlink: a process is named after the file it runs. macOS kills a copied system binary until it is re-signed.
+  fs.copyFileSync("/bin/sleep", program);
+  fs.chmodSync(program, 0o755);
+  if (process.platform === "darwin") execFileSync("codesign", ["--force", "--sign", "-", program], { stdio: "ignore" });
+  // A lone argument with whitespace in it runs through sh -c; a second one makes new run the program directly.
+  const id = tt("new", "--", program, "30").split("\n")[0].trim();
+  try {
+    let processes = [];
+    for (const deadline = Date.now() + 10000; processes[0]?.name !== name && Date.now() < deadline; ) processes = JSON.parse(tt("processes", "--json"));
+    assert.equal(processes[0]?.name, name, JSON.stringify(processes));
+    const shown = tt("processes");
+    assert.ok(!/[\x00-\x08\x0b-\x1f\x7f]/.test(shown), JSON.stringify(shown));
+    assert.match(shown, /\d+\s+\d+\s+zz\\x1b\[31m\\x09z\n/);
+  } finally {
+    tt("close", "--id", id);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

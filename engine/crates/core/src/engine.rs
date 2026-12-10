@@ -17,6 +17,7 @@ use crate::pty::Pty;
 use crate::raster::{Frame, Image, Overlay, Painter};
 use crate::resume::{Host as _, Resume};
 use crate::screen::{Reader, Screen};
+use crate::usage;
 
 const DEFAULT_TIMEOUT: u64 = 5_000;
 const CAPTION_MS: u64 = 1_200;
@@ -281,7 +282,7 @@ impl Engine {
             .map_err(|e| e.to_string())?;
         mark("terminal");
         let now = Instant::now();
-        let profile = config.profile.as_deref().map(|path| Profile::start(path, pty.pid));
+        let profile = config.profile.as_deref().map(|path| Profile::start(path, pty.program.clone()));
         let mut engine = Engine {
             theme,
             terminal,
@@ -437,6 +438,7 @@ impl Engine {
         let result = match op.as_str() {
             "ping" => Ok(json!({})),
             "info" => Ok(self.info()),
+            "processes" => Ok(self.processes()),
             "screen" => Ok(self.screen_json(&request)),
             "scrollback" => self.scrollback().map(|text| json!({ "text": text })),
             "find" => self.find(&request),
@@ -520,7 +522,7 @@ impl Engine {
             other => Err(format!("unknown op \"{other}\"")),
         };
         if let Some(profile) = &mut self.profile {
-            if !matches!(op.as_str(), "screen" | "info" | "ping" | "reports" | "clipboard" | "resume" | "frames") {
+            if !matches!(op.as_str(), "screen" | "info" | "processes" | "ping" | "reports" | "clipboard" | "resume" | "frames") {
                 let args = request.clone();
                 profile.span(1, &op, started, Instant::now(), args);
             }
@@ -563,7 +565,7 @@ impl Engine {
         let (width, height) = self.painter.size(self.config.cols, self.config.rows);
         json!({
             "pid": std::process::id(),
-            "programPid": self.pty.pid,
+            "programPid": self.program_pid(),
             "cols": self.config.cols,
             "rows": self.config.rows,
             "cellWidth": metrics.width,
@@ -581,6 +583,23 @@ impl Engine {
             "uptimeMs": self.started.elapsed().as_millis() as u64,
             "visible": self.visible.load(Ordering::Relaxed),
         })
+    }
+
+    fn program_pid(&self) -> Option<u32> {
+        self.pty.program.live_pid()
+    }
+
+    fn processes(&self) -> Value {
+        let Some(root) = self.program_pid() else { return json!({ "processes": [] }) };
+        let processes: Vec<Value> = usage::tree(root)
+            .into_iter()
+            .filter(|(pid, _)| usage::exists(*pid) && !usage::zombie(*pid))
+            .map(|(pid, parent)| {
+                let ppid = if pid == root { std::process::id() } else { parent };
+                json!({ "pid": pid, "ppid": ppid, "name": usage::name(pid) })
+            })
+            .collect();
+        json!({ "processes": processes })
     }
 
     fn screen_json(&mut self, request: &Value) -> Value {
@@ -1651,7 +1670,7 @@ impl Engine {
                 }
                 // fixme: placeholder copy
                 let path = text_param(request, "path").ok_or("profile start needs a path")?;
-                let mut profile = Profile::start(&path, self.pty.pid);
+                let mut profile = Profile::start(&path, self.pty.program.clone());
                 if self.exited_at.is_some() {
                     profile.program_exited();
                 }

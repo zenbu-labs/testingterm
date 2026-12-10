@@ -273,6 +273,14 @@ export interface Shot {
   height: number;
 }
 
+// fixme: placeholder copy
+/** A live process in the program's tree: its pid, its parent's pid and its short name (like `node`). */
+export interface ProcessInfo {
+  pid: number;
+  ppid: number;
+  name: string;
+}
+
 export interface ExitStatus {
   exitCode: number | null;
   signal: string | null;
