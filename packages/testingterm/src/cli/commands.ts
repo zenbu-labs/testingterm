@@ -170,10 +170,17 @@ async function start(id: string, name: string, config: EngineConfig, json: boole
   child.unref();
   fs.closeSync(log);
   const deadline = Date.now() + 5000;
+  let programPid: number | null = null;
   for (;;) {
     try {
       const connection = await connectSocket(socket);
-      connection.close();
+      try {
+        // A slow answer only costs the program pid in the instance record, never the start.
+        const info = connection.request("info").then((reply) => (reply.programPid as number | null) ?? null, () => null);
+        programPid = await Promise.race([info, sleep(Math.max(0, deadline - Date.now()), null, { ref: false })]);
+      } finally {
+        connection.close();
+      }
       break;
     } catch {
       if (child.exitCode !== null || Date.now() > deadline) {
@@ -188,6 +195,7 @@ async function start(id: string, name: string, config: EngineConfig, json: boole
     id,
     name,
     pid: child.pid ?? 0,
+    programPid,
     socket,
     command: config.command,
     cwd: config.cwd!,
@@ -702,6 +710,20 @@ async function themesCommand(args: Args): Promise<number> {
   return names.length ? 0 : 1;
 }
 
+async function processesCommand(args: Args): Promise<number> {
+  const json = args.flag("--json");
+  args.positional();
+  const { processes } = (await call(args, "processes")) as Reply & { processes: { pid: number; ppid: number; name: string }[] };
+  // Tabs and newlines too, so a name can't break the columns.
+  const shown = (text: string) => escapeControls(text).replace(/[\t\n]/g, (c) => `\\x0${c.charCodeAt(0).toString(16)}`);
+  const rows = [["pid", "ppid", "name"], ...processes.map((p) => [String(p.pid), String(p.ppid), shown(p.name)])];
+  if (json) print(processes);
+  // fixme: placeholder copy
+  else if (processes.length === 0) print("the program has exited");
+  else print(rows.map(([pid, ppid, name]) => `${pid.padEnd(8)}${ppid.padEnd(8)}${name}`).join("\n"));
+  return 0;
+}
+
 async function infoCommand(args: Args): Promise<number> {
   args.positional();
   const { id: _, ok: __, ...info } = await call(args, "info");
@@ -738,6 +760,7 @@ export const COMMANDS: Record<string, Handler> = {
   close: closeCommand,
   report: reportCommand,
   info: infoCommand,
+  processes: processesCommand,
   theme: themeCommand,
   themes: themesCommand,
 };

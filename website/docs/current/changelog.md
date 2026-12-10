@@ -4,6 +4,13 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.17
+
+- `term.processes()` returns the program and all its live descendants as `{ pid, ppid, name }`, the program first, so a test can attach its own profiler (`sample`, `perf`) to the right process, like the child a launcher starts, instead of finding it by name with `ps` or `pgrep`, which can pick up another test's exiting process. `name` is the executable's name on macOS and Linux alike (`node`, not the `node-MainThread` thread name Linux reports), processes that exited but weren't reaped yet are left out, and it returns `[]` once the program has exited. CLI: `testingterm processes [--json]`, with control characters in names shown as `\xNN`.
+- On Linux, profile tracks are named after the executable too.
+- `info().programPid`, the program's process id, is now documented. It is `null`, and `processes()` returns `[]`, from the moment the program is reaped, and `term.signal()` / `testingterm signal` then fail with "the program has exited" instead of signaling a pid the system may have given to another process. Profiles stop sampling at the same moment.
+- `testingterm ls` shows the engine's pid and the pid the program started with.
+
 ## 0.0.16
 
 - Profiles measure the program's whole process tree: the `program` counter track sums CPU and memory over the process testingterm started and all its descendants, found again at each 50ms sample, so a launcher whose work happens in a child (node starting Electron, for example) no longer shows ~0% while it's busy. A process that joins the tree late counts from when it joined, a reused pid counts as a new process, and children that finish between samples are counted through the process that waited for them, so a launcher running many short jobs doesn't look idle. Each process also gets its own counter track, named like `node (pid 4242)`, for up to 32 processes.

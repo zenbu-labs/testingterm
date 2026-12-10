@@ -54,7 +54,8 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | `resumeRecord()` | The program's OSC 7577 resume record `{ pid, time, argv, cwd }`, or `null`. After `close()`, the record the terminal kept. Needs `capabilities: { programResume: true }`, see [program resume](capabilities#program-resume-osc-7577) |
 | `resumeReports()` | Every OSC 7577 report, oldest first: `{ verdict, reason?, pid?, time?, argv?, cwd? }` |
 | `find(text)` | Every match: `{ text, row, col, width, x, y, w, h, center }` |
-| `info()` | Engine and program process ids, sizes, recording state, `visible` |
+| `info()` | `{ pid, programPid, cols, rows, cellWidth, cellHeight, fontSize, width, height, padding, scale, title, exited, exitCode, recording, profiling, uptimeMs, visible }`. `pid` is the engine's process id and `programPid` the program's, `null` once the program has exited |
+| `processes()` | The program and all its live descendants as `{ pid, ppid, name }`, the program first, then breadth first (up to 1024); `[]` once the program has exited. Use it or `programPid` to attach a profiler (`sample`, `perf`) instead of finding the process by name with `ps` or `pgrep` |
 
 ### Input
 

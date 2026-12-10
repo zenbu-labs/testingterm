@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { currentScope, safeName, settings, type Scope } from "./context.ts";
 import { EngineError, startEngine, type Connection, type Engine, type EngineConfig, type Reply } from "./engine.ts";
-import { newId, removeInstance, socketPath, writeInstance } from "./instances.ts";
+import { newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "./instances.ts";
 import { resolveCapabilities } from "./capabilities.ts";
 import { resumeTarget, type ResumeState } from "./resume.ts";
 import { syncTheme } from "./sync.ts";
@@ -14,6 +14,7 @@ import type {
   CapabilitiesOption,
   ClickOptions,
   ExitStatus,
+  ProcessInfo,
   Frame,
   FramesOptions,
   FramesResult,
@@ -206,10 +207,11 @@ export class Terminal {
       for (const [key, value] of Object.entries(saved)) if (value !== undefined) process.env[key] = value;
     }
     this.connection = this.engine.connection;
-    writeInstance({
+    const instance: InstanceRecord = {
       id: this.id,
       name: this.name,
       pid: this.engine.process.pid ?? 0,
+      programPid: null,
       socket: config.listen!,
       command: this.command,
       cwd: config.cwd!,
@@ -220,7 +222,14 @@ export class Terminal {
       ownerPid: process.pid,
       artifacts: this.artifacts,
       headed,
-    });
+    };
+    writeInstance(instance);
+    this.connection.request("info").then(
+      ({ programPid }) => {
+        if (!this.closing && typeof programPid === "number") writeInstance({ ...instance, programPid });
+      },
+      () => {},
+    );
     this.engine.process.once("exit", () => removeInstance(this.id));
   }
 
@@ -265,10 +274,22 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** The engine's own process id, the program's process id, sizes and recording state. */
+  /**
+   * The engine's process id (`pid`), the program's process id (`programPid`, null once the program has exited),
+   * sizes and recording state. Use `programPid` or {@link processes} to find the program instead of `ps` or `pgrep`.
+   */
   async info(): Promise<Record<string, unknown>> {
     const { id: _, ok: __, ...rest } = await this.connection.request("info");
     return rest;
+  }
+
+  // fixme: placeholder copy
+  /**
+   * The program and all its live descendants, the program first and then breadth first (at most 1024).
+   * Empty once the program has exited.
+   */
+  async processes(): Promise<ProcessInfo[]> {
+    return (await this.connection.request<{ processes: ProcessInfo[] } & Reply>("processes")).processes;
   }
 
   // fixme: placeholder copy

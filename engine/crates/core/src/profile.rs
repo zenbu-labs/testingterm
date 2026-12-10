@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
+use crate::pty::Program;
 use crate::usage::{self, Reading, Totals, Tracker};
 
 const MAX_PROCESS_SERIES: usize = 32;
@@ -12,7 +13,7 @@ pub struct Profile {
     started: Instant,
     epoch_ms: f64,
     events: Vec<Value>,
-    pid: Option<u32>,
+    program: Program,
     exited_at: Option<u64>,
     root_started: Option<u64>,
     cpus: f64,
@@ -69,13 +70,13 @@ fn now_epoch_ms() -> f64 {
 }
 
 impl Profile {
-    pub fn start(path: &str, pid: Option<u32>) -> Profile {
+    pub fn start(path: &str, program: Program) -> Profile {
         let mut profile = Profile {
             path: path.to_string(),
             started: Instant::now(),
             epoch_ms: now_epoch_ms(),
             events: Vec::new(),
-            pid,
+            program,
             exited_at: None,
             root_started: None,
             cpus: std::thread::available_parallelism().map_or(1, |n| n.get()) as f64,
@@ -116,8 +117,7 @@ impl Profile {
     }
 
     pub fn next_sample(&self) -> Option<Instant> {
-        self.pid?;
-        if self.exited_at.is_some() {
+        if !self.program.has_pid() || self.exited_at.is_some() {
             return None;
         }
         Some(self.last_sample.map_or(self.started, |t| t + std::time::Duration::from_millis(50)))
@@ -125,7 +125,7 @@ impl Profile {
 
     // The time between the last reading and the exit isn't averaged in; from the exit on, the program uses nothing.
     pub fn program_exited(&mut self) {
-        if self.pid.is_none() || self.exited_at.is_some() {
+        if !self.program.has_pid() || self.exited_at.is_some() {
             return;
         }
         self.exited_at = Some(usage::clock());
@@ -134,7 +134,7 @@ impl Profile {
     }
 
     pub fn sample(&mut self, now: Instant) {
-        let Some(pid) = self.pid else { return };
+        let Some(pid) = self.program.live_pid() else { return };
         if self.exited_at.is_some() || self.last_sample.is_some_and(|t| now.duration_since(t).as_millis() < 50) {
             return;
         }
@@ -175,7 +175,7 @@ impl Profile {
             }
             if let std::collections::hash_map::Entry::Vacant(slot) = self.tracks.entry((reading.pid, reading.started)) {
                 // Named once per process, so one that execs keeps its track.
-                slot.insert(format!("{} (pid {})", usage::name(reading.pid).unwrap_or_else(|| "?".into()), reading.pid));
+                slot.insert(format!("{} (pid {})", usage::name(reading.pid), reading.pid));
                 shown.push(index);
             }
         }
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn after_the_exit_one_zero_sample_is_written_and_the_time_counts_as_idle() {
-        let mut profile = Profile::start("/dev/null", Some(std::process::id()));
+        let mut profile = Profile::start("/dev/null", Program::new(Some(std::process::id())));
         let start = Instant::now();
         profile.sample(start);
         std::thread::sleep(Duration::from_millis(60));
@@ -272,12 +272,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reaped_program_is_never_sampled_even_before_its_exit_is_handled() {
+        let program = Program::new(Some(std::process::id()));
+        let mut profile = Profile::start("/dev/null", program.clone());
+        program.set_reaped();
+        assert_eq!(program.live_pid(), None);
+        profile.sample(Instant::now());
+        assert_eq!((profile.stats.samples, profile.measured), (0, None));
+    }
+
+    #[test]
     fn unreadable_or_reused_program_pids_skip_the_sample() {
-        let mut profile = Profile::start("/dev/null", Some(i32::MAX as u32));
+        let mut profile = Profile::start("/dev/null", Program::new(Some(i32::MAX as u32)));
         profile.sample(Instant::now());
         assert_eq!((profile.stats.samples, profile.measured), (0, None));
 
-        let mut profile = Profile::start("/dev/null", Some(std::process::id()));
+        let mut profile = Profile::start("/dev/null", Program::new(Some(std::process::id())));
         profile.root_started = Some(1);
         profile.sample(Instant::now());
         assert_eq!((profile.stats.samples, profile.measured), (0, None));

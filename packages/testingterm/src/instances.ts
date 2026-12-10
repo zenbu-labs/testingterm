@@ -8,6 +8,8 @@ export interface InstanceRecord {
   id: string;
   name: string;
   pid: number;
+  // The program's pid when the terminal started; it may belong to another process once the program exits.
+  programPid: number | null;
   socket: string;
   command: string[];
   cwd: string;
@@ -97,8 +99,8 @@ function age(ms: number): string {
 
 export function describe(record: InstanceRecord): string {
   const size = `${record.cols}x${record.rows}`;
-  return `  ${record.id.padEnd(6)}${record.name.slice(0, 14).padEnd(16)}${size.padEnd(9)}${age(Date.now() - record.createdAt).padEnd(6)}${record.owner.padEnd(8)}${record.command.join(" ") || "shell"}`;
+  return `  ${record.id.padEnd(6)}${record.name.slice(0, 14).padEnd(16)}${String(record.pid).padEnd(8)}${String(record.programPid ?? "-").padEnd(9)}${size.padEnd(9)}${age(Date.now() - record.createdAt).padEnd(6)}${record.owner.padEnd(8)}${record.command.join(" ") || "shell"}`;
 }
 
 // fixme: placeholder copy
-export const DESCRIBE_HEADER = `  ${"id".padEnd(6)}${"name".padEnd(16)}${"size".padEnd(9)}${"age".padEnd(6)}${"owner".padEnd(8)}command`;
+export const DESCRIBE_HEADER = `  ${"id".padEnd(6)}${"name".padEnd(16)}${"engine".padEnd(8)}${"program".padEnd(9)}${"size".padEnd(9)}${"age".padEnd(6)}${"owner".padEnd(8)}command`;

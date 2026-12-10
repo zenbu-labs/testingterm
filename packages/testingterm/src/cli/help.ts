@@ -97,7 +97,9 @@ Examples:
     usage: "testingterm ls [--json]",
     body: `
 Lists terminals started with testingterm new and terminals that running
-scripts opened, with the ids the other commands take.
+scripts opened, with the ids the other commands take, the engine's pid and
+the pid the program started with. testingterm processes shows which of the
+program's processes are still running.
 `,
   },
   screen: {
@@ -406,6 +408,27 @@ Examples:
 Examples:
   testingterm signal SIGINT
   testingterm signal TERM
+`,
+  },
+  info: {
+    summary: "Print the terminal's process ids, sizes and recording state as JSON",
+    usage: "testingterm info [--id <id>]",
+    body: `
+pid is the engine's process id and programPid the program's (null once the
+program has exited). testingterm processes lists the program's children too.
+`,
+  },
+  processes: {
+    summary: "List the program's live processes: pid, parent pid and name",
+    usage: "testingterm processes [--id <id>] [--json]",
+    body: `
+Prints the program and all its live descendants, the program first, one
+"pid ppid name" row each, so you can attach a profiler (sample, perf) to the
+right process without finding it by name with ps or pgrep. Prints nothing but
+a note once the program has exited (an empty array with --json).
+
+Options:
+  --json                Print [{ pid, ppid, name }] as JSON
 `,
   },
   close: {

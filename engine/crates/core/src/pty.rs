@@ -1,4 +1,5 @@
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
@@ -13,6 +14,33 @@ pub struct Pty {
     pub writer: SharedWriter,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pub pid: Option<u32>,
+    pub program: Program,
+}
+
+// The program's pid until the pty-wait thread reaps it; from then on the kernel may give the pid to another process,
+// possibly before the engine handles Event::Exited.
+#[derive(Clone)]
+pub struct Program {
+    pid: Option<u32>,
+    reaped: Arc<AtomicBool>,
+}
+
+impl Program {
+    pub fn new(pid: Option<u32>) -> Program {
+        Program { pid, reaped: Arc::new(AtomicBool::new(false)) }
+    }
+
+    pub fn live_pid(&self) -> Option<u32> {
+        self.pid.filter(|_| !self.reaped.load(Ordering::SeqCst))
+    }
+
+    pub fn has_pid(&self) -> bool {
+        self.pid.is_some()
+    }
+
+    pub fn set_reaped(&self) {
+        self.reaped.store(true, Ordering::SeqCst);
+    }
 }
 
 pub fn size(cols: u16, rows: u16, cell: (u32, u32)) -> PtySize {
@@ -136,11 +164,14 @@ impl Pty {
             })
             .map_err(|e| e.to_string())?;
 
+        let program = Program::new(pid);
+        let reaped = program.clone();
         let mut child = child;
         std::thread::Builder::new()
             .name("pty-wait".into())
             .spawn(move || {
                 let status = child.wait();
+                reaped.set_reaped();
                 let (code, signal) = match status {
                     Ok(status) => (Some(status.exit_code() as i32), status.signal().map(str::to_string)),
                     Err(_) => (None, None),
@@ -153,7 +184,7 @@ impl Pty {
             })
             .map_err(|e| e.to_string())?;
 
-        Ok(Pty { master: pair.master, writer: Arc::new(Mutex::new(writer)), killer, pid })
+        Ok(Pty { master: pair.master, writer: Arc::new(Mutex::new(writer)), killer, pid, program })
     }
 
     pub fn write(&self, bytes: &[u8]) {
@@ -171,7 +202,12 @@ impl Pty {
     }
 
     pub fn signal(&self, name: &str) -> Result<(), String> {
-        let pid = self.pid.ok_or("the program has no process id")? as i32;
+        // fixme: placeholder copy
+        let pid = match (self.pid, self.program.live_pid()) {
+            (None, _) => return Err("the program has no process id".into()),
+            (Some(_), None) => return Err("the program has exited".into()),
+            (Some(_), Some(pid)) => pid as i32,
+        };
         let signal = match name.trim_start_matches("SIG").to_ascii_uppercase().as_str() {
             "INT" => libc::SIGINT,
             "TERM" => libc::SIGTERM,

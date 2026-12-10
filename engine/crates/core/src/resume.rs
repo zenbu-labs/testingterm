@@ -41,7 +41,7 @@ impl Host for System {
     fn pid_status(&self, pid: i32) -> PidStatus {
         if unsafe { libc::kill(pid, 0) } == 0 {
             // kill() succeeds on a process that exited but was not reaped yet.
-            return if zombie(pid) { PidStatus::Gone } else { PidStatus::Running };
+            return if crate::usage::zombie(pid as u32) { PidStatus::Gone } else { PidStatus::Running };
         }
         match std::io::Error::last_os_error().raw_os_error() {
             Some(libc::EPERM) => PidStatus::OtherUser,
@@ -65,24 +65,6 @@ impl Host for System {
     fn process_cwd(&self, pid: i32) -> Option<String> {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?.to_str().map(str::to_string)
     }
-}
-
-#[cfg(target_os = "macos")]
-fn zombie(pid: i32) -> bool {
-    // proc_pidinfo fails for zombies, so read struct kinfo_proc (648 bytes on 64-bit macOS) whose kp_proc.p_stat is at byte 36.
-    let mut info = [0u8; 648];
-    let mut size = info.len();
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
-    let read = unsafe { libc::sysctl(mib.as_mut_ptr(), 4, info.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) };
-    read == 0 && size == info.len() && info[36] as u32 == libc::SZOMB
-}
-
-#[cfg(not(target_os = "macos"))]
-fn zombie(pid: i32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
-    };
-    stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
 }
 
 pub fn valid_token(token: &str) -> bool {

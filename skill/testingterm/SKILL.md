@@ -149,6 +149,9 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   process; on macOS they add wakeups/s (and energy in mW on Apple silicon),
   the numbers to watch for idle energy use. `metadata.summary.program` has
   the averages. Open them at https://ui.perfetto.dev.
+- Your own profiler (`sample`, `perf`): take the pid from
+  `(await term.info()).programPid` or `await term.processes()` (`testingterm
+  processes`), never `ps`/`pgrep` by name, which can pick another test's process.
 
 ## Checks that are hard to write in code (experimental)
 

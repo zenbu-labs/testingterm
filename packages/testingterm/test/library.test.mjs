@@ -189,6 +189,45 @@ test("screenshot, video and profile files", async () => {
   assert.ok(trace.metadata.summary.program.max_rss_mb > 0);
 });
 
+test("processes() lists the program and its children until it exits, and info().programPid turns null", async () => {
+  const term = launch(["node", path.join(fixtures, "tree.mjs")], { artifacts: out });
+  const child = Number((await term.waitForText(/child \d+/)).split(" ")[1]);
+  const info = await term.info();
+  assert.equal(typeof info.programPid, "number");
+  const processes = await term.processes();
+  assert.deepEqual(processes[0], { pid: info.programPid, ppid: info.pid, name: "node" });
+  assert.deepEqual(processes.find((p) => p.pid === child), { pid: child, ppid: info.programPid, name: "node" });
+  await term.press("q");
+  await term.waitForExit();
+  assert.deepEqual(await term.processes(), []);
+  assert.equal((await term.info()).programPid, null);
+  await assert.rejects(term.signal("TERM"), /the program has exited/);
+  await term.close();
+});
+
+test("processes() leaves out a child that exited but was not reaped", async () => {
+  const flag = path.join(out, `zombie-${process.pid}-${Date.now()}`);
+  // exec sleep never waits for children, so the background subshell stays a zombie once it exits.
+  const term = launch(["/bin/sh", "-c", 'echo ready; (while [ ! -e "$1" ]; do sleep 0.05; done) & exec sleep 30', "sh", flag], { artifacts: out });
+  await term.waitForText("ready");
+  const root = (await term.info()).programPid;
+  let child;
+  for (const deadline = Date.now() + 10000; !child && Date.now() < deadline; ) {
+    child = (await term.processes()).find((p) => p.ppid === root);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(child, JSON.stringify(await term.processes()));
+  fs.writeFileSync(flag, "");
+  let processes = await term.processes();
+  for (const deadline = Date.now() + 10000; processes.some((p) => p.pid === child.pid) && Date.now() < deadline; ) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    processes = await term.processes();
+  }
+  assert.deepEqual(processes.map((p) => p.pid), [root]);
+  assert.doesNotThrow(() => process.kill(child.pid, 0), "the child should still exist as a zombie");
+  await term.close();
+});
+
 const average = (values) => values.reduce((sum, v) => sum + v, 0) / Math.max(values.length, 1);
 
 test("a profile measures the program's whole process tree, with a series per process", async () => {

@@ -18,7 +18,7 @@ description: Every testingterm command.
 | Command | Description |
 | --- | --- |
 | `new [options] [-- command]` | Start a terminal and print its id. Options include `--hidden` (start hidden, see `visibility`), `--capabilities`, `--term` and `--xtversion <reply>` (its answer to XTVERSION, `""` for none); see [capabilities](capabilities) |
-| `ls` | List running terminals |
+| `ls` | List running terminals with the engine's pid and the pid the program started with |
 | `close [--all]` | Close a terminal, finishing any video or profile |
 | `resume` | Close a terminal like a terminal quits and start the program's OSC 7577 resume command in a new one (`new --enable program-resume`) |
 
@@ -31,7 +31,8 @@ description: Every testingterm command.
 | `clipboard [text]` | Print what the program copied with OSC 52 (exit 1 if nothing), or set the clipboard |
 | `resume-record [--reports] [--json]` | The program's OSC 7577 resume record (exit 1 if none), or every report with its verdict |
 | `find <text> [--regex]` | Positions in cells and pixels |
-| `info` | Process ids, sizes and recording state |
+| `info` | JSON with the engine's `pid`, the program's `programPid` (`null` once it exited), sizes and recording state |
+| `processes [--json]` | The program and its live descendants, one `pid ppid name` row each, program first |
 
 ## Input
 
