@@ -145,7 +145,10 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   `--slow-mo 300` makes it easy to follow.
 - Profiles: `{ profile: true }`, `--profile`, or `testingterm profile
   start|stop` record output timing, CPU and memory, frames and every action.
-  Open them at https://ui.perfetto.dev.
+  CPU and memory cover the program's whole process tree, with a track per
+  process; on macOS they add wakeups/s (and energy in mW on Apple silicon),
+  the numbers to watch for idle energy use. `metadata.summary.program` has
+  the averages. Open them at https://ui.perfetto.dev.
 
 ## Checks that are hard to write in code (experimental)
 

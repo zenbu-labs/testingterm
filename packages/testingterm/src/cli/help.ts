@@ -322,9 +322,12 @@ Examples:
     summary: "Record a performance profile",
     usage: "testingterm profile [--id <id>] start [file]\n       testingterm profile [--id <id>] stop",
     body: `
-Records what the program printed and when, its CPU and memory, every action
-and wait, and render times. stop prints the path of a trace you can open at
-https://ui.perfetto.dev.
+Records what the program printed and when, the CPU and memory of the
+program and every process it started, every action and wait, and render
+times. On macOS it also records interrupt and package idle wakeups per
+second, and on Apple silicon with macOS 14 or later, energy in milliwatts.
+stop prints the path of a trace you can open at https://ui.perfetto.dev and
+the averages over the profile.
 `,
   },
   theme: {

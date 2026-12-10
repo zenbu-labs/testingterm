@@ -185,6 +185,85 @@ test("screenshot, video and profile files", async () => {
   const trace = JSON.parse(fs.readFileSync(profile, "utf8"));
   assert.ok(trace.traceEvents.some((e) => e.name === "press"));
   assert.ok(trace.traceEvents.some((e) => e.name === "output"));
+  assert.ok(trace.traceEvents.some((e) => e.name === "program" && e.args.cpu_percent >= 0 && e.args.rss_mb > 0));
+  assert.ok(trace.metadata.summary.program.max_rss_mb > 0);
+});
+
+const average = (values) => values.reduce((sum, v) => sum + v, 0) / Math.max(values.length, 1);
+
+test("a profile measures the program's whole process tree, with a series per process", async () => {
+  const term = launch(["node", path.join(fixtures, "launcher.mjs")], { artifacts: out });
+  await term.waitForText("busy child pid");
+  const child = Number((await term.text()).match(/busy child pid (\d+)/)[1]);
+  await term.startProfile();
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const trace = JSON.parse(fs.readFileSync(await term.stopProfile(), "utf8"));
+  await term.close();
+  const counters = trace.traceEvents.filter((e) => e.ph === "C");
+  // The child spins a whole core; the bounds leave room for a loaded machine.
+  const cpu = (name) => average(counters.filter((e) => e.name === name && e.args.cpu_percent !== undefined).map((e) => e.args.cpu_percent));
+  const series = counters.find((e) => e.name.endsWith(`(pid ${child})`))?.name;
+  assert.ok(series, `no series for pid ${child}: ${[...new Set(counters.map((e) => e.name))]}`);
+  assert.ok(cpu(series) > 20, `${series} cpu ${cpu(series)}`);
+  const program = trace.metadata.summary.program;
+  assert.ok(program.cpu_percent > 25, JSON.stringify(program));
+  assert.ok(program.rss_mb > 0 && program.max_rss_mb >= program.rss_mb, JSON.stringify(program));
+  if (process.platform === "darwin") {
+    assert.ok(program.interrupt_wakeups_per_s >= 0 && program.pkg_idle_wakeups_per_s >= 0, JSON.stringify(program));
+    if ("energy_mw" in program) assert.ok(program.energy_mw >= 0, JSON.stringify(program));
+  }
+});
+
+test("a profile counts short-lived children that were reaped between samples", async () => {
+  const term = launch(["node", path.join(fixtures, "reaper.mjs")], { artifacts: out });
+  await term.waitForText("reaping");
+  await term.startProfile();
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const trace = JSON.parse(fs.readFileSync(await term.stopProfile(), "utf8"));
+  await term.close();
+  const program = trace.metadata.summary.program;
+  // Each child lives about 20ms, so most finish between samples and only the reaped counters see their work; the per-process
+  // tracks show only what each process used itself.
+  const measured = (e) => e.ph === "C" && e.args.cpu_percent !== undefined;
+  const samples = trace.traceEvents.filter((e) => measured(e) && e.name === "program").length;
+  const own = trace.traceEvents.filter((e) => measured(e) && / \(pid \d+\)$/.test(e.name)).reduce((sum, e) => sum + e.args.cpu_percent, 0);
+  const seen = own / samples;
+  assert.ok(program.cpu_percent > 20 && program.cpu_percent > seen * 2, `${JSON.stringify(program)}, per-process ${seen}`);
+});
+
+test("a profile counts the time after the program exited as idle", async () => {
+  const term = launch(["node", path.join(fixtures, "burst.mjs"), "1000"], { artifacts: out });
+  await term.waitForText("ready");
+  const started = Date.now();
+  await term.startProfile();
+  await term.waitForExit();
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, 2000 - (Date.now() - started))));
+  const trace = JSON.parse(fs.readFileSync(await term.stopProfile(), "utf8"));
+  await term.close();
+  const samples = trace.traceEvents.filter((e) => e.name === "program" && e.args.cpu_percent !== undefined);
+  const alive = samples.filter((e) => e.args.rss_mb > 0);
+  const busy = alive.reduce((sum, e) => sum + e.args.cpu_percent, 0) / alive.length;
+  const program = trace.metadata.summary.program;
+  assert.ok(samples.some((e) => e.args.rss_mb === 0), "no samples after the exit");
+  assert.ok(program.cpu_percent > busy * 0.2 && program.cpu_percent < busy * 0.8, `average ${program.cpu_percent}, busy ${busy}`);
+  assert.ok(program.rss_mb < program.max_rss_mb, JSON.stringify(program));
+});
+
+test("a process that execs keeps one profile track", async () => {
+  const term = launch(["sh", "-c", `echo go $$; sleep 0.3; exec node ${path.join(fixtures, "burst.mjs")} 300`], { artifacts: out });
+  await term.waitForText(/go \d+/);
+  const pid = Number((await term.text()).match(/go (\d+)/)[1]);
+  await term.startProfile();
+  await term.waitForExit();
+  const trace = JSON.parse(fs.readFileSync(await term.stopProfile(), "utf8"));
+  await term.close();
+  const names = new Set(trace.traceEvents.filter((e) => e.ph === "C" && e.name.endsWith(`(pid ${pid})`)).map((e) => e.name));
+  // macOS's sh is bash.
+  assert.equal(names.size, 1, [...names].join(", "));
+  const [name] = names;
+  assert.match(name, /^(sh|bash|dash) /);
+  const root = trace.traceEvents.filter((e) => e.name === name && e.args.cpu_percent !== undefined);
+  assert.ok(root.some((e) => e.args.cpu_percent > 0), "the exec'd node's work is on the shell's track");
 });
 
 test("waitForStable waits for kitty graphics to stop changing", async () => {

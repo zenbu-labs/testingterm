@@ -65,10 +65,24 @@ A profile is a Chrome trace you can open at [ui.perfetto.dev](https://ui.perfett
 
 - every action and wait, with how long waits took
 - each chunk of program output and its size
-- the program's CPU and memory, sampled every 50ms
+- the CPU and memory of the program's whole process tree (the process testingterm started and everything it started), sampled every 50ms
 - screenshot and video frame render times
 
 Useful for questions like "how long until the first frame?" or "does this keypress cause a burst of output?".
+
+The `program` counter track sums the process tree, so a launcher that does its work in a child (a node script that starts Electron, a shell wrapper) shows the child's CPU. Each process also gets its own track, named like `node (pid 4242)`, for up to 32 processes, so you can see which one is busy. A track keeps the name the process had when it was first seen, so a process that execs stays on one track. A process counts from when it joined the tree. Short-lived children that finish between two samples still count in `program`: the OS adds their CPU and wakeups to the process that waited for them. The per-process tracks show only what each process used itself.
+
+| Field | Meaning |
+| --- | --- |
+| `cpu_percent` | CPU time per wall time; 100 is one full core |
+| `rss_mb` | Resident memory in MB |
+| `interrupt_wakeups_per_s` | macOS only: times per second the processes were woken by an interrupt, like a timer firing |
+| `pkg_idle_wakeups_per_s` | macOS only: wakeups per second that took the CPU package out of idle, the costly kind for battery |
+| `energy_mw` | Apple silicon Macs on macOS 14 and later: energy the processes used, in milliwatts. Children that finished between samples aren't included |
+
+Wakeups are the number to watch for idle energy use: an idle program can wake up dozens of times a second while its CPU percent stays near 0. Linux has no wakeup or energy counters, and Intel Macs never fill in the energy counter, so those fields are left out there.
+
+The trace's `metadata.summary.program` holds the averages over the whole profile: `cpu_percent`, `rss_mb`, `max_rss_mb`, the wakeup rates and `energy_mw`, plus the number of `samples`. When the program exits, the `program` track drops to 0 and sampling stops. The time from the exit to the end of the profile still counts as zero CPU and memory in the averages, so a program that ran for half the profile averages half its busy CPU. `testingterm profile stop` prints them.
 
 ## Where files go
 
