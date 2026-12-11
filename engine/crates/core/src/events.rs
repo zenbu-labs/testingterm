@@ -23,6 +23,10 @@ impl Sender {
         Sender { inner, wake }
     }
 
+    pub fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        self.wake.clone()
+    }
+
     pub fn send(&self, event: Event) {
         if self.inner.send(event).is_ok() {
             (self.wake)();

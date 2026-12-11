@@ -511,7 +511,9 @@ async function recordCommand(args: Args): Promise<number> {
       print(`recording to ${target} (testingterm record stop to finish)`);
     } else if (action === "stop") {
       const reply = await connection.request("record", { action: "stop", path: file === undefined ? undefined : path.resolve(file) });
-      print(`${reply.path}  (${((reply.durationMs as number) / 1000).toFixed(1)}s)`);
+      const dropped = reply.droppedFrames as number;
+      // fixme: placeholder copy
+      print(`${reply.path}  (${((reply.durationMs as number) / 1000).toFixed(1)}s${dropped ? `, ${dropped} frames dropped` : ""})`);
     } else {
       // fixme: placeholder copy
       throw new UsageError("needs start or stop");

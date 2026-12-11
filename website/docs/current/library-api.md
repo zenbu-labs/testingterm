@@ -98,7 +98,7 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | `screenshot({ path, name, cursor })` | `{ path, width, height }` |
 | `pixels({ region, cursor })` | Raw RGBA of the frame or a `{ x, y, w, h }` region: `{ x, y, width, height, rgba, at(x, y) }`. See [pixels](artifacts#pixels) |
 | `startRecording({ path, fps })` | Starts a video next to any already running, each with its own path and fps (up to 60); returns `{ path }`. Starting a second one to the same path is an error |
-| `stopRecording(path?)` | Stops the recording at `path`, or the latest one `startRecording` started; returns `{ path, durationMs }`. Never stops the video recorded from launch (`record: true`, `--video`), which finishes on `close()` |
+| `stopRecording(path?)` | Stops the recording at `path`, or the latest one `startRecording` started; returns `{ path, durationMs, droppedFrames }`. Never stops the video recorded from launch (`record: true`, `--video`), which finishes on `close()`. `droppedFrames` counts frames the encoder had no time for; the video shows the previous frame longer instead |
 | `startProfile({ path })`, `stopProfile()` | Path of the trace |
 | `verify(statement, options)` | [Experimental](verify) |
 | `close()` | Stops the program and finishes every recording; returns `{ video, profile }` (`video` is the one recorded from launch) |

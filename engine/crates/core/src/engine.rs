@@ -11,7 +11,7 @@ use crate::config::{Config, Rgb, Theme};
 use crate::events::{ClientId, Event, Sender};
 use crate::frames::{Capture, PixelSpec, StoredPixels, Sync};
 use crate::input;
-use crate::output::{write_png, Recorder, SharedFrame};
+use crate::output::{write_png, Recorder, Renderer, Snapshot};
 use crate::profile::Profile;
 use crate::pty::Pty;
 use crate::raster::{Frame, Image, Overlay, Painter};
@@ -142,7 +142,7 @@ pub struct Engine {
     input_ready: Instant,
     progress: Progress,
     exited_at: Option<Instant>,
-    screen: Option<(u64, Screen)>,
+    screen: Option<(u64, Arc<Screen>)>,
     version: u64,
     hash: u64,
     last_output: Instant,
@@ -152,6 +152,8 @@ pub struct Engine {
     exit: Option<(Option<i32>, Option<String>)>,
     exit_announced: bool,
     recordings: Vec<Recording>,
+    renderer: Option<Renderer>,
+    wake: Arc<dyn Fn() + Send + std::marker::Sync>,
     profile: Option<Profile>,
     pointer: Option<(f32, f32)>,
     held: Option<ffi::GhosttyMouseButton>,
@@ -267,6 +269,7 @@ impl Engine {
         } else {
             None
         };
+        let wake = events.waker();
         let pty = Pty::spawn(&config, cell, events, resume_token.as_deref())?;
         mark("pty");
         let mut terminal = Terminal::new(config.cols, config.rows, config.scrollback).map_err(|e| e.to_string())?;
@@ -330,6 +333,8 @@ impl Engine {
             exit: None,
             exit_announced: false,
             recordings: Vec::new(),
+            renderer: None,
+            wake,
             profile,
             pointer: None,
             held: None,
@@ -572,7 +577,7 @@ impl Engine {
             }
             let mut screen = screen;
             screen.cursor_text = self.theme.cursor_text;
-            self.screen = Some((self.version, screen));
+            self.screen = Some((self.version, Arc::new(screen)));
         }
         &self.screen.as_ref().unwrap().1
     }
@@ -1368,12 +1373,16 @@ impl Engine {
     }
 
     pub fn render(&mut self, overlay: bool, cursor: bool) -> Frame {
+        let snapshot = self.snapshot(overlay, cursor);
+        self.painter.render(&snapshot.screen, &snapshot.images, snapshot.overlay.as_ref(), snapshot.cursor)
+    }
+
+    fn snapshot(&mut self, overlay: bool, cursor: bool) -> Snapshot {
         let images = self.images();
-        let now = Instant::now();
-        let overlay = if overlay { self.overlay(now) } else { None };
+        let overlay = if overlay { self.overlay(Instant::now()) } else { None };
         self.screen();
-        let screen = &self.screen.as_ref().unwrap().1;
-        self.painter.render(screen, &images, overlay.as_ref(), cursor)
+        let screen = self.screen.as_ref().unwrap().1.clone();
+        Snapshot { screen, images, overlay, cursor, style: self.painter.style() }
     }
 
     fn screenshot(&mut self, request: &Value) -> Result<Value, String> {
@@ -1644,7 +1653,11 @@ impl Engine {
             return Err(format!("already recording to {path}"));
         }
         let (width, height) = self.painter.size(self.config.cols, self.config.rows);
-        let recorder = Recorder::start(path, width, height, fps.clamp(1, 60), self.started)?;
+        let renderer = match &self.renderer {
+            Some(renderer) => renderer,
+            None => self.renderer.insert(Renderer::start()?),
+        };
+        let recorder = Recorder::start(path, width, height, fps.clamp(1, 60), self.started, renderer, self.wake.clone())?;
         self.recordings.push(Recording { recorder, file, version: 0, launch });
         Ok(())
     }
@@ -1669,25 +1682,29 @@ impl Engine {
             })?,
         };
         let recording = self.recordings.remove(index);
-        self.finish_recording(recording, &mut None)
+        self.finish_recordings(vec![recording]).remove(0)
     }
 
-    fn finish_recording(&mut self, recording: Recording, last_frame: &mut Option<SharedFrame>) -> Result<Value, String> {
-        let changed = recording.version != self.version;
-        let mut recorder = recording.recorder;
+    fn finish_recordings(&mut self, mut recordings: Vec<Recording>) -> Vec<Result<Value, String>> {
         let cap = self.exited_at.map(|at| at + Duration::from_millis(1000));
         let now = Instant::now();
         let at = cap.map_or(now, |cap| cap.min(now));
+        let version = self.version;
         // A second frame in the last slot makes the video a frame longer, so it is only taken when the screen changed in it.
-        if recorder.due(at) || changed {
-            let frame = match last_frame {
-                Some(frame) => frame,
-                None => last_frame.insert(SharedFrame::from(self.render(true, self.config.cursor))),
-            };
-            recorder.push(frame, at);
+        let targets: Vec<_> = recordings.iter_mut().filter(|r| r.recorder.due(at) || r.version != version).map(|r| r.recorder.take(at, true)).collect();
+        if !targets.is_empty() {
+            let snapshot = self.snapshot(true, self.config.cursor);
+            if let Some(renderer) = &self.renderer {
+                renderer.frame(snapshot, targets);
+            }
         }
-        let (path, duration) = recorder.finish(cap)?;
-        Ok(json!({ "path": path, "durationMs": duration }))
+        for recording in &mut recordings {
+            recording.recorder.end(cap);
+        }
+        recordings
+            .into_iter()
+            .map(|r| r.recorder.join().map(|done| json!({ "path": done.path, "durationMs": done.duration_ms, "droppedFrames": done.dropped })))
+            .collect()
     }
 
     fn record_op(&mut self, request: &Value) -> Result<Value, String> {
@@ -1753,10 +1770,10 @@ impl Engine {
             .map(|record| record.pid)
             .filter(|pid| self.pty.pid.is_some_and(|leader| session(leader as i32) > 0 && session(leader as i32) == session(*pid)));
         let mut clips = Vec::new();
-        let mut last_frame = None;
-        for recording in std::mem::take(&mut self.recordings) {
-            let launch = recording.launch;
-            if let Ok(video) = self.finish_recording(recording, &mut last_frame) {
+        let recordings = std::mem::take(&mut self.recordings);
+        let launched: Vec<bool> = recordings.iter().map(|r| r.launch).collect();
+        for (launch, finished) in launched.into_iter().zip(self.finish_recordings(recordings)) {
+            if let Ok(video) = finished {
                 if launch {
                     summary["video"] = video["path"].clone();
                 } else {
@@ -1812,13 +1829,31 @@ impl Engine {
         }
         let animating = self.animating(now);
         let version = self.version;
-        let wants_frame = |r: &Recording| r.recorder.due(now) && (r.version != version || animating);
-        if self.recordings.iter().any(wants_frame) {
+        let mut due = Vec::new();
+        for (index, recording) in self.recordings.iter_mut().enumerate() {
+            let recorder = &mut recording.recorder;
+            if recording.version == version && !animating && !recorder.behind() {
+                continue;
+            }
+            if recorder.busy() && recorder.wake_when_free() {
+                recorder.fall_behind(now);
+            } else if recorder.due(now) {
+                due.push(index);
+            }
+        }
+        if !due.is_empty() {
             let started = Instant::now();
-            let frame = SharedFrame::from(self.render(true, self.config.cursor));
-            for recording in self.recordings.iter_mut().filter(|r| wants_frame(r)) {
-                recording.recorder.push(&frame, now);
-                recording.version = version;
+            let snapshot = self.snapshot(true, self.config.cursor);
+            let targets = due
+                .into_iter()
+                .map(|index| {
+                    let recording = &mut self.recordings[index];
+                    recording.version = version;
+                    recording.recorder.take(now, false)
+                })
+                .collect();
+            if let Some(renderer) = &self.renderer {
+                renderer.frame(snapshot, targets);
             }
             if let Some(profile) = &mut self.profile {
                 profile.span(3, "video frame", started, Instant::now(), json!({}));
@@ -1842,8 +1877,9 @@ impl Engine {
         if self.resume.as_ref().is_some_and(Resume::has_record) {
             next.push(self.resume_checked + RESUME_OWNER_CHECK);
         }
-        for recording in &self.recordings {
-            if recording.version != self.version || animating {
+        // A busy recorder wakes the engine when its encoder takes the frame it has.
+        for recording in self.recordings.iter().filter(|r| !r.recorder.busy()) {
+            if recording.version != self.version || animating || recording.recorder.behind() {
                 next.push(recording.recorder.next_due().unwrap_or(now));
             }
         }

@@ -609,11 +609,12 @@ export class Terminal {
   /**
    * Stop the recording at `path`, or without one the latest still running {@link startRecording} recording. Never stops
    * the video recorded from launch (`--video`, `record: true`); that one finishes when the terminal closes.
+   * `droppedFrames` counts frames the encoder had no time for; the video shows the previous frame longer instead.
    */
-  async stopRecording(file?: string): Promise<{ path: string; durationMs: number }> {
-    const reply = await this.connection.request<{ path: string; durationMs: number } & Reply>("record", { action: "stop", path: file === undefined ? undefined : path.resolve(file) });
+  async stopRecording(file?: string): Promise<{ path: string; durationMs: number; droppedFrames: number }> {
+    const reply = await this.connection.request<{ path: string; durationMs: number; droppedFrames: number } & Reply>("record", { action: "stop", path: file === undefined ? undefined : path.resolve(file) });
     this.scope.produced.push(reply.path);
-    return { path: reply.path, durationMs: reply.durationMs };
+    return { path: reply.path, durationMs: reply.durationMs, droppedFrames: reply.droppedFrames };
   }
 
   // fixme: placeholder copy

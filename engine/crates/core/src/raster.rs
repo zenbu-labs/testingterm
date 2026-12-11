@@ -182,6 +182,15 @@ impl Frame {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub struct Style {
+    font_px: f32,
+    padding: u32,
+    scale: f32,
+    blank_kitty_placeholders: bool,
+    window: Option<(u32, u32)>,
+}
+
 pub struct Painter {
     fonts: Option<Fonts>,
     font_px: f32,
@@ -194,6 +203,17 @@ pub struct Painter {
 impl Painter {
     pub fn new(font_size: f32, scale: f32, padding: u32) -> Painter {
         Painter { fonts: None, font_px: font_size * scale, padding: (padding as f32 * scale).round() as u32, scale, blank_kitty_placeholders: false, window: None }
+    }
+
+    // Lists every field, so a new one doesn't compile until video frames render with it too.
+    pub fn style(&self) -> Style {
+        let Painter { fonts: _, font_px, padding, scale, blank_kitty_placeholders, window } = *self;
+        Style { font_px, padding, scale, blank_kitty_placeholders, window }
+    }
+
+    pub fn with_style(style: Style) -> Painter {
+        let Style { font_px, padding, scale, blank_kitty_placeholders, window } = style;
+        Painter { fonts: None, font_px, padding, scale, blank_kitty_placeholders, window }
     }
 
     fn fonts(&mut self) -> &mut Fonts {

@@ -265,6 +265,34 @@ test("close finishes recordings that are still running", async () => {
   for (const clip of clips) assert.ok(mp4(clip).samples > 0);
 });
 
+test("input reaches the program as fast while a recording's encoder can't keep up", async () => {
+  // Every frame redraws a large screen with new characters, which takes the H.264 encoder far longer than a frame slot.
+  const wheel = async (recording) => {
+    const term = launch(["node", path.join(fixtures, "redraw.mjs")], { artifacts: out, cols: 160, rows: 48 });
+    await term.waitForText("!");
+    const clip = recording ? (await term.startRecording({ fps: 60 })).path : undefined;
+    await pause(500);
+    const times = [];
+    for (let i = 0; i < 20; i++) {
+      const start = performance.now();
+      await term.wheel(i % 2 ? 1 : -1, { col: 5, row: 5 });
+      times.push(performance.now() - start);
+    }
+    times.sort((a, b) => a - b);
+    const stopped = clip && (await term.stopRecording(clip));
+    await term.close();
+    return { p90: times[17], max: times[19], stopped };
+  };
+  const off = await wheel(false);
+  const on = await wheel(true);
+  assert.ok(on.p90 < off.p90 + 20, `wheel p90 ${on.p90.toFixed(1)}ms recording, ${off.p90.toFixed(1)}ms not`);
+  assert.ok(on.max < off.max + 100, `wheel max ${on.max.toFixed(1)}ms recording, ${off.max.toFixed(1)}ms not`);
+  assert.ok(on.stopped.droppedFrames > 0, JSON.stringify(on.stopped));
+  const clip = mp4(on.stopped.path);
+  assert.ok(clip.samples > 0);
+  assert.ok(Math.abs(clip.durationMs - on.stopped.durationMs) < 1000 / 60, `clip ${clip.durationMs}ms, stopRecording said ${on.stopped.durationMs}ms`);
+});
+
 test("processes() lists the program and its children until it exits, and info().programPid turns null", async () => {
   const term = launch(["node", path.join(fixtures, "tree.mjs")], { artifacts: out });
   const child = Number((await term.waitForText(/child \d+/)).split(" ")[1]);

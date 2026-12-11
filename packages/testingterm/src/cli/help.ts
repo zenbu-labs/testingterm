@@ -301,6 +301,10 @@ finishes the given file, or the latest one started with record start, and
 prints its path. The video from new --record finishes when the terminal
 closes.
 
+Recording never slows down input or output: when the machine is too busy to
+encode every frame, frames are dropped and the video shows the previous one
+longer. stop prints how many.
+
 Examples:
   testingterm record start
   testingterm record start /tmp/glitch.mp4 --fps 60

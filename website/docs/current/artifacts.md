@@ -45,7 +45,7 @@ Or start and stop around part of a test:
 ```js
 await term.startRecording();
 await term.press("F6");
-const { path, durationMs } = await term.stopRecording();
+const { path, durationMs, droppedFrames } = await term.stopRecording();
 ```
 
 Recordings run side by side, each with its own path and fps, so a test recorded with `--video on` can still take a 60fps clip of the moment that matters:
@@ -61,6 +61,8 @@ await term.stopRecording(clip);
 From the CLI: `testingterm run --video on` records every terminal, `--video retain-on-failure` keeps only the failures (clips from `startRecording` are always kept). `testingterm record start [file] [--fps <n>]` and `record stop [file]` work the same way.
 
 Videos are H.264 MP4s encoded in process (no ffmpeg needed). Frames are only encoded when the screen changes, at up to `fps` (default 30, at most 60), and `durationMs` is the video's length. By default the mouse pointer, clicks and keys pressed are drawn into the video so viewers can follow along; turn that off with `overlay: false`. Recording stops one second after the program exits, so videos don't end with long blank tails.
+
+Recording doesn't slow the test down. Frames are rendered and encoded on their own threads, so while a video records, input reaches the program and output reaches the screen as fast as without one. When the machine is too busy (or the frame too large) to encode every frame, the video skips frames and shows the previous one longer; `droppedFrames` from `stopRecording()` says how many. `stopRecording()` and `close()` still wait for the encoder to finish the file. A 100x30 terminal at the default scale takes the encoder about 40ms per changed frame, so a full-size video of a busy screen comes out nearer 25fps than 30 on an idle machine, and lower on a loaded one.
 
 ## Profiles
 
