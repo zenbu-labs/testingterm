@@ -151,15 +151,27 @@ async function upload(store: Store, key: string, file: string, contentType = "ap
   return { file: key, sha256: sha256(body), size: body.length };
 }
 
+async function fetchBundle(store: Store, bundle: Bundle) {
+  const body = await store.get(bundle.file);
+  // fixme: placeholder copy
+  if (!body || sha256(body) !== bundle.sha256) throw new Error(`${bundle.file} is missing or does not match its recorded sha256`);
+  fs.mkdirSync(path.join(OUT, "pack"), { recursive: true });
+  fs.writeFileSync(path.join(OUT, "pack", path.basename(bundle.file)), body);
+}
+
 export async function release() {
   const manifest = JSON.parse(fs.readFileSync(path.join(PACKAGE, "package.json"), "utf8")) as { version: string };
   const version = manifest.version;
   const channel = values.channel ?? (version.includes("-") ? "alpha" : "stable");
   const store = values.to === "r2" ? r2Store() : dirStore(path.resolve(values.to!));
   const base = (values.base ?? (values.to === "r2" ? "https://testingterm.com/install" : "http://127.0.0.1:4790")).replace(/\/$/, "");
-  if (channel === "stable" && !values.force && (await store.has(`v1/builds/${version}.json`))) {
-    // fixme: placeholder copy
-    throw new Error(`${version} is already published; bump the version in packages/testingterm/package.json`);
+  const record = `v1/builds/${version}.json`;
+  const done = !values.force && (await store.get(record));
+  if (done) {
+    log(`${version} is already on ${store.name}; downloading its app tarballs instead of uploading`);
+    const published = JSON.parse(new TextDecoder().decode(done)) as Release;
+    for (const { app } of Object.values(published.targets)) await fetchBundle(store, app);
+    return published;
   }
   if (values.build) {
     if (!values.engines) run("cargo", ["build", "--release", "--manifest-path", path.join(ROOT, "engine", "Cargo.toml")]);
@@ -193,7 +205,6 @@ export async function release() {
     result.targets[target] = { app: appBundle, runtime };
     log(`  ${target}: app ${(appBundle.size / 1e6).toFixed(1)} MB, node ${(runtime.size / 1e6).toFixed(1)} MB`);
   }
-  await store.put(`v1/builds/${version}.json`, json(result), { contentType: "application/json", cacheControl: IMMUTABLE });
   const script = new TextEncoder().encode(installer(result, base));
   for (const name of channel === "stable" ? ["stable", "alpha"] : [channel]) {
     const previous = await store.get(`v1/${name}/history.json`);
@@ -202,6 +213,7 @@ export async function release() {
     await store.put(`v1/${name}/latest.json`, json({ ...result, channel: name }), { contentType: "application/json", cacheControl: REVALIDATE });
     await store.put(`v1/${name}/install.sh`, name === channel ? script : new TextEncoder().encode(installer({ ...result, channel: name }, base)), { contentType: "text/x-shellscript", cacheControl: REVALIDATE });
   }
+  await store.put(record, json(result), { contentType: "application/json", cacheControl: IMMUTABLE });
   log(`published ${version}: ${base}/v1/${channel}/install.sh`);
   return result;
 }

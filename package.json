@@ -7,7 +7,7 @@
     "engine": "cargo build --release --manifest-path engine/Cargo.toml",
     "build": "pnpm engine && pnpm --filter testingterm build",
     "typecheck": "pnpm --filter testingterm typecheck",
-    "test": "pnpm --filter testingterm test",
+    "test": "pnpm --filter testingterm test && node --test scripts/*.test.ts",
     "release": "node scripts/release.ts",
     "website": "pnpm --filter testingterm-website dev"
   }

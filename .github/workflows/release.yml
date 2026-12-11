@@ -105,20 +105,22 @@ jobs:
       - name: Publish to npm
         run: |
           node scripts/npm-packages.ts --engines engines --targets darwin-arm64,darwin-x64,linux-x64,linux-arm64 > out/npm-dirs.txt
-          while read -r dir; do
-            name="$(node -p "require('$dir/package.json').name")"
-            if npm view "$name@${{ steps.version.outputs.version }}" version >/dev/null 2>&1; then
-              echo "$name@${{ steps.version.outputs.version }} is already on npm"
-              continue
-            fi
-            npm publish "$dir" --access public
-          done < out/npm-dirs.txt
+          xargs node scripts/npm-publish.ts < out/npm-dirs.txt
       - name: GitHub release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "${GITHUB_REF_NAME}" out/pack/testingterm-*.tar.gz --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag
+        run: |
+          draft="$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [ "$draft" = false ]; then
+            echo "release ${GITHUB_REF_NAME} is already published"
+          elif [ "$draft" = true ]; then
+            gh release upload "${GITHUB_REF_NAME}" out/pack/testingterm-*.tar.gz --clobber
+            gh release edit "${GITHUB_REF_NAME}" --draft=false
+          else
+            gh release create "${GITHUB_REF_NAME}" out/pack/testingterm-*.tar.gz --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag
+          fi
       - name: Summary
         run: |
           echo "### testingterm ${{ steps.version.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"

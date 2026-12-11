@@ -4,6 +4,12 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.26
+
+- Releases no longer stop halfway when npm's provenance signing or the registry has a brief outage. `npm publish` is retried with backoff (up to 8 tries over about 5 minutes) when it fails with a transparency log error, a 5xx, or a network error, and fails at once on anything else. Provenance is still attached to every package.
+- Re-running a failed release continues where it stopped: packages the registry already has are skipped (asked of the registry directly, past npm's CDN cache, and a "cannot publish over previously staged version" answer counts as published), and the installer tarballs are reused instead of failing with "already published".
+- `testingterm` itself is published only after every engine package downloads from the registry, so a new version no longer goes live while npm still answers 404 for its engine.
+
 ## 0.0.25
 
 - `testingterm run` finds every test a file declares. It used to decide which file a `test()` belonged to from the call's stack trace, so tests declared through a helper module (`export function showsHelp(cmd) { test(...) }`) and test files inside a package named `testingterm` were silently dropped, and the file was reported as a passing script with no tests. A test now belongs to the test file whose top level declared it, directly or through helpers, and a test file that another test file imports keeps its own tests.
