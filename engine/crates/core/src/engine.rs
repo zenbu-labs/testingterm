@@ -79,7 +79,21 @@ enum Input {
     Text(String),
     Key(input::Key),
     Paste(String),
-    Mouse(Value),
+    Mouse(Value, Option<Along>),
+}
+
+// A point in the unit the caller gave. Cells become pixels when the input is sent, at the cell size of that moment.
+#[derive(Clone, Copy)]
+enum Spot {
+    Pixel(f64, f64),
+    Cell(f64, f64),
+}
+
+struct Along {
+    from: Spot,
+    to: Spot,
+    step: u64,
+    steps: u64,
 }
 
 struct Chunk {
@@ -842,8 +856,8 @@ impl Engine {
                 };
                 Ok((bytes, Some(json!({ "bracketed": bracketed }))))
             }
-            Input::Mouse(request) => {
-                let (bytes, value) = self.perform_mouse(&request)?;
+            Input::Mouse(request, along) => {
+                let (bytes, value) = self.perform_mouse(&request, along.as_ref())?;
                 self.progress.sent = Some(self.progress.sent.unwrap_or(false) || !bytes.is_empty());
                 Ok((bytes, Some(value)))
             }
@@ -891,7 +905,7 @@ impl Engine {
                     let mut mouse = false;
                     while reply.is_none() {
                         let Some(dropped) = self.inputs.pop_front() else { break };
-                        mouse |= matches!(dropped.input, Input::Mouse(_));
+                        mouse |= matches!(dropped.input, Input::Mouse(..));
                         reply = dropped.reply;
                     }
                     if mouse && self.held.take().is_some() {
@@ -968,18 +982,27 @@ impl Engine {
         Ok((vec![Chunk { input: Input::Paste(text), gap: KEY_GAP, caption }], json!({})))
     }
 
-    fn point(&mut self, request: &Value, name: &str) -> Result<(f32, f32), String> {
+    fn spot(request: &Value, name: &str) -> Result<Spot, String> {
         let x = param(request, "x").and_then(|v| v.as_f64());
         let y = param(request, "y").and_then(|v| v.as_f64());
         let (Some(x), Some(y)) = (x, y) else {
             // fixme: placeholder copy
             return Err(format!("{name} needs x and y"));
         };
+        Ok(if param(request, "unit").and_then(|v| v.as_str()) == Some("cell") { Spot::Cell(x, y) } else { Spot::Pixel(x, y) })
+    }
+
+    fn place(&mut self, spot: Spot) -> (f64, f64) {
         let metrics = self.painter.metrics();
         let pad = self.painter.padding as f64;
-        if param(request, "unit").and_then(|v| v.as_str()) == Some("cell") {
-            return Ok(((pad + (x + 0.5) * metrics.width as f64) as f32, (pad + (y + 0.5) * metrics.height as f64) as f32));
+        match spot {
+            Spot::Pixel(x, y) => (x, y),
+            Spot::Cell(col, row) => (pad + (col + 0.5) * metrics.width as f64, pad + (row + 0.5) * metrics.height as f64),
         }
+    }
+
+    fn point(&mut self, request: &Value, name: &str) -> Result<(f32, f32), String> {
+        let (x, y) = self.place(Self::spot(request, name)?);
         Ok((x as f32, y as f32))
     }
 
@@ -1039,7 +1062,7 @@ impl Engine {
     }
 
     fn mouse_op(&mut self, request: &Value) -> Result<(Vec<Chunk>, Value), String> {
-        self.point(request, "mouse")?;
+        Self::spot(request, "mouse")?;
         let action = text_param(request, "action").unwrap_or_else(|| "click".into());
         if !MOUSE_ACTIONS.contains(&action.as_str()) {
             return Err(unknown_mouse_action(&action));
@@ -1047,12 +1070,20 @@ impl Engine {
         Self::check_mouse_options(request)?;
         bounded(request, "count", 1, 1, MAX_REPEAT as i64, "click count")?;
         bounded(request, "deltaY", 3, -(MAX_REPEAT as i64), MAX_REPEAT as i64, "wheel deltaY")?;
-        Ok((vec![Chunk::new(Input::Mouse(request.clone()), KEY_GAP)], json!({})))
+        Ok((vec![Chunk::new(Input::Mouse(request.clone(), None), KEY_GAP)], json!({})))
     }
 
-    fn perform_mouse(&mut self, request: &Value) -> Result<(Vec<u8>, Value), String> {
+    fn perform_mouse(&mut self, request: &Value, along: Option<&Along>) -> Result<(Vec<u8>, Value), String> {
         let action = text_param(request, "action").unwrap_or_else(|| "click".into());
-        let (x, y) = self.point(request, "mouse")?;
+        let (x, y) = match along {
+            Some(&Along { from, to, step, steps }) => {
+                let ((x0, y0), (x1, y1)) = (self.place(from), self.place(to));
+                // Multiplying before dividing keeps a move that falls on a cell boundary exactly on it, so it reports the cell it starts.
+                let at = |a: f64, b: f64| (a + (b - a) * step as f64 / steps as f64) as f32;
+                (at(x0, x1), at(y0, y1))
+            }
+            None => self.point(request, "mouse")?,
+        };
         let button = Self::mouse_button(request);
         let mods = Self::mouse_mods(request);
         self.pointer = Some((x, y));
@@ -1128,17 +1159,16 @@ impl Engine {
             // fixme: placeholder copy
             return Err("drag needs from and to points".into());
         };
-        let (from, to) = (self.point(from, "drag from")?, self.point(to, "drag to")?);
+        let (from, to) = (Self::spot(from, "drag from")?, Self::spot(to, "drag to")?);
         Self::check_mouse_options(request)?;
         let (button, mods) = (param(request, "button").cloned(), param(request, "mods").cloned());
         let schedule = drag_schedule(steps, duration);
-        let event = |action: &str, (x, y): (f32, f32), gap| Chunk::new(Input::Mouse(json!({ "action": action, "x": x, "y": y, "button": button, "mods": mods })), gap);
-        let mut chunks = vec![event("down", from, schedule[0])];
-        for (i, gap) in (1..=steps).zip(&schedule[1..]) {
-            let t = i as f32 / steps as f32;
-            chunks.push(event("move", (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t), *gap));
+        let event = |action: &str, step: u64, gap| Chunk::new(Input::Mouse(json!({ "action": action, "button": button, "mods": mods }), Some(Along { from, to, step, steps })), gap);
+        let mut chunks = vec![event("down", 0, schedule[0])];
+        for (step, gap) in (1..=steps).zip(&schedule[1..]) {
+            chunks.push(event("move", step, *gap));
         }
-        chunks.push(event("up", to, KEY_GAP));
+        chunks.push(event("up", steps, KEY_GAP));
         Ok((chunks, json!({})))
     }
 
@@ -2456,7 +2486,7 @@ mod tests {
         let zoomed = engine.set_font_size(&json!({ "points": 9 })).unwrap();
         let (cols, rows) = (zoomed["cols"].as_u64().unwrap(), zoomed["rows"].as_u64().unwrap());
         let (width, height) = engine.painter.size(engine.config.cols, engine.config.rows);
-        let (bytes, value) = engine.perform_mouse(&json!({ "action": "click", "x": width - 1, "y": height - 1 })).unwrap();
+        let (bytes, value) = engine.perform_mouse(&json!({ "action": "click", "x": width - 1, "y": height - 1 }), None).unwrap();
         assert_eq!((value["col"].as_u64(), value["row"].as_u64()), (Some(cols - 1), Some(rows - 1)));
         assert_eq!(String::from_utf8(bytes).unwrap(), format!("\x1b[<0;{cols};{rows}M\x1b[<0;{cols};{rows}m"));
     }
@@ -2661,7 +2691,7 @@ mod tests {
     fn a_chunk_that_fails_to_encode_drops_the_rest_of_its_request() {
         let mut engine = engine();
         let replies = Replies::connect(&mut engine);
-        let event = |action: &str, gap| Chunk::new(Input::Mouse(json!({ "action": action, "x": 1, "y": 1 })), gap);
+        let event = |action: &str, gap| Chunk::new(Input::Mouse(json!({ "action": action, "x": 1, "y": 1 }), None), gap);
         let pending = Pending { client: 7, id: json!(1), value: json!({}), op: "drag".into(), started: Instant::now(), args: None };
         let second = Duration::from_secs(1);
         engine.enqueue(vec![event("down", second), event("bogus", second), Chunk::new(Input::Text("x".into()), second), event("up", KEY_GAP)], pending);
@@ -2717,6 +2747,49 @@ mod tests {
         assert_eq!(reply.len(), 2);
         assert_eq!((reply[1]["ok"].as_bool(), reply[1]["sent"].as_bool(), reply[1]["mouseTracking"].as_bool()), (Some(true), Some(false), Some(false)));
         assert_eq!((engine.pointer, engine.held), (Some((200.0, 30.0)), None));
+    }
+
+    #[test]
+    fn a_cell_drag_lands_on_its_cells_when_the_font_size_changes_mid_drag() {
+        let mut engine = engine();
+        engine.resize(&json!({ "cols": 40, "rows": 10 })).unwrap();
+        output(&mut engine, "\x1b[?1002h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":0,"y":0,"unit":"cell"},"to":{"x":5,"y":1,"unit":"cell"},"steps":4,"duration":100}"#);
+        assert_eq!(sent.take(), "\x1b[<0;1;1M");
+        let zoomed = engine.set_font_size(&json!({ "points": 30 })).unwrap();
+        assert!(zoomed["cols"].as_u64().unwrap() > 5 && zoomed["rows"].as_u64().unwrap() > 1, "{zoomed}");
+        engine.tick(Instant::now() + Duration::from_millis(200));
+        assert_eq!(sent.take(), "\x1b[<32;2;1M\x1b[<32;4;2M\x1b[<32;5;2M\x1b[<32;6;2M\x1b[<0;6;2m");
+        let reply = id_replies(&replies);
+        assert_eq!((reply[0]["col"].as_u64(), reply[0]["row"].as_u64()), (Some(5), Some(1)));
+    }
+
+    #[test]
+    fn a_pixel_point_stays_put_when_the_font_size_changes_mid_drag() {
+        let mut engine = engine();
+        engine.resize(&json!({ "cols": 40, "rows": 10 })).unwrap();
+        output(&mut engine, "\x1b[?1002h\x1b[?1006h");
+        let replies = Replies::connect(&mut engine);
+        let (x, y) = engine.point(&json!({ "x": 10, "y": 3, "unit": "cell" }), "to").unwrap();
+        engine.request(7, &json!({ "id": 1, "op": "drag", "from": { "x": 0, "y": 0, "unit": "cell" }, "to": { "x": x, "y": y }, "steps": 4, "duration": 100 }).to_string());
+        engine.set_font_size(&json!({ "points": 30 })).unwrap();
+        engine.tick(Instant::now() + Duration::from_millis(200));
+        let reply = id_replies(&replies);
+        let (_, there) = engine.perform_mouse(&json!({ "action": "move", "x": x, "y": y }), None).unwrap();
+        assert_ne!((there["col"].as_u64(), there["row"].as_u64()), (Some(10), Some(3)));
+        assert_eq!((reply[0]["col"].as_u64(), reply[0]["row"].as_u64()), (there["col"].as_u64(), there["row"].as_u64()));
+    }
+
+    #[test]
+    fn a_drag_move_on_a_cell_boundary_reports_the_cell_it_starts() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1002h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":1,"y":0,"unit":"cell"},"to":{"x":4,"y":0,"unit":"cell"},"steps":6}"#);
+        engine.tick(Instant::now() + Duration::from_millis(100));
+        assert_eq!(sent.take(), "\x1b[<0;2;1M\x1b[<32;3;1M\x1b[<32;3;1M\x1b[<32;4;1M\x1b[<32;4;1M\x1b[<32;5;1M\x1b[<32;5;1M\x1b[<0;5;1m");
     }
 
     #[test]

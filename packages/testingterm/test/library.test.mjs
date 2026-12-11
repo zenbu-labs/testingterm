@@ -1113,6 +1113,19 @@ test("drag moves are encoded with the mouse modes the program turned on after th
   await term.close();
 });
 
+test("a drag in cells still ends on its cell when the font size changes mid-drag", async () => {
+  const term = launch(drag, { artifacts: out, cols: 100, rows: 6 });
+  await term.waitForText("drag me");
+  let done = false;
+  const dragged = term.drag({ col: 0, row: 0 }, { col: 5, row: 1 }, { duration: 2000 }).then(() => (done = true));
+  await term.setFontSize(20);
+  assert.equal(done, false, "the zoom landed after the drag");
+  await dragged;
+  const result = await dragResult(term);
+  assert.deepEqual([result.from, result.to], ["1,1", "6,2"]);
+  await term.close();
+});
+
 test("a drag cut short by the program exiting after the press resolves, and one after the exit rejects", async () => {
   const term = launch([...drag, "exit"], { artifacts: out, cols: 100, rows: 6 });
   await term.waitForText("drag me");

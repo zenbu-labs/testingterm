@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.23
+
+- A `drag` between `{ col, row }` points now ends on the cell it was given when `setFontSize` changes the cell size while it runs. It used to turn both points into pixels when it was queued, so after a zoom the remaining moves and the release landed on other cells. Each move and the release are now placed when they are sent, like every other mouse request: cell points use the cell size at that moment and pixel points stay where they are.
+
 ## 0.0.22
 
 - An npm install that silently skipped the engine package now works anyway. npm treats `@zenbu-labs/testingterm-<platform>` as an optional dependency and drops it without an error when its download fails, which happens for a few minutes after every release. The first time testingterm needs the engine and can't find it, it downloads that exact version from the npm registry (or `npm_config_registry`), verifies it against the registry's sha512 integrity, and caches it under `~/.local/state/testingterm/engines/`. When that fails too, the error says the install is incomplete and gives the command that fixes it, `npm install testingterm@<version>`, instead of the old "build it with: pnpm engine".
