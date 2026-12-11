@@ -1245,6 +1245,17 @@ test("drag says which option is not a number", async () => {
   await term.close();
 });
 
+test("a type delay goes between characters, so the next input follows the last one after the usual 5ms", async () => {
+  const term = launch(["node", path.join(fixtures, "keytimes.mjs")], { artifacts: out });
+  await term.waitForText("ready");
+  await term.type("a", { delay: 1000 });
+  await term.press("b");
+  await term.waitForText("key b at");
+  const at = Number(/key b at (\d+)/.exec(await term.text())?.[1]);
+  assert.ok(at < 200, `b arrived ${at}ms after a`);
+  await term.close();
+});
+
 test("queued input options are bounded", async () => {
   const term = launch(drag, { artifacts: out, cols: 100, rows: 6 });
   await term.waitForText("drag me");

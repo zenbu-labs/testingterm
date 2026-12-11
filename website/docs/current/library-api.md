@@ -63,7 +63,7 @@ Reads return the screen as the terminal presents it: during a synchronized updat
 
 | Method | Notes |
 | --- | --- |
-| `type(text, { delay })` | `\n` presses Enter |
+| `type(text, { delay })` | `\n` presses Enter; `delay` ms go between characters, not after the last |
 | `press(keys, { count })` | `"Enter"`, `"ctrl+c"`, or an array |
 | `paste(text)` | Bracketed paste when enabled |
 | `click(point, { button, count, modifiers })` | Point is `{ x, y }` pixels or `{ col, row }`; returns `{ sent }` |

@@ -423,6 +423,28 @@ test("a command waiting on an engine that crashes fails with the engine's own er
   }
 });
 
+test("type --delay holds later input only between its characters, and not at all once stopped", async () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "keytimes.mjs");
+  const id = tt("new", "--", "node", fixture).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "ready");
+    tt("type", "--delay", "600000", "a");
+    const press = spawnSync(process.execPath, [cli, "press", "b"], { env, timeout: 10000 });
+    assert.equal(press.status, 0, `press b exited ${press.status ?? press.signal}`);
+    tt("wait", "--text", "key b at", "--timeout", "5000");
+    const typing = spawn(process.execPath, [cli, "type", "--delay", "600000", "cd"], { env, stdio: "ignore" });
+    tt("wait", "--text", "key c at");
+    typing.kill("SIGINT");
+    await once(typing, "exit");
+    const pressed = spawnSync(process.execPath, [cli, "press", "e"], { env, timeout: 10000 });
+    assert.equal(pressed.status, 0, `press e exited ${pressed.status ?? pressed.signal}`);
+    tt("wait", "--text", "key e at", "--timeout", "5000");
+    assert.doesNotMatch(tt("screen"), /key d/);
+  } finally {
+    tt("close", "--id", id);
+  }
+});
+
 test("visibility hides and shows the terminal, and new --hidden starts hidden", () => {
   const fixture = path.join(import.meta.dirname, "fixtures", "visibility.mjs");
   const id = tt("new", "--hidden", "--", "node", fixture).split("\n")[0].trim();

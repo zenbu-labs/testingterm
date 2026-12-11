@@ -12,7 +12,7 @@ await term.type("ls -la\n");
 await term.type("slowly", { delay: 50 });
 ```
 
-`\n` presses Enter. Text is encoded the way the program asked for it: plain bytes normally, or key events when it turned on the kitty keyboard protocol.
+`\n` presses Enter. With `delay`, characters go one at a time with that many milliseconds between them; the call resolves once the last one is sent, and the next input follows it after the usual 5ms. To give the program time after the last character, wait for what it does next. Text is encoded the way the program asked for it: plain bytes normally, or key events when it turned on the kitty keyboard protocol.
 
 ## Keys
 
