@@ -50,7 +50,7 @@ await term.drag({ col: 2, row: 5 }, { col: 30, row: 5 }, { steps: 30, duration: 
 await term.wheel(3);
 ```
 
-`drag` presses, makes `steps` even moves (default 5, up to 10000) and releases. By default the moves go 5ms apart; `duration` (ms, up to 10 minutes) spreads them evenly over that time instead, like a person dragging, which matters for apps that do work on each pointer event. A `duration` shorter than `steps` × 5ms sends the moves faster than the default.
+`drag` presses, makes `steps` even moves (default 5, up to 10000) and releases. By default the moves go 5ms apart; `duration` (ms, up to 10 minutes) spreads them evenly over that time instead, like a person dragging, which matters for apps that do work on each pointer event. A `duration` shorter than `steps` × 5ms sends the moves faster than the default. Each move is placed when it is sent, so a `{ col, row }` drag still ends on its cell when `setFontSize` changes the cell size partway through.
 
 Programs only receive clicks when they turned on mouse reporting. `click` returns `{ sent }` so you can tell, and `screen().mouseTracking` says whether reporting is on. When it is off, `wheel` scrolls the terminal's own history (or sends arrow keys in full screen apps), like a real terminal.
 
