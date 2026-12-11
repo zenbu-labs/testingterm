@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.33
+
+- `verify` tells the agent the right line again. Its excerpt of the code that called `verify` skipped every stack frame under testingterm's package folder by plain prefix, so a test file inside a package named `testingterm`, or in a folder like `testingterm-foo` next to it, got an excerpt of the wrong file (often a Node internal such as `/process/task_queues:103`) or none at all. The excerpt and the runner's choice of which file a `test()` belongs to now come from one place: inside `testingterm run`, the outermost line in a test file `run` was given (the test file's line even when a helper module calls `verify`); otherwise the nearest line outside testingterm's own `src/` and `dist/` folders.
+
 ## 0.0.32
 
 - `type(text, { delay })` and `testingterm type --delay` wait between characters, not after the last one. The engine used to hold every later input for one more delay after the last character, so `type --delay 600000 a` replied at once and then held every other command's input for 10 minutes, and a smaller delay added itself to whatever input came next. Input that follows now goes after the usual 5ms gap, or the 60ms gap if the last character was a lone ESC. `press`, `paste`, clicks and drags already ended on the 5ms gap; the engine now ends every request that sends input on it. To give a program time after the last character (a debounced search, say), wait for what it does next, like `waitForText`, rather than relying on the delay.

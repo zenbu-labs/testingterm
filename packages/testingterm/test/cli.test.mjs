@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { mp4 } from "./mp4.mjs";
 
@@ -292,6 +293,33 @@ test("run finds tests in a file inside the package and in the helpers it imports
   assert.equal(result.status, 0, result.stderr);
   const report = JSON.parse(result.stdout);
   assert.deepEqual(report.tests.map((t) => [t.name, t.status]), [["declared here", "passed"], ["echoes one", "passed"], ["echoes two", "passed"]]);
+});
+
+test("verify shows the line that called it, in a file inside the package or in a sibling folder", () => {
+  const fixtures = path.join(import.meta.dirname, "fixtures");
+  const root = path.join(import.meta.dirname, "..");
+  const sibling = fs.mkdtempSync(path.join(root, "..", "testingterm-foo-"));
+  try {
+    fs.copyFileSync(path.join(fixtures, "fake-agent.mjs"), path.join(sibling, "fake-agent.mjs"));
+    const source = fs.readFileSync(path.join(fixtures, "verify-site.mjs"), "utf8");
+    fs.writeFileSync(path.join(sibling, "verify-site.mjs"), source.replace('"testingterm"', JSON.stringify(pathToFileURL(path.join(root, "dist", "index.js")).href)));
+    const line = source.split("\n").findIndex((text) => text.includes("term.verify(")) + 1;
+    for (const dir of [fixtures, fs.realpathSync(sibling)]) {
+      const file = path.join(dir, "verify-site.mjs");
+      for (const command of [[file], [cli, "run", file, "--out", path.join(state, "verify-site")]]) {
+        const prompt = path.join(state, "prompt.txt");
+        fs.rmSync(prompt, { force: true });
+        const result = spawnSync(process.execPath, command, { env: { ...env, PROMPT_OUT: prompt }, encoding: "utf8" });
+        assert.equal(result.status, 0, result.stderr);
+        const text = fs.readFileSync(prompt, "utf8");
+        const from = text.split("\n").find((row) => row.startsWith("The check comes from "));
+        assert.equal(from?.replace(/ \(test ".*"\)/, ""), `The check comes from ${file}:${line}:`, text);
+        assert.match(text, new RegExp(`\\n {3}${line} > await term\\.verify\\(`));
+      }
+    }
+  } finally {
+    fs.rmSync(sibling, { recursive: true, force: true });
+  }
 });
 
 test("a test file another test file imports keeps its own tests and test.only", () => {

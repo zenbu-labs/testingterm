@@ -4,9 +4,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
-import { fileURLToPath } from "node:url";
 
-import type { Scope } from "./context.ts";
+import type { CallSite, Scope } from "./context.ts";
 import { PACKAGE_ROOT } from "./paths.ts";
 import type { AgentChoice, VerifyOptions, VerifyResult } from "./types.ts";
 
@@ -75,27 +74,17 @@ export function chooseAgent(choice: AgentChoice | undefined): Launch {
   throw new Error("verify needs Claude Code or Codex installed and signed in, or an ACP agent passed as { agent: { command, args } }");
 }
 
-function callSite(stack: string): { file: string; line: number; excerpt: string } | null {
-  const own = path.resolve(PACKAGE_ROOT);
-  for (const frame of stack.split("\n").slice(1)) {
-    const match = /\(?((?:file:\/\/)?\/[^():]+):(\d+):\d+\)?\s*$/.exec(frame);
-    if (!match) continue;
-    const file = match[1].startsWith("file://") ? fileURLToPath(match[1]) : match[1];
-    if (file.startsWith(own) || file.includes("node:")) continue;
-    const line = Number(match[2]);
-    try {
-      const lines = fs.readFileSync(file, "utf8").split("\n");
-      const start = Math.max(0, line - 12);
-      const excerpt = lines
-        .slice(start, line + 3)
-        .map((text, i) => `${String(start + i + 1).padStart(4)}${start + i + 1 === line ? " >" : "  "} ${text}`)
-        .join("\n");
-      return { file, line, excerpt };
-    } catch {
-      return { file, line, excerpt: "" };
-    }
+function excerpt(site: CallSite): string {
+  try {
+    const lines = fs.readFileSync(site.file, "utf8").split("\n");
+    const start = Math.max(0, site.line - 12);
+    return lines
+      .slice(start, site.line + 3)
+      .map((text, i) => `${String(start + i + 1).padStart(4)}${start + i + 1 === site.line ? " >" : "  "} ${text}`)
+      .join("\n");
+  } catch {
+    return "";
   }
-  return null;
 }
 
 function cliShim(dir: string): string {
@@ -107,9 +96,8 @@ function cliShim(dir: string): string {
   return bin;
 }
 
-function prompt(terminal: Inspectable, expectation: string, options: VerifyOptions, scope: Scope, stack: string, screen: string): string {
+function prompt(terminal: Inspectable, expectation: string, options: VerifyOptions, scope: Scope, site: CallSite | null, screen: string): string {
   const id = terminal.id;
-  const site = callSite(stack);
   const steps = scope.steps
     .filter((step) => step.terminal === terminal.name)
     .slice(-30)
@@ -136,7 +124,7 @@ Inspect it with these commands:
   testingterm screenshot --id ${id} <file.png>   a pixel-exact image; read the PNG to see layout and colors
   testingterm scrollback --id ${id}              everything printed, including scrolled-off lines
 ${interact}
-${site ? `\nThe check comes from ${site.file}:${site.line}${scope.name !== "script" ? ` (test "${scope.name}")` : ""}:\n${site.excerpt}\n` : ""}${steps ? `\nWhat the test did so far:\n${steps}\n` : ""}
+${site ? `\nThe check comes from ${site.file}:${site.line}${scope.name !== "script" ? ` (test "${scope.name}")` : ""}:\n${excerpt(site)}\n` : ""}${steps ? `\nWhat the test did so far:\n${steps}\n` : ""}
 The screen right now:
 \`\`\`
 ${screen}
@@ -165,7 +153,7 @@ function verdictFrom(reports: unknown[], transcript: string): Verdict | null {
   return null;
 }
 
-export async function verify(terminal: Inspectable, expectation: string, options: VerifyOptions, scope: Scope, stack: string): Promise<VerifyResult> {
+export async function verify(terminal: Inspectable, expectation: string, options: VerifyOptions, scope: Scope, site: CallSite | null): Promise<VerifyResult> {
   const acp = await import("@agentclientprotocol/sdk");
   const started = Date.now();
   const launch = chooseAgent(options.agent);
@@ -235,7 +223,7 @@ export async function verify(terminal: Inspectable, expectation: string, options
       }
       await connection.agent.request(acp.methods.agent.session.prompt, {
         sessionId: session.sessionId,
-        prompt: [{ type: "text", text: prompt(terminal, expectation, options, scope, stack, screen) }],
+        prompt: [{ type: "text", text: prompt(terminal, expectation, options, scope, site, screen) }],
       });
     })();
     const outcome = await Promise.race([

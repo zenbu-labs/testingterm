@@ -18,7 +18,7 @@ export async function verifyCommand(args: Args): Promise<number> {
   const terminal = await attach(record, () => connectInstance(record));
   const { verify } = await import("../ai.ts");
   const { rootScope } = await import("../context.ts");
-  const result = await verify(terminal, expectation, { agent: agent as "claude" | "codex" | undefined, model, effort, interact, timeout }, rootScope, "");
+  const result = await verify(terminal, expectation, { agent: agent as "claude" | "codex" | undefined, model, effort, interact, timeout }, rootScope, null);
   terminal.detach();
   if (json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   // fixme: placeholder copy

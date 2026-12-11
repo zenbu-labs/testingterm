@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { PACKAGE_ROOT, version } from "./paths.ts";
 import type { VideoMode } from "./types.ts";
@@ -107,6 +108,33 @@ export function shareInstanceof(cls: { prototype: object }, name: string) {
       return typeof value === "object" && value !== null && brand in value;
     },
   });
+}
+
+export interface CallSite {
+  file: string;
+  line: number;
+}
+
+const FRAME = /(?:\(|\bat (?:async )?)((?:file:\/\/)?\/[^()]*?):(\d+):\d+\)?$/;
+const OWN_CODE = [path.join(PACKAGE_ROOT, "src") + path.sep, path.join(PACKAGE_ROOT, "dist") + path.sep];
+
+// The user's line that the current call comes from: the outermost frame in a file `run` was given (the test file whose top level
+// or test is running, even through helpers), else the nearest frame outside this copy's own src/ and dist/.
+export function callSite(): CallSite | null {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = Infinity;
+  const stack = new Error().stack ?? "";
+  Error.stackTraceLimit = limit;
+  let selected: CallSite | null = null;
+  let nearest: CallSite | null = null;
+  for (const frame of stack.split("\n").slice(1)) {
+    const match = FRAME.exec(frame);
+    if (!match) continue;
+    const file = match[1].startsWith("file://") ? fileURLToPath(match[1]) : match[1];
+    if (shared.files.has(file)) selected = { file, line: Number(match[2]) };
+    else if (!nearest && !OWN_CODE.some((dir) => file.startsWith(dir))) nearest = { file, line: Number(match[2]) };
+  }
+  return selected ?? nearest;
 }
 
 export function currentScope(): Scope {

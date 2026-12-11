@@ -15,7 +15,7 @@ await term.verify("the table is aligned and the header row is bold");
 testingterm starts an agent over the [Agent Client Protocol](https://agentclientprotocol.com): Claude Code if it is installed, otherwise Codex, each with its own sign in. The agent gets:
 
 - the statement to check
-- where in your script the check is (file, line and the surrounding code) and the steps the test took so far
+- where in your code the check is (file, line and the surrounding code): the line that called `verify`, or in a `testingterm run` the line in the test file, even when a helper module makes the call; and the steps the test took so far
 - the current screen
 - the testingterm commands to inspect the terminal: `screen`, `screen --styles`, `screenshot` (which it can look at), `scrollback`
 
