@@ -4,5 +4,5 @@
 - Never write code that is explicitly backwards compatible; assume unreleased code has never run anywhere
 - Commits never include an agent (Claude or otherwise) as a co-author
 - PRs are draft PRs with a single commit and an empty body; ask the human for the title
-- Speed is a feature: a trivial `testingterm run` (launch, wait for text, screenshot) should stay under 100ms. Measure before and after changes on the hot path (engine startup, pty spawn, screen reads, screenshot encoding, node module loading)
+- Speed is a feature: a trivial `testingterm run` (launch, wait for text, screenshot) should stay under 100ms: the whole process's wall time, median, on the Mac mini at normal priority. `node scripts/bench.ts` measures it next to a bare `node -e ''`; the difference is testingterm's own time. From an agent session add `--foreground`: macOS runs those sessions at background priority, where every process is about 5x slower. On changes to the hot path (engine startup, pty spawn, screen reads, screenshot encoding, node module loading), run it with `--against <latest version>` and report both medians
 - To reproduce a bug in a terminal app, use testingterm itself and attach the screenshot or video it produces

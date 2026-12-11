@@ -45,3 +45,8 @@ jobs:
             const shot = await t.screenshot();
             if (shot.width < 100) throw new Error("bad screenshot");
           '
+      - name: Time a trivial run
+        run: |
+          set -o pipefail
+          node scripts/bench.ts --rounds 5 --runs 10 --budget 150 | tee "$RUNNER_TEMP/bench.txt"
+          { echo '```'; cat "$RUNNER_TEMP/bench.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

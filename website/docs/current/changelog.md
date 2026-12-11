@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.21
+
+- A trivial `testingterm run` (launch, wait for text, screenshot) takes about 37ms on an M4 Mac mini, and 17ms of that is node starting. The ~110ms measured before came from agent sessions, which macOS runs at background priority, where every process, `node -e ''` included, is about 5x slower. Screenshots convert pixels for the PNG faster, and CLI commands no longer load the help text unless they print it.
+
 ## 0.0.20
 
 - Waits, screen reads, screenshots, `pixels()`, video frames and the headed window see the screen the terminal presented, like a real terminal. While a program has a synchronized update (mode 2026) open they see the frame from before it, and the new frame once the update ends, so `waitForText` no longer resolves on text written at the start of an update while the rest of the screen is still being drawn, and a screenshot taken right after shows the complete frame. An update the program leaves open is shown after 1 second, as in Ghostty, or as soon as the program's output ends, and waits resolve then without more output. `waitForStable` doesn't resolve while an update is open. `frames()` records exactly these presented frames, as before. The title, modes, clipboard and `scrollback()` are not held back; `{ scrollback: true }` waits check once the update is shown.
