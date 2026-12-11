@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { shareInstanceof } from "./context.ts";
 import type { Terminal } from "./terminal.ts";
 import type { Box, ClickOptions } from "./types.ts";
 
@@ -158,3 +159,5 @@ export class Locator {
     return box;
   }
 }
+
+shareInstanceof(Locator, "Locator");

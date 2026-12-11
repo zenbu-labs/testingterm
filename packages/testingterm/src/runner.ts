@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { rootScope, safeName, scopes, settings, type Scope } from "./context.ts";
-import { PACKAGE_ROOT, engineBinary } from "./paths.ts";
+import { currentScope, otherVersion, rootScope, safeName, scopes, settings, shared, type Scope } from "./context.ts";
+import { PACKAGE_ROOT, engineBinary, version } from "./paths.ts";
 import { Terminal } from "./terminal.ts";
 import type { LaunchOptions } from "./types.ts";
 
@@ -59,27 +59,27 @@ export interface RunResult {
   tests: TestResult[];
 }
 
-const registry: TestCase[] = [];
-const OWN = path.resolve(PACKAGE_ROOT);
+const registry = shared.tests as TestCase[];
 
-function callerFile(): string {
-  for (const frame of (new Error().stack ?? "").split("\n").slice(2)) {
+// A test belongs to the outermost file on the stack that `run` was given, the one whose top level is running, even through helpers
+// or another copy of testingterm. Without one on the stack, it belongs to the file being imported.
+function ownerFile(): string {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = Infinity;
+  const stack = new Error().stack ?? "";
+  Error.stackTraceLimit = limit;
+  let owner: string | null = null;
+  for (const frame of stack.split("\n")) {
     const match = /\(?((?:file:\/\/)?\/[^():]+):\d+:\d+\)?\s*$/.exec(frame);
     if (!match) continue;
     const file = match[1].startsWith("file://") ? fileURLToPath(match[1]) : match[1];
-    if (!file.startsWith(OWN)) {
-      try {
-        return fs.realpathSync(file);
-      } catch {
-        return file;
-      }
-    }
+    if (shared.files.has(file)) owner = file;
   }
-  return "unknown";
+  return owner ?? currentScope().file ?? "unknown";
 }
 
 function register(name: string, fn: TestFn, options: TestOptions, flags: { only?: boolean; skip?: boolean }) {
-  registry.push({ name, fn, file: callerFile(), only: Boolean(flags.only), skip: Boolean(flags.skip), options });
+  registry.push({ name, fn, file: ownerFile(), only: Boolean(flags.only), skip: Boolean(flags.skip), options });
 }
 
 export interface TestFunction {
@@ -105,6 +105,33 @@ export function normalizeLaunch(command?: string | string[] | LaunchOptions, opt
   return { ...command, ...options };
 }
 
+// The testingterm a folder's files would import from node_modules without the hook. Looked up while the tests wait on their
+// terminals and reported after them: looking it up during the import cost a trivial run about 0.3ms.
+const installed = new Map<string, string | null>();
+
+function installedCopy(start: string): string | null {
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, "node_modules", "testingterm");
+    if (fs.existsSync(path.join(candidate, "package.json"))) return fs.realpathSync(candidate);
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+function lookUpLater(dir: string) {
+  if (installed.has(dir)) return;
+  installed.set(dir, null);
+  setImmediate(() => installed.set(dir, installedCopy(dir)));
+}
+
+async function reportOtherVersions() {
+  await new Promise(setImmediate);
+  for (const root of installed.values()) {
+    const other = root ? otherVersion(root) : null;
+    // fixme: placeholder copy
+    if (other) process.stderr.write(`testingterm: ran tests with testingterm ${version()} (${PACKAGE_ROOT}), not the ${other.version} they would import (${other.root})\n`);
+  }
+}
+
 let hooked = false;
 
 export function hookResolution() {
@@ -114,9 +141,12 @@ export function hookResolution() {
   const entry = pathToFileURL(fs.existsSync(built) ? built : path.join(PACKAGE_ROOT, "src", "index.ts")).href;
   const registerHooks = (module as unknown as { registerHooks?: (hooks: unknown) => void }).registerHooks;
   registerHooks?.({
-    resolve(specifier: string, context: unknown, next: (specifier: string, context: unknown) => unknown) {
-      if (specifier === "testingterm") return { url: entry, shortCircuit: true, format: "module" };
-      return next(specifier, context);
+    resolve(specifier: string, context: { parentURL?: string }, next: (specifier: string, context: unknown) => unknown) {
+      if (specifier !== "testingterm") return next(specifier, context);
+      if (context.parentURL?.startsWith("file:")) {
+        lookUpLater(path.dirname(fileURLToPath(context.parentURL)));
+      }
+      return { url: entry, shortCircuit: true, format: "module" };
     },
   });
 }
@@ -207,12 +237,10 @@ export interface RunOptions {
   onResult?: (result: TestResult) => void;
 }
 
-async function runFile(file: string, options: RunOptions): Promise<TestResult[]> {
-  const absolute = fs.realpathSync(path.resolve(file));
+async function runFile(absolute: string, options: RunOptions): Promise<TestResult[]> {
   const base = path.basename(absolute).replace(/\.[^.]+$/, "");
   const scope = scopeFor(base, absolute, path.join(options.artifacts, safeName(base)));
   fs.mkdirSync(scope.artifacts, { recursive: true });
-  const before = registry.length;
   const started = Date.now();
   let error: unknown = null;
   try {
@@ -220,7 +248,8 @@ async function runFile(file: string, options: RunOptions): Promise<TestResult[]>
   } catch (caught) {
     error = caught;
   }
-  const declared = registry.slice(before).filter((t) => t.file === absolute || t.file === "unknown");
+  // A file another test file imported first was evaluated then, and declared its tests under its own name.
+  const declared = registry.filter((t) => t.file === absolute);
   const results: TestResult[] = [];
   const scriptFailed = error !== null;
   if (declared.length === 0 || scriptFailed) {
@@ -259,6 +288,9 @@ export async function runFiles(files: string[], options: RunOptions): Promise<Ru
     // Finds the engine now, so a first-run download happens before any test's timeout starts.
     engineBinary(settings.headed);
   } catch {}
+  // A symlink and its target are one file, run once.
+  files = [...new Set(files.map((file) => fs.realpathSync(path.resolve(file))))];
+  for (const file of files) shared.files.add(file);
   const started = Date.now();
   settings.artifacts = options.artifacts;
   rootScope.artifacts = options.artifacts;
@@ -271,6 +303,7 @@ export async function runFiles(files: string[], options: RunOptions): Promise<Ru
     }
   });
   await Promise.all(workers);
+  await reportOtherVersions();
   const tests = results.flat();
   return { ok: tests.every((t) => t.status !== "failed"), durationMs: Date.now() - started, artifacts: options.artifacts, tests };
 }

@@ -14,7 +14,7 @@ There are two ways to use it. Pick the scripted one whenever you can.
 ## 1. Scripts: one call, all the results
 
 Write a script with the `testingterm` library and run it with `testingterm run`.
-The import resolves automatically; nothing needs installing.
+The import resolves automatically to the CLI's own copy; nothing needs installing.
 
 ```js
 // check-menu.mjs
@@ -58,6 +58,9 @@ test("rejects bad input", async ({ launch }) => {
   await expect(term).toHaveText(/unknown command/i, { scrollback: true });
 });
 ```
+
+`test()` can also be called from a helper module the test file imports; the
+tests belong to the test file that called it.
 
 ## 2. Step by step: drive a terminal across commands
 

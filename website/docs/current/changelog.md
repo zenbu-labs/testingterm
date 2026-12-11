@@ -4,6 +4,12 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.25
+
+- `testingterm run` finds every test a file declares. It used to decide which file a `test()` belonged to from the call's stack trace, so tests declared through a helper module (`export function showsHelp(cmd) { test(...) }`) and test files inside a package named `testingterm` were silently dropped, and the file was reported as a passing script with no tests. A test now belongs to the test file whose top level declared it, directly or through helpers, and a test file that another test file imports keeps its own tests.
+- Every copy of testingterm (0.0.25 or later) in a process shares one runner. A copy loaded by a path import of another install used to keep its own test registry, so its tests never ran; now its tests run, its `expect()` works on the runner's terminals, and the CLI's `--video`, `--timeout` and other settings apply to its terminals.
+- When `import "testingterm"` would load a different version than the CLI running the tests (a curl or global CLI next to a project's own install), `run` prints one line after the tests naming both versions and paths. The tests still run with the CLI's copy, as before.
+
 ## 0.0.24
 
 - Stopping a `testingterm drag` (Ctrl-C, or killing the process that sent it) now stops the drag. The engine used to keep sending the rest of the moves with the button held, for up to the 10 minutes a `--duration` allows, and every later `press`, `type` or `click` on that terminal waited behind them. Now, when a client disconnects, the input it queued that was not sent yet is dropped (a drag, `type --delay`, anything), a drag that was cut short releases its button where the pointer is, and input from other clients moves up and is sent right away. Input already sent stays sent. Closing a terminal mid-drag, or a library test that ends mid-drag, drops the queued input the same way and sends the release before the program is hung up. A drag whose move fails to send partway through also releases its button now, and the input behind it moves up instead of waiting out the rest of the drag.

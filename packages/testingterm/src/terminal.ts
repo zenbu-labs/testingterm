@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { currentScope, safeName, settings, type Scope } from "./context.ts";
+import { currentScope, safeName, settings, shareInstanceof, type Scope } from "./context.ts";
 import { EngineError, startEngine, type Connection, type Engine, type EngineConfig, type Reply } from "./engine.ts";
 import { newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "./instances.ts";
 import { resolveCapabilities } from "./capabilities.ts";
@@ -759,3 +759,5 @@ export class Terminal {
   }
 
 }
+
+shareInstanceof(Terminal, "Terminal");
