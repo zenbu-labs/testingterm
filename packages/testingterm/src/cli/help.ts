@@ -247,6 +247,10 @@ Presses at the first point, moves to the second in --steps even moves
 like a person dragging. A duration shorter than steps x 5ms sends them
 faster than the default.
 
+Stopping the command (Ctrl-C) stops the drag: the moves not sent yet are
+dropped, the button is released where the pointer is, and later input is
+sent right away.
+
 Examples:
   testingterm drag --cell 2 2 30 4
   testingterm drag --cell 2 2 30 4 --steps 30 --duration 500

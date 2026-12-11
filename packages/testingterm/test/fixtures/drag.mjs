@@ -12,6 +12,7 @@ const pressed = (x, y) => {
   start = last = performance.now();
   from = `${x},${y}`;
   gaps.length = 0;
+  process.stdout.write("\x1b[3;1Hbutton held\r\n");
 };
 process.stdin.on("data", (data) => {
   const text = data.toString("latin1");
@@ -32,4 +33,5 @@ process.stdin.on("data", (data) => {
   const pasted = text.match(/\x1b\[200~(.*)\x1b\[201~/);
   if (pasted) process.stdout.write(`\x1b[4;1Hbracketed paste: ${pasted[1]}\r\n`);
   if (data[0] === 3) process.exit(0);
+  if (!text.includes("\x1b")) process.stdout.write(`\x1b[5;1Hkey ${text}\r\n`);
 });

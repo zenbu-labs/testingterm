@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.24
+
+- Stopping a `testingterm drag` (Ctrl-C, or killing the process that sent it) now stops the drag. The engine used to keep sending the rest of the moves with the button held, for up to the 10 minutes a `--duration` allows, and every later `press`, `type` or `click` on that terminal waited behind them. Now, when a client disconnects, the input it queued that was not sent yet is dropped (a drag, `type --delay`, anything), a drag that was cut short releases its button where the pointer is, and input from other clients moves up and is sent right away. Input already sent stays sent. Closing a terminal mid-drag, or a library test that ends mid-drag, drops the queued input the same way and sends the release before the program is hung up. A drag whose move fails to send partway through also releases its button now, and the input behind it moves up instead of waiting out the rest of the drag.
+
 ## 0.0.23
 
 - A `drag` between `{ col, row }` points now ends on the cell it was given when `setFontSize` changes the cell size while it runs. It used to turn both points into pixels when it was queued, so after a zoom the remaining moves and the release landed on other cells. Each move and the release are now placed when they are sent, like every other mouse request: cell points use the cell size at that moment and pixel points stay where they are.

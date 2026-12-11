@@ -52,6 +52,8 @@ await term.wheel(3);
 
 `drag` presses, makes `steps` even moves (default 5, up to 10000) and releases. By default the moves go 5ms apart; `duration` (ms, up to 10 minutes) spreads them evenly over that time instead, like a person dragging, which matters for apps that do work on each pointer event. A `duration` shorter than `steps` × 5ms sends the moves faster than the default. Each move is placed when it is sent, so a `{ col, row }` drag still ends on its cell when `setFontSize` changes the cell size partway through.
 
+A drag only runs while whoever asked for it is there. When the `testingterm drag` command is stopped (Ctrl-C) or the terminal is closed mid-drag, the moves not sent yet are dropped and the button is released where the pointer is, so the program is not left with it held. The same goes for any input a client queued and then left behind, such as `type --delay`: what was already sent stays sent, the rest is dropped, and input from other commands moves up and is sent right away.
+
 Programs only receive clicks when they turned on mouse reporting. `click` returns `{ sent }` so you can tell, and `screen().mouseTracking` says whether reporting is on. When it is off, `wheel` scrolls the terminal's own history (or sends arrow keys in full screen apps), like a real terminal.
 
 ## Clicking on text

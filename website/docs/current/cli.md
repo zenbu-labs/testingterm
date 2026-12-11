@@ -42,7 +42,7 @@ description: Every testingterm command.
 | `press <keys...> [--count n]` | Press keys |
 | `paste <text>` | Paste text |
 | `click <x> <y>`, `click --cell <col> <row>`, `click --text <text>` | Click; `--right`, `--middle`, `--double`, `--nth` |
-| `move`, `drag`, `wheel` | Mouse movement; `drag --steps <n> --duration <ms>` spreads the moves evenly over that time (5ms apart without it) |
+| `move`, `drag`, `wheel` | Mouse movement; `drag --steps <n> --duration <ms>` spreads the moves evenly over that time (5ms apart without it); Ctrl-C stops it and releases the button |
 | `resize <cols> <rows>` | Resize |
 | `font-size <points> [--json]` | Zoom like cmd+plus/minus: the window keeps its pixel size, the cells change size and the grid is recomputed; prints the new grid and cell size |
 | `visibility <visible\|hidden>` | Show or hide the terminal: programs with visibility reports on (mode 2033) are told when it changes; rendering and screenshots stay the same |

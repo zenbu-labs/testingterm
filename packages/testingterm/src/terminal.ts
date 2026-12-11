@@ -458,6 +458,7 @@ export class Terminal {
    * Drag from one point to another with a button held (left by default), moving in `steps` even moves (default 5, up to 10000).
    * Without `duration` the moves go 5ms apart. `duration` (ms, up to 600000) spreads them evenly over that time instead, like a person dragging,
    * for apps that do work per pointer event; a duration shorter than steps × 5ms sends them faster than the default.
+   * Closing the terminal mid-drag drops the moves not sent yet and releases the button where the pointer is.
    */
   async drag(from: Point, to: Point, options: { steps?: number; duration?: number; button?: ClickOptions["button"]; modifiers?: ClickOptions["modifiers"] } = {}): Promise<void> {
     // fixme: placeholder copy

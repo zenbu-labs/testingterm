@@ -118,6 +118,8 @@ struct Pending {
 }
 
 struct Queued {
+    client: ClientId,
+    request: u64,
     at: Instant,
     input: Input,
     caption: Option<String>,
@@ -163,6 +165,9 @@ pub struct Engine {
     waits: Vec<Wait>,
     inputs: std::collections::VecDeque<Queued>,
     input_ready: Instant,
+    // The earliest the next request's input may follow the last input written.
+    quiet_until: Instant,
+    requests: u64,
     progress: Progress,
     exited_at: Option<Instant>,
     screen: Option<(u64, Arc<Screen>)>,
@@ -347,6 +352,8 @@ impl Engine {
             waits: Vec::new(),
             inputs: std::collections::VecDeque::new(),
             input_ready: now,
+            quiet_until: now,
+            requests: 0,
             progress: Progress::default(),
             exited_at: None,
             screen: None,
@@ -441,6 +448,7 @@ impl Engine {
             Event::Disconnected(id) => {
                 self.clients.remove(&id);
                 self.waits.retain(|w| w.client != id);
+                self.abandon_inputs(|q| q.client == id);
                 if id == 0 && !self.config.keep_alive {
                     self.quit = true;
                 }
@@ -808,10 +816,13 @@ impl Engine {
             at = next;
         }
         let count = chunks.len();
+        let client = pending.client;
+        let request = self.requests;
+        self.requests += 1;
         let mut pending = Some(pending);
         for (index, (chunk, at)) in chunks.into_iter().zip(times).enumerate() {
             let reply = if index + 1 == count { pending.take() } else { None };
-            self.inputs.push_back(Queued { at, input: chunk.input, caption: chunk.caption, first: index == 0, reply });
+            self.inputs.push_back(Queued { client, request, at, input: chunk.input, caption: chunk.caption, first: index == 0, reply });
         }
         self.input_ready = at;
         self.flush_inputs(now);
@@ -888,7 +899,8 @@ impl Engine {
             if let Some(caption) = queued.caption {
                 self.show_caption(caption);
             }
-            let mut reply = queued.reply;
+            let (mut reply, request) = (queued.reply, queued.request);
+            self.quiet_until = now + KEY_GAP;
             match self.encode_input(queued.input) {
                 Ok((bytes, value)) => {
                     self.pty.write(&bytes);
@@ -902,15 +914,8 @@ impl Engine {
                 }
                 Err(error) => {
                     self.progress.error = Some(error);
-                    let mut mouse = false;
-                    while reply.is_none() {
-                        let Some(dropped) = self.inputs.pop_front() else { break };
-                        mouse |= matches!(dropped.input, Input::Mouse(..));
-                        reply = dropped.reply;
-                    }
-                    if mouse && self.held.take().is_some() {
-                        self.version += 1;
-                        self.presented();
+                    if reply.is_none() {
+                        reply = self.drop_inputs(|q| q.request == request, now).pop();
                     }
                 }
             }
@@ -920,9 +925,62 @@ impl Engine {
         }
     }
 
+    // Unsent input is dropped and the input behind it moves up into the time it held; a drag cut short releases its button where the pointer is.
+    fn drop_inputs(&mut self, dropped: impl Fn(&Queued) -> bool, now: Instant) -> Vec<Pending> {
+        if !self.inputs.iter().any(&dropped) {
+            return Vec::new();
+        }
+        let front = self.inputs.front().unwrap();
+        let (front_at, cut_short) = (front.at, dropped(front) && !front.first);
+        if cut_short {
+            let mods = self.inputs.iter().take_while(|q| q.request == front.request).find_map(|q| match &q.input {
+                Input::Mouse(request, _) => Some(Self::mouse_mods(request)),
+                _ => None,
+            });
+            if let Some(mods) = mods {
+                self.release_held(mods, now);
+            }
+        }
+        let mut queued = std::mem::take(&mut self.inputs).into_iter().peekable();
+        let mut at = if cut_short { now.max(self.quiet_until) } else { front_at };
+        let mut replies = Vec::new();
+        while let Some(chunk) = queued.next() {
+            let end = queued.peek().map_or(self.input_ready, |q| q.at);
+            if !dropped(&chunk) {
+                self.inputs.push_back(Queued { at, ..chunk });
+                at += end.saturating_duration_since(chunk.at);
+            } else if let Some(pending) = chunk.reply {
+                replies.push(pending);
+            }
+        }
+        self.input_ready = at;
+        replies
+    }
+
+    fn abandon_inputs(&mut self, dropped: impl Fn(&Queued) -> bool) {
+        let now = Instant::now();
+        for pending in self.drop_inputs(dropped, now) {
+            // fixme: placeholder copy
+            self.answer(pending, Err("the terminal is closed".into()), now);
+        }
+    }
+
+    fn release_held(&mut self, mods: u16, now: Instant) {
+        let Some(button) = self.held.take() else { return };
+        if let Some(pointer) = self.pointer {
+            if let Ok(bytes) = self.encode_mouse(ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_RELEASE, Some(button), mods, pointer) {
+                self.pty.write(&bytes);
+                self.quiet_until = now + KEY_GAP;
+            }
+        }
+        self.version += 1;
+        self.presented();
+    }
+
     // A lone ESC followed too soon by more input reads as alt+key, so whatever comes next waits.
     fn after_escape(&mut self, now: Instant) {
         let target = now + ESCAPE_GAP;
+        self.quiet_until = target;
         match self.inputs.front().map(|q| q.at) {
             Some(next) if next < target => {
                 let delay = target - next;
@@ -1099,8 +1157,8 @@ impl Engine {
         match action.as_str() {
             "move" => emit(self, motion, self.held)?,
             "down" => {
-                self.held = Some(button);
                 emit(self, press, Some(button))?;
+                self.held = Some(button);
             }
             "up" => {
                 self.held = None;
@@ -1821,6 +1879,7 @@ impl Engine {
     }
 
     pub fn shutdown(&mut self) -> Value {
+        self.abandon_inputs(|_| true);
         let mut summary = json!({});
         if let Ok(resume) = self.resume_json() {
             summary["resume"] = resume;
@@ -2697,11 +2756,13 @@ mod tests {
         engine.enqueue(vec![event("down", second), event("bogus", second), Chunk::new(Input::Text("x".into()), second), event("up", KEY_GAP)], pending);
         engine.request(7, r#"{"id":2,"op":"type","text":"later"}"#);
         assert!(engine.held.is_some() && id_replies(&replies).is_empty());
-        engine.tick(Instant::now() + Duration::from_millis(1100));
+        let failed = Instant::now() + Duration::from_millis(1100);
+        engine.tick(failed);
         let reply = id_replies(&replies);
         assert_eq!(reply.len(), 1);
         assert!(reply[0]["error"].as_str().unwrap().contains("\"bogus\""), "{reply:?}");
         assert_eq!(engine.inputs.len(), 1, "only the later type is left");
+        assert_eq!(engine.inputs.front().unwrap().at, failed + KEY_GAP, "and it moves up into the time the dropped chunks held");
         assert!(engine.held.is_none());
     }
 
@@ -2848,5 +2909,68 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         assert_eq!(signal_name("Interrupt: 2"), "SIGINT");
+    }
+
+    #[test]
+    fn a_disconnected_clients_queued_input_is_dropped_its_drag_released_and_later_input_moves_up() {
+        let mut engine = engine();
+        engine.resize(&json!({ "cols": 40, "rows": 10 })).unwrap();
+        output(&mut engine, "\x1b[?1002h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        let other = Replies::default();
+        engine.handle(Event::Connected(8, Box::new(other.clone())));
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":0,"y":0,"unit":"cell"},"to":{"x":30,"y":0,"unit":"cell"},"steps":10000,"duration":600000}"#);
+        engine.request(7, r#"{"id":2,"op":"type","text":"never","delay":100}"#);
+        let start = engine.inputs.front().unwrap().at;
+        engine.tick(start + Duration::from_secs(25));
+        engine.request(8, r#"{"id":1,"op":"press","keys":["x"]}"#);
+        assert!(engine.inputs.back().unwrap().at > start + Duration::from_secs(600));
+        assert!(sent.take().ends_with("\x1b[<32;2;1M"));
+        engine.handle(Event::Disconnected(7));
+        assert_eq!(sent.take(), "\x1b[<0;2;1m", "released where the pointer is");
+        assert!(engine.held.is_none());
+        assert_eq!(engine.inputs.len(), 1);
+        engine.tick(start + Duration::from_secs(25) + KEY_GAP);
+        assert_eq!(sent.take(), "x");
+        assert_eq!(id_replies(&other)[0]["ok"].as_bool(), Some(true));
+        assert!(engine.inputs.is_empty());
+    }
+
+    #[test]
+    fn a_disconnect_keeps_other_clients_input_and_its_pace() {
+        let mut engine = engine();
+        let sent = Sent::to_program(&engine);
+        engine.request(8, r#"{"id":1,"op":"type","text":"abc","delay":100}"#);
+        engine.request(7, r#"{"id":1,"op":"type","text":"dropped","delay":100}"#);
+        engine.request(8, r#"{"id":2,"op":"type","text":"d"}"#);
+        let next = engine.inputs.front().unwrap().at;
+        engine.handle(Event::Disconnected(7));
+        assert_eq!(ms(engine.inputs.iter().map(|q| q.at - next)), [0.0, 100.0, 200.0]);
+        engine.tick(next + Duration::from_millis(200));
+        assert_eq!(sent.take(), "abcd");
+    }
+
+    #[test]
+    fn a_disconnect_right_after_a_bare_escape_still_holds_back_the_next_input() {
+        let mut engine = engine();
+        let before = Instant::now();
+        engine.request(7, r#"{"id":1,"op":"type","text":"\u001bab","delay":1000}"#);
+        engine.request(8, r#"{"id":1,"op":"type","text":"x"}"#);
+        engine.handle(Event::Disconnected(7));
+        let next = engine.inputs.front().unwrap().at;
+        assert!(next >= before + ESCAPE_GAP && next < before + Duration::from_millis(500));
+    }
+
+    #[test]
+    fn closing_mid_drag_releases_the_button() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1002h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":0,"y":0,"unit":"cell"},"to":{"x":10,"y":2,"unit":"cell"},"steps":4,"duration":60000}"#);
+        assert_eq!(sent.take(), "\x1b[<0;1;1M");
+        engine.shutdown();
+        assert_eq!(sent.take(), "\x1b[<0;1;1m");
+        assert!(engine.inputs.is_empty() && engine.held.is_none());
     }
 }

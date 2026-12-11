@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -323,6 +324,26 @@ test("drag spreads its moves over --duration", () => {
     const took = Number(tt("screen").match(/took (\d+)/)[1]);
     assert.ok(took >= 190 && took < 500, `took ${took}ms`);
     assert.equal(ttStatus("drag", "2", "2", "6", "4", "--steps", "0").status, 1);
+  } finally {
+    tt("close", "--id", id);
+  }
+});
+
+test("killing a long drag stops it, releases the button and lets later input through at once", async () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "drag.mjs");
+  const id = tt("new", "--size", "100x6", "--", "node", fixture).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "drag me");
+    const drag = spawn(process.execPath, [cli, "drag", "--cell", "2", "2", "60", "4", "--steps", "10000", "--duration", "600000"], { env, stdio: "ignore" });
+    tt("wait", "--text", "button held");
+    drag.kill("SIGINT");
+    await once(drag, "exit");
+    const started = performance.now();
+    const press = spawnSync(process.execPath, [cli, "press", "x"], { env, timeout: 2000 });
+    const took = performance.now() - started;
+    assert.ok(press.status === 0 && took < 2000, `press took ${Math.round(took)}ms and exited ${press.status ?? press.signal}`);
+    tt("wait", "--text", "key x", "--timeout", "2000");
+    assert.match(tt("screen"), /moves \d+ took \d+ from 3,3 to \d+,3/);
   } finally {
     tt("close", "--id", id);
   }
