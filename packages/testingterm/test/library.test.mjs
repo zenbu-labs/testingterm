@@ -358,20 +358,25 @@ test("a profile measures the program's whole process tree, with a series per pro
 });
 
 test("a profile counts short-lived children that were reaped between samples", async () => {
-  const term = launch(["node", path.join(fixtures, "reaper.mjs")], { artifacts: out });
-  await term.waitForText("reaping");
+  const term = launch(["sh", path.join(fixtures, "reaper.sh")], { artifacts: out });
+  await term.waitForText("ready");
   await term.startProfile();
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await term.press("Enter");
+  await term.waitForText("reaped", { timeout: 60000 });
+  // Lets a sample land after the last child was reaped; the tree is idle meanwhile, so the wait adds no CPU.
+  await new Promise((resolve) => setTimeout(resolve, 500));
   const trace = JSON.parse(fs.readFileSync(await term.stopProfile(), "utf8"));
+  const screen = await term.text();
   await term.close();
-  const program = trace.metadata.summary.program;
-  // Each child lives about 20ms, so most finish between samples and only the reaped counters see their work; the per-process
-  // tracks show only what each process used itself.
-  const measured = (e) => e.ph === "C" && e.args.cpu_percent !== undefined;
-  const samples = trace.traceEvents.filter((e) => measured(e) && e.name === "program").length;
-  const own = trace.traceEvents.filter((e) => measured(e) && / \(pid \d+\)$/.test(e.name)).reduce((sum, e) => sum + e.args.cpu_percent, 0);
-  const seen = own / samples;
-  assert.ok(program.cpu_percent > 20 && program.cpu_percent > seen * 2, `${JSON.stringify(program)}, per-process ${seen}`);
+  const seconds = [...screen.matchAll(/(\d+)m([\d.]+)s/g)].map(([, m, s]) => Number(m) * 60 + Number(s));
+  assert.equal(seconds.length, 8, screen);
+  // `times` printed the shell's own and its reaped children's CPU before and after the children ran. Most children
+  // finish between samples, so the profile only sees their work through the shell's reaped counters.
+  const sum = (values) => values.reduce((total, v) => total + v, 0);
+  const truth = sum(seconds.slice(4, 8)) - sum(seconds.slice(0, 4));
+  const program = trace.traceEvents.filter((e) => e.ph === "C" && e.name === "program");
+  const measured = sum(program.slice(1).map((e, i) => ((e.args.cpu_percent ?? 0) / 100) * ((e.ts - program[i].ts) / 1e6)));
+  assert.ok(truth > 0.05 && Math.abs(measured - truth) <= truth * 0.1 + 0.03, `measured ${measured}s, the shell's times say ${truth}s`);
 });
 
 test("a profile counts the time after the program exited as idle", async () => {
