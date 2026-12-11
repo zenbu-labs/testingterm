@@ -109,6 +109,19 @@ Pass files, directories, or globs. A directory runs every `*.test.*` and `*.spec
 | `--out test-results` | Where artifacts go (default a fresh temp folder) |
 | `--json` | Machine readable results |
 
+Arguments after `--` go to every file run, as they would with `node`: inside a file, `process.argv` is `[node, <the file's absolute path>, ...args]`, so `process.argv.slice(2)` and `util.parseArgs()` read them and testingterm's own options never show up there. With `-e`, the file is a temporary one holding the code.
+
+```sh
+$ testingterm run record.mjs --video on -- demo.mp4 --fast
+```
+
+```js
+// record.mjs: process.argv.slice(2) is ["demo.mp4", "--fast"]
+const [out, ...flags] = process.argv.slice(2);
+```
+
+When several files run at once, `process.argv[1]` is still the path of the file whose code is running, in its tests and the callbacks it starts too, and so is `argv` in a file's own `import { argv } from "node:process"`. Two things are shared, since every file runs in one process: a helper module several files import evaluates once, so its `import { argv }` is not per file (read `process.argv` there instead), and a test file that another file imports runs its top level as part of the importer, as with `node`, so there it sees the importer's path.
+
 TypeScript files work too: Node strips the types when it loads them.
 
 ## Reading results

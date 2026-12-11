@@ -111,6 +111,7 @@ export async function runCommand(args: Args): Promise<number> {
     retries,
     timeout: testTimeout ?? 30_000,
     workers,
+    args: args.passthrough,
     grep: grep ? new RegExp(grep) : undefined,
     onResult: json ? undefined : (r) => process.stdout.write(`${line(r, single && r.name === path.basename(r.file).replace(/\.[^.]+$/, ""))}\n`),
   });

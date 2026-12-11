@@ -35,6 +35,7 @@ testingterm run check-menu.mjs
 testingterm run check-menu.mjs --video on        # keep an MP4 of the whole run
 testingterm run tests                            # every *.test.* / *.spec.* file; quoted globs work too
 testingterm run -e 'const t = launch("ls -la"); await expect(t).toHaveText("package.json"); await t.screenshot()'
+testingterm run record.mjs -- out.mp4            # args after -- are the script's: process.argv.slice(2) is ["out.mp4"]
 ```
 
 The output lists what passed and failed, the screen at the moment of failure,

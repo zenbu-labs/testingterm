@@ -122,6 +122,8 @@ function reportOtherVersions() {
 }
 
 let hooked = false;
+// A file run imports its own node:process: the real one's named `argv` export is a single binding several files can't share.
+const PROCESS_FACADE = "testingterm-process:";
 
 export function hookResolution() {
   if (hooked) return;
@@ -130,12 +132,23 @@ export function hookResolution() {
   const entry = pathToFileURL(fs.existsSync(built) ? built : path.join(PACKAGE_ROOT, "src", "index.ts")).href;
   const registerHooks = (module as unknown as { registerHooks?: (hooks: unknown) => void }).registerHooks;
   registerHooks?.({
-    resolve(specifier: string, context: { parentURL?: string }, next: (specifier: string, context: unknown) => unknown) {
+    resolve(specifier: string, context: { parentURL?: string; conditions?: string[] }, next: (specifier: string, context: unknown) => unknown) {
+      if (specifier === "node:process" || specifier === "process") {
+        const parent = context.parentURL?.startsWith("file:") ? fileURLToPath(context.parentURL) : null;
+        if (!parent || !shared.files.has(parent) || !context.conditions?.includes("import")) return next(specifier, context);
+        return { url: `${PROCESS_FACADE}${encodeURIComponent(parent)}`, shortCircuit: true, format: "module" };
+      }
       if (specifier !== "testingterm") return next(specifier, context);
       if (context.parentURL?.startsWith("file:")) {
         lookUpLater(path.dirname(fileURLToPath(context.parentURL)));
       }
       return { url: entry, shortCircuit: true, format: "module" };
+    },
+    load(url: string, context: unknown, next: (url: string, context: unknown) => unknown) {
+      if (!url.startsWith(PROCESS_FACADE)) return next(url, context);
+      // Evaluated while the importing file loads, so `argv` is the one for the file being loaded.
+      const source = 'export * from "node:process"; export { default } from "node:process"; export const argv = process.argv;';
+      return { format: "module", shortCircuit: true, source };
     },
   });
 }
@@ -226,6 +239,8 @@ export interface RunOptions {
   retries: number;
   timeout: number;
   workers: number;
+  // The arguments every file sees after its own path in process.argv.
+  args: string[];
   grep?: RegExp;
   onResult?: (result: TestResult) => void;
 }
@@ -338,6 +353,24 @@ async function runFile(absolute: string, options: RunOptions): Promise<TestResul
   return results;
 }
 
+// Each file sees the process.argv `node <file> <args>` would give it. Files run at once in this one process, so with several, argv
+// is the one for the file in the async context of the code reading it; code that lost that context sees the CLI's own script.
+function giveArgv(files: Map<string, string>, args: string[]) {
+  const argvs = new Map([...files].map(([real, given]) => [real, [process.execPath, given, ...args]]));
+  let outside = [process.execPath, process.argv[1], ...args];
+  const only = argvs.size === 1 ? [...argvs.keys()][0] : null;
+  const key = () => only ?? currentScope().file ?? "";
+  Object.defineProperty(process, "argv", {
+    configurable: true,
+    enumerable: true,
+    get: () => argvs.get(key()) ?? outside,
+    set: (value: string[]) => {
+      if (argvs.has(key())) argvs.set(key(), value);
+      else outside = value;
+    },
+  });
+}
+
 export async function runFiles(files: string[], options: RunOptions): Promise<RunResult> {
   hookResolution();
   try {
@@ -345,8 +378,14 @@ export async function runFiles(files: string[], options: RunOptions): Promise<Ru
     engineBinary(settings.headed);
   } catch {}
   // A symlink and its target are one file, run once.
-  files = [...new Set(files.map((file) => fs.realpathSync(path.resolve(file))))];
+  const given = new Map<string, string>();
+  for (const file of files) {
+    const real = fs.realpathSync(path.resolve(file));
+    if (!given.has(real)) given.set(real, path.resolve(file));
+  }
+  files = [...given.keys()];
   for (const file of files) shared.files.add(file);
+  giveArgv(given, options.args);
   const started = Date.now();
   settings.artifacts = options.artifacts;
   rootScope.artifacts = options.artifacts;
