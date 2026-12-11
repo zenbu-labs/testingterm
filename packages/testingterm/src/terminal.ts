@@ -409,7 +409,7 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** Type text like a person at a keyboard. `\n` presses Enter. */
+  /** Type text like a person at a keyboard. `\n` presses Enter. `delay` waits that many ms between characters, not after the last. */
   async type(text: string, options: { delay?: number } = {}): Promise<void> {
     await this.act("type", { text, delay: options.delay ?? 0 }, `type ${JSON.stringify(text)}`);
   }

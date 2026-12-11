@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.32
+
+- `type(text, { delay })` and `testingterm type --delay` wait between characters, not after the last one. The engine used to hold every later input for one more delay after the last character, so `type --delay 600000 a` replied at once and then held every other command's input for 10 minutes, and a smaller delay added itself to whatever input came next. Input that follows now goes after the usual 5ms gap, or the 60ms gap if the last character was a lone ESC. `press`, `paste`, clicks and drags already ended on the 5ms gap; the engine now ends every request that sends input on it. To give a program time after the last character (a debounced search, say), wait for what it does next, like `waitForText`, rather than relying on the delay.
+
 ## 0.0.31
 
 - When the engine exits, every request still waiting fails with what the engine wrote to stderr before it exited. An engine that failed at startup (like `launch(..., { fontSize: 200 })`) could fail the first request with `the terminal is closed` instead of `the terminal stopped: font size must be a number of points from 4 to 96, got 200`, because its exit could be seen before its stderr was read; this happened now and then on busy Linux machines. Waiting requests now fail only once stderr and stdout are read to the end, so the reason is always there, and a reply the engine wrote just before exiting (like the one to `close()`, which carries the video path) is no longer lost either.

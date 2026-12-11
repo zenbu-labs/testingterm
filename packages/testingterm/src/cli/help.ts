@@ -182,7 +182,9 @@ testingterm click.
     summary: "Type text like a person at a keyboard",
     usage: "testingterm type [--id <id>] <text> [--delay <ms>]",
     body: `
-Types the text. \\n presses Enter. --delay types one character at a time.
+Types the text. \\n presses Enter. --delay types one character at a time, waiting
+<ms> between characters. The next command's input follows the last character
+after the usual 5ms gap, not after another delay.
 
 Examples:
   testingterm type "hello world"

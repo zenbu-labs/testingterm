@@ -851,6 +851,10 @@ impl Engine {
 
     fn enqueue(&mut self, mut chunks: Vec<Chunk>, pending: Pending) {
         let now = Instant::now();
+        // A request's own pacing (a type delay) only spaces its chunks; the next request follows its last one after a key gap.
+        if let Some(last) = chunks.last_mut() {
+            last.gap = KEY_GAP;
+        }
         if chunks.is_empty() {
             chunks.push(Chunk::new(Input::None, Duration::ZERO));
         }
@@ -2884,6 +2888,40 @@ mod tests {
     }
 
     #[test]
+    fn a_type_delay_goes_between_characters_and_not_after_the_last_one() {
+        let mut engine = engine();
+        let sent = Sent::to_program(&engine);
+        let before = Instant::now();
+        engine.request(7, r#"{"id":1,"op":"type","text":"a","delay":600000}"#);
+        assert_eq!(sent.take(), "a");
+        assert!(engine.input_ready >= before + KEY_GAP && engine.input_ready <= Instant::now() + KEY_GAP);
+        engine.input_ready = Instant::now();
+        engine.request(7, r#"{"id":2,"op":"type","text":"abc","delay":100}"#);
+        let first = engine.input_ready - KEY_GAP - Duration::from_millis(200);
+        assert_eq!(ms(engine.inputs.iter().map(|q| q.at - first)), [100.0, 200.0]);
+        engine.request(8, r#"{"id":1,"op":"press","keys":["d"]}"#);
+        assert_eq!(ms([engine.inputs.back().unwrap().at - first]), [205.0]);
+        engine.tick(first + Duration::from_millis(205));
+        assert_eq!(sent.take(), "abcd");
+        engine.input_ready = Instant::now();
+        engine.request(7, r#"{"id":3,"op":"type","text":"ef","delay":2}"#);
+        assert_eq!(engine.input_ready - engine.inputs.back().unwrap().at, KEY_GAP, "a delay shorter than the key gap still ends on the key gap");
+    }
+
+    #[test]
+    fn a_bare_escape_typed_last_with_a_delay_holds_the_next_input_for_the_escape_gap_only() {
+        let mut engine = engine();
+        let sent = Sent::to_program(&engine);
+        engine.request(7, r#"{"id":1,"op":"type","text":"a\u001b","delay":1000}"#);
+        let escape = engine.inputs.front().unwrap().at;
+        engine.tick(escape);
+        assert_eq!(sent.take(), "a\x1b");
+        engine.request(8, r#"{"id":1,"op":"press","keys":["x"]}"#);
+        let next = engine.inputs.front().unwrap().at;
+        assert!(next >= escape + ESCAPE_GAP && next < escape + Duration::from_millis(500), "{:?}", next - escape);
+    }
+
+    #[test]
     fn input_after_a_bare_escape_waits_and_unambiguous_escapes_do_not() {
         let mut engine = engine();
         let before = Instant::now();
@@ -3102,8 +3140,8 @@ mod tests {
         engine.request(8, r#"{"id":2,"op":"type","text":"d"}"#);
         let next = engine.inputs.front().unwrap().at;
         engine.handle(Event::Disconnected(7));
-        assert_eq!(ms(engine.inputs.iter().map(|q| q.at - next)), [0.0, 100.0, 200.0]);
-        engine.tick(next + Duration::from_millis(200));
+        assert_eq!(ms(engine.inputs.iter().map(|q| q.at - next)), [0.0, 100.0, 105.0]);
+        engine.tick(next + Duration::from_millis(105));
         assert_eq!(sent.take(), "abcd");
     }
 

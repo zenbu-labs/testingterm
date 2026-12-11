@@ -38,7 +38,7 @@ description: Every testingterm command.
 
 | Command | Description |
 | --- | --- |
-| `type <text> [--delay ms]` | Type text; `\n` presses Enter |
+| `type <text> [--delay ms]` | Type text; `\n` presses Enter; `--delay` goes between characters, not after the last |
 | `press <keys...> [--count n]` | Press keys |
 | `paste <text>` | Paste text |
 | `click <x> <y>`, `click --cell <col> <row>`, `click --text <text>` | Click; `--right`, `--middle`, `--double`, `--nth` |
