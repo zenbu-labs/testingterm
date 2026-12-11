@@ -23,9 +23,13 @@ jobs:
         with:
           version: 0.16.0
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install nasm for openh264's x86 assembly
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y nasm
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine
+          key: nasm
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
@@ -33,6 +37,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm engine
+      - name: Check openh264 was built with its x86 assembly
+        if: runner.os == 'Linux'
+        run: find engine/target/release/build -path '*openh264-sys2*' -name cpuid.o | grep .
       - run: pnpm --filter testingterm build
       - run: pnpm typecheck
       - run: pnpm test

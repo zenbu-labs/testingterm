@@ -13,7 +13,7 @@ serde_json = "1"
 base64 = "0.22.1"
 ab_glyph = "0.2"
 png = "0.17"
-openh264 = { version = "0.9", features = ["source"] }
+openh264-sys2 = "0.9"
 mp4 = "0.14"
 libc = "0.2"
 regex-lite = "0.1"
