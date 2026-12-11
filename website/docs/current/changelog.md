@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.22
+
+- An npm install that silently skipped the engine package now works anyway. npm treats `@zenbu-labs/testingterm-<platform>` as an optional dependency and drops it without an error when its download fails, which happens for a few minutes after every release. The first time testingterm needs the engine and can't find it, it downloads that exact version from the npm registry (or `npm_config_registry`), verifies it against the registry's sha512 integrity, and caches it under `~/.local/state/testingterm/engines/`. When that fails too, the error says the install is incomplete and gives the command that fixes it, `npm install testingterm@<version>`, instead of the old "build it with: pnpm engine".
+
 ## 0.0.21
 
 - A trivial `testingterm run` (launch, wait for text, screenshot) takes about 37ms on an M4 Mac mini, and 17ms of that is node starting. The ~110ms measured before came from agent sessions, which macOS runs at background priority, where every process, `node -e ''` included, is about 5x slower. Screenshots convert pixels for the PNG faster, and CLI commands no longer load the help text unless they print it.

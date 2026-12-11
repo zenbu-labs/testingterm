@@ -1,7 +1,10 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+
+import { EngineError } from "./errors.ts";
 
 function packageRoot(): string {
   let dir = import.meta.dirname;
@@ -25,6 +28,8 @@ export const STATE_DIR = process.env.TESTINGTERM_STATE_DIR ?? path.join(stateBas
 export const INSTANCES_DIR = path.join(STATE_DIR, "instances");
 export const SOCKETS_DIR = process.env.TESTINGTERM_SOCKETS_DIR ?? path.join(os.tmpdir(), `testingterm-${process.getuid?.() ?? "user"}`);
 
+const SUPPORTED = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"];
+
 function candidates(name: string): string[] {
   const list = [path.join(PACKAGE_ROOT, "engine", name)];
   try {
@@ -37,6 +42,8 @@ function candidates(name: string): string[] {
 }
 
 const found = new Map<string, string>();
+// A failed download is not retried for a minute, so every test in a run fails fast instead of each waiting on the registry.
+let downloadFailed: { error: Error; at: number } | null = null;
 
 export function engineBinary(headed = false): string {
   const name = headed ? "testingterm-engine-headed" : "testingterm-engine";
@@ -44,13 +51,52 @@ export function engineBinary(headed = false): string {
   if (override) return override;
   const cached = found.get(name);
   if (cached) return cached;
-  const binary = candidates(name).find((file) => fs.existsSync(file));
-  if (!binary) {
-    // fixme: placeholder copy
-    throw new Error(`testingterm has no ${name} for ${TARGET}. Reinstall testingterm, or build it with: pnpm engine`);
-  }
+  const binary = candidates(name).find((file) => fs.existsSync(file)) ?? downloadEngines(name);
   found.set(name, binary);
   return binary;
+}
+
+// npm installs the engine as an optional platform package and quietly skips it when its download fails
+// (the CDN can 404 for minutes after a release), so a missing engine is fetched from the registry on first use.
+function downloadEngines(name: string): string {
+  const v = version();
+  const dir = path.join(STATE_DIR, "engines", v, TARGET);
+  if (fs.existsSync(path.join(dir, name))) return path.join(dir, name);
+  if (fs.existsSync(path.join(PACKAGE_ROOT, "src", "paths.ts"))) {
+    // fixme: placeholder copy
+    throw new EngineError(`testingterm has no ${name} for ${TARGET}. Build it with: pnpm engine`);
+  }
+  if (!SUPPORTED.includes(TARGET)) {
+    // fixme: placeholder copy
+    throw new EngineError(`testingterm ${v} has no engine for ${TARGET}; it runs on ${SUPPORTED.join(", ")}`);
+  }
+  const pkg = `@zenbu-labs/testingterm-${TARGET}`;
+  if (!downloadFailed || Date.now() - downloadFailed.at > 60_000) {
+    // fixme: placeholder copy
+    process.stderr.write(`testingterm: ${pkg}@${v} is missing from this install; downloading it from the npm registry\n`);
+    // launch() is synchronous, so the async download runs in a child node process that this waits for.
+    const result = spawnSync(process.execPath, [path.join(PACKAGE_ROOT, "dist", "engine-fetch.js"), pkg, v, dir], {
+      stdio: ["ignore", "pipe", "inherit"],
+      encoding: "utf8",
+      timeout: 100_000,
+      env: { ...process.env, NODE_USE_ENV_PROXY: "1" },
+    });
+    if (result.status === 0 && fs.existsSync(path.join(dir, name))) return path.join(dir, name);
+    // fixme: placeholder copy
+    const reason = result.signal ? "it took longer than 100 seconds" : result.stdout?.trim() || result.error?.message || `exit code ${result.status}`;
+    downloadFailed = { error: new Error(reason), at: Date.now() };
+  }
+  const curl = fs.existsSync(path.join(PACKAGE_ROOT, "runtime"));
+  const fix = curl ? "curl -fsSL https://testingterm.sh/install | sh" : `npm install testingterm@${v}`;
+  // fixme: placeholder copy
+  throw new EngineError(
+    [
+      `testingterm ${v} is installed without its terminal engine for ${TARGET}: the install is incomplete (${pkg}@${v} is missing).`,
+      `Downloading it failed: ${downloadFailed.error.message}`,
+      `To fix it, install testingterm again: ${fix}`,
+      `Or set ${name === "testingterm-engine" ? "TESTINGTERM_ENGINE" : "TESTINGTERM_HEADED_ENGINE"} to the path of a ${name} binary.`,
+    ].join("\n"),
+  );
 }
 
 export function version(): string {
