@@ -108,7 +108,8 @@ program's processes are still running.
     body: `
 Prints the visible screen as text. The header line has the cursor position,
 title and modes (alternate screen, mouse tracking) that decide how the
-program reacts to input.
+program reacts to input. While the program has a synchronized update (mode
+2026) open, the screen is the frame from before it, as a real terminal shows.
 
 Options:
   --styles              Include colors and bold/underline for each span
@@ -261,7 +262,9 @@ Examples:
     usage: "testingterm wait [--id <id>] <condition> [--timeout <ms>]",
     body: `
 Waits until the condition holds and exits 0, or prints the screen and exits
-1 after the timeout (default 5000ms). Prefer this to sleeping.
+1 after the timeout (default 5000ms). Prefer this to sleeping. Screen
+conditions see what a real terminal shows: a synchronized update counts once
+it ends, or after 1 second if the program leaves it open.
 
 Conditions:
   --text <text>         The text is on screen

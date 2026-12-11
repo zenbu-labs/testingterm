@@ -173,9 +173,13 @@ impl Reader {
         })
     }
 
-    pub fn read(&mut self, terminal: &Terminal, cursor_color: Option<Rgb>) -> Result<Screen, String> {
+    // Copies the terminal's changed rows into the reader's own state, which `read` builds screens from.
+    pub fn update(&mut self, terminal: &Terminal) -> Result<(), String> {
+        self.state.update(terminal).map_err(|e| e.to_string())
+    }
+
+    pub fn read(&mut self, cursor_color: Option<Rgb>) -> Result<Screen, String> {
         let err = |e: ghostty_vt::Error| e.to_string();
-        self.state.update(terminal).map_err(err)?;
         let cols = self.state.cols().map_err(err)?;
         let rows = self.state.rows().map_err(err)?;
         let colors = self.state.colors().map_err(err)?;

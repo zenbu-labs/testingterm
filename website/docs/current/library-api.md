@@ -44,6 +44,8 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 
 ### Reading
 
+Reads return the screen as the terminal presents it: during a synchronized update (mode 2026), the frame from before the update. See [waiting and assertions](waiting-and-assertions#explicit-waits).
+
 | Method | Returns |
 | --- | --- |
 | `screen()` | `{ text, lines, cols, rows, cursor, title, altScreen, mouseTracking, bracketedPaste, kittyKeyboard, visibilityReports, exited, exitCode, signal }` |

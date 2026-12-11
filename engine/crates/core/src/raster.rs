@@ -4,6 +4,7 @@ use crate::config::Rgb;
 use crate::font::{Fonts, Metrics};
 use crate::screen::{CursorShape, Screen};
 
+#[derive(Clone)]
 pub struct Image {
     pub pixels: Arc<Vec<u8>>,
     pub width: u32,

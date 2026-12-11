@@ -126,6 +126,10 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 - Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`,
   `Home`, `End`, `PageUp`, `PageDown`, `F1`-`F12`, `space`, characters, and
   modifiers: `ctrl+c`, `shift+Tab`, `alt+x`, `cmd+s`.
+- Reads, waits, screenshots and videos see what a real terminal shows: while
+  a program has a synchronized update (mode 2026) open they see the frame from
+  before it, so `waitForText` never resolves on a half-drawn screen. An update
+  left open shows after 1 second.
 - One-frame glitches: checks only see the screen when they run, so to prove
   something is never shown, capture every frame: `const { frames } = await
   term.frames(async () => { await term.type("a"); await term.waitForText("done"); })`,
