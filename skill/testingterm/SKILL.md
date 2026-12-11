@@ -144,6 +144,9 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   Recordings run side by side: inside a `--video on` test, `const { path } =
   await term.startRecording({ fps: 60 })` / `term.stopRecording(path)` adds a
   high-fps clip of one moment. `stopRecording()` never stops the run's video.
+  Recording never delays input or output, even on a busy machine; when the
+  encoder falls behind the video drops frames (`droppedFrames` from
+  `stopRecording()`), so don't time anything by a video's frames.
 - Let the human watch live: `--headed` on `run` or `new` opens a window, and
   `--slow-mo 300` makes it easy to follow.
 - Profiles: `{ profile: true }`, `--profile`, or `testingterm profile

@@ -55,7 +55,7 @@ description: Every testingterm command.
 | Command | Description |
 | --- | --- |
 | `screenshot [file] [--no-cursor]` | Save a PNG |
-| `record start [file] [--fps <n>]`, `record stop [file]` | Record a video. Several can run at once; stop finishes the given file or the latest started, never the `new --record` video, which finishes on close |
+| `record start [file] [--fps <n>]`, `record stop [file]` | Record a video. Several can run at once; stop finishes the given file or the latest started, never the `new --record` video, which finishes on close, and prints how many frames were dropped when the encoder fell behind |
 | `profile start [file]`, `profile stop` | Record a profile; stop prints its path and the program's average CPU, memory and, on macOS, wakeups and energy |
 | `frames start [--max <n>]`, `frames stop [--json]` | Capture every frame the terminal presents (each synchronized update and output batch); stop prints each one as `--- frame N +<ms>ms` and its text |
 

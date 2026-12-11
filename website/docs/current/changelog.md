@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.19
+
+- Recording no longer delays input or output. Video frames are rendered and encoded on their own threads, and when the encoder falls behind (a busy machine, a large terminal, a screen that changes every frame) the video drops frames and shows the previous one longer instead of making the terminal wait. Before, a full-screen redraw recorded with `--video on` could hold each `wheel`, `press` or `type` for hundreds of milliseconds, more than a second under load; now input takes as long with recording on as off. `stopRecording()` returns `droppedFrames`, and `testingterm record stop` prints it. Stopping a recording still waits for the encoder to finish the file.
+
 ## 0.0.18
 
 - Any number of recordings can run at once, each with its own path and fps. A test run with `--video on` or `--video retain-on-failure`, or a terminal launched with `record: true`, can take a `startRecording({ fps: 60 })` clip without the "already recording … stop that recording first" error. When several recordings take a frame at the same moment the terminal renders it once and they share it, and frames are taken on one clock, so a 30fps video next to a 60fps clip costs no extra renders. Starting a second recording to the same file is still an error, even when the path goes through a symlinked folder.
