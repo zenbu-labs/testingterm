@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { connectSocket, type Connection, type EngineConfig, type Reply } from "../engine.ts";
-import { DESCRIBE_HEADER, describe, findInstance, listInstances, newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
-import { STATE_DIR, engineBinary } from "../paths.ts";
+import { connectSocket, engineFailure, readEngineLog, type Connection, type EngineConfig, type Reply } from "../engine.ts";
+import { DESCRIBE_HEADER, connectInstance, describe, findInstance, listInstances, logPath, newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
+import { LOGS_DIR, engineBinary } from "../paths.ts";
 import { resolveCapabilities } from "../capabilities.ts";
 import { lastReport, resumeTarget, type ResumeState } from "../resume.ts";
 import { syncTheme } from "../sync.ts";
@@ -23,7 +23,7 @@ function print(value: unknown) {
 async function open(args: Args): Promise<{ record: InstanceRecord; connection: Connection }> {
   const record = findInstance(args.value("--id"));
   try {
-    return { record, connection: await connectSocket(record.socket) };
+    return { record, connection: await connectInstance(record) };
   } catch {
     removeInstance(record.id);
     // fixme: placeholder copy
@@ -163,15 +163,15 @@ async function newCommand(args: Args): Promise<number> {
 
 async function start(id: string, name: string, config: EngineConfig, json: boolean, extra: Record<string, unknown> = {}): Promise<number> {
   const socket = config.listen!;
-  const logs = path.join(STATE_DIR, "logs");
-  fs.mkdirSync(logs, { recursive: true });
-  const log = fs.openSync(path.join(logs, `${id}.log`), "a");
+  fs.mkdirSync(LOGS_DIR, { recursive: true });
+  const logFile = logPath(id);
+  const log = fs.openSync(logFile, "w");
   const child = spawn(engineBinary(config.headed), ["--config", JSON.stringify(config)], { detached: true, stdio: ["ignore", "pipe", log] });
   child.unref();
   fs.closeSync(log);
   const deadline = Date.now() + 5000;
   const notStarted = () => {
-    const detail = fs.readFileSync(path.join(logs, `${id}.log`), "utf8").trim().split("\n").at(-1);
+    const detail = engineFailure(readEngineLog(logFile), true);
     // fixme: placeholder copy
     return new Error(`the terminal did not start${detail ? `: ${detail}` : ""}`);
   };
@@ -189,7 +189,7 @@ async function start(id: string, name: string, config: EngineConfig, json: boole
   let programPid: number | null = null;
   let connection: Connection;
   try {
-    connection = await connectSocket(socket);
+    connection = await connectSocket(socket, logFile);
   } catch {
     throw notStarted();
   }
@@ -640,7 +640,7 @@ async function scrollCommand(args: Args): Promise<number> {
 async function closeEngine(record: InstanceRecord): Promise<Reply | null> {
   let connection: Connection;
   try {
-    connection = await connectSocket(record.socket);
+    connection = await connectInstance(record);
   } catch {
     try {
       process.kill(record.pid, "SIGTERM");

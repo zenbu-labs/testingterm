@@ -1,5 +1,4 @@
-import { connectSocket } from "../engine.ts";
-import { findInstance } from "../instances.ts";
+import { connectInstance, findInstance } from "../instances.ts";
 import type { Args } from "./args.ts";
 import { UsageError } from "./args.ts";
 
@@ -16,7 +15,7 @@ export async function verifyCommand(args: Args): Promise<number> {
   if (agent && agent !== "claude" && agent !== "codex") throw new UsageError("--agent must be claude or codex");
   const record = findInstance(undefined);
   const { attach } = await import("../attach.ts");
-  const terminal = await attach(record, connectSocket);
+  const terminal = await attach(record, () => connectInstance(record));
   const { verify } = await import("../ai.ts");
   const { rootScope } = await import("../context.ts");
   const result = await verify(terminal, expectation, { agent: agent as "claude" | "codex" | undefined, model, effort, interact, timeout }, rootScope, "");
