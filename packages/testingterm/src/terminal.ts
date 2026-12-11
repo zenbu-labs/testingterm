@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { currentScope, safeName, settings, shareInstanceof, type Scope } from "./context.ts";
+import { callSite, currentScope, safeName, settings, shareInstanceof, type Scope } from "./context.ts";
 import { EngineError, startEngine, type Connection, type Engine, type EngineConfig, type Reply } from "./engine.ts";
 import { newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "./instances.ts";
 import { resolveCapabilities } from "./capabilities.ts";
@@ -701,9 +701,10 @@ export class Terminal {
    * something that is hard to assert in code. Throws when the agent says the check failed.
    */
   async verify(expectation: string, options: VerifyOptions = {}): Promise<VerifyResult> {
+    const site = callSite();
     const { verify } = await import("./ai.ts");
     this.step(`verify ${JSON.stringify(expectation)}`);
-    const result = await verify(this, expectation, options, this.scope, new Error().stack ?? "");
+    const result = await verify(this, expectation, options, this.scope, site);
     this.scope.produced.push(...result.artifacts);
     if (!result.pass && !options.soft) {
       // fixme: placeholder copy

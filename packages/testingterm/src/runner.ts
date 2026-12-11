@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { currentScope, otherVersion, rootScope, safeName, scopes, settings, shared, type Scope } from "./context.ts";
+import { callSite, currentScope, otherVersion, rootScope, safeName, scopes, settings, shared, type Scope } from "./context.ts";
 import { PACKAGE_ROOT, engineBinary, version } from "./paths.ts";
 import { Terminal } from "./terminal.ts";
 import type { LaunchOptions } from "./types.ts";
@@ -61,21 +61,11 @@ export interface RunResult {
 
 const registry = shared.tests as TestCase[];
 
-// A test belongs to the outermost file on the stack that `run` was given, the one whose top level is running, even through helpers
-// or another copy of testingterm. Without one on the stack, it belongs to the file being imported.
+// A test belongs to the outermost file `run` was given on its stack, even through helpers or another copy of testingterm.
+// Without one on the stack, it belongs to the file being imported.
 function ownerFile(): string {
-  const limit = Error.stackTraceLimit;
-  Error.stackTraceLimit = Infinity;
-  const stack = new Error().stack ?? "";
-  Error.stackTraceLimit = limit;
-  let owner: string | null = null;
-  for (const frame of stack.split("\n")) {
-    const match = /\(?((?:file:\/\/)?\/[^():]+):\d+:\d+\)?\s*$/.exec(frame);
-    if (!match) continue;
-    const file = match[1].startsWith("file://") ? fileURLToPath(match[1]) : match[1];
-    if (shared.files.has(file)) owner = file;
-  }
-  return owner ?? currentScope().file ?? "unknown";
+  const site = callSite();
+  return site && shared.files.has(site.file) ? site.file : (currentScope().file ?? "unknown");
 }
 
 function register(name: string, fn: TestFn, options: TestOptions, flags: { only?: boolean; skip?: boolean }) {
