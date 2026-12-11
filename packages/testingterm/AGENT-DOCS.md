@@ -17,6 +17,7 @@ Paths are relative to `packages/testingterm/`. Public exports: `src/index.ts`. E
 | `src/sync.ts` | `theme: "ghostty"` and `theme: "rex"`: reading Ghostty config files and Rex settings |
 | `src/ai.ts` | experimental `verify`: runs Claude Code or Codex over ACP against a terminal |
 | `src/engine.ts` | the JSON-lines protocol to the Rust engine (stdio for scripts, a unix socket for the CLI) |
+| `src/paths.ts`, `src/engine-fetch.ts` | where the engine binary is found; when an install lacks it, the download from the npm registry into `<state dir>/engines/<version>/<target>/` |
 | `src/cli/` | the `testingterm` CLI; `help.ts` holds every command's help text |
 | `../../engine/crates/core/src/engine.rs` | the engine: requests, waits, input queue, screenshots, recording, profiles |
 | `../../engine/crates/core/src/resume.rs` | OSC 7577 program resume: the token, report checks (with its own SHA-256), the record and report log |
@@ -87,3 +88,5 @@ test(name, async ({ launch, name, artifacts }) => {}, { timeout, retries })   te
 | `TESTINGTERM_AGENT` | `claude` or `codex` for `verify` |
 | `TESTINGTERM_DEBUG=1` | print engine timing and logs to stderr |
 | `TESTINGTERM_ENGINE` | path to a `testingterm-engine` binary to use instead of the bundled one |
+| `TESTINGTERM_HEADED_ENGINE` | the same for `testingterm-engine-headed` |
+| `npm_config_registry` | registry a missing engine is downloaded from (default `https://registry.npmjs.org`; npm sets it for scripts it runs) |

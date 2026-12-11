@@ -8,7 +8,7 @@ fs.rmSync(path.join(root, "dist"), { recursive: true, force: true });
 execFileSync(path.join(root, "node_modules", ".bin", "tsc"), ["-p", "tsconfig.json", "--emitDeclarationOnly"], { cwd: root, stdio: "inherit" });
 await build({
   absWorkingDir: root,
-  entryPoints: ["src/index.ts", "src/cli/main.ts"],
+  entryPoints: ["src/index.ts", "src/cli/main.ts", "src/engine-fetch.ts"],
   outdir: "dist",
   outbase: "src",
   bundle: true,

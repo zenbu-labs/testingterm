@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { rootScope, safeName, scopes, settings, type Scope } from "./context.ts";
-import { PACKAGE_ROOT } from "./paths.ts";
+import { PACKAGE_ROOT, engineBinary } from "./paths.ts";
 import { Terminal } from "./terminal.ts";
 import type { LaunchOptions } from "./types.ts";
 
@@ -255,6 +255,10 @@ async function runFile(file: string, options: RunOptions): Promise<TestResult[]>
 
 export async function runFiles(files: string[], options: RunOptions): Promise<RunResult> {
   hookResolution();
+  try {
+    // Finds the engine now, so a first-run download happens before any test's timeout starts.
+    engineBinary(settings.headed);
+  } catch {}
   const started = Date.now();
   settings.artifacts = options.artifacts;
   rootScope.artifacts = options.artifacts;

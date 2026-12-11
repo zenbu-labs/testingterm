@@ -30,6 +30,8 @@ $ npm install --save-dev testingterm
 
 The package contains the library, its types, the `testingterm` command, and the engine for your platform (npm picks one of `@zenbu-labs/testingterm-darwin-arm64`, `-darwin-x64`, `-linux-x64` or `-linux-arm64` automatically). Nothing else needs to be installed, which makes it the right choice for [CI](ci).
 
+npm treats the engine package as optional, so when its download fails it finishes the install without it. That happens for a few minutes after a release, while npm's CDN still answers 404 for the new engine. The first time testingterm needs the engine and finds it missing, it downloads the same package from the npm registry itself, checks it against the registry's sha512 integrity, and keeps it in `~/.local/state/testingterm/engines/`. It prints one line to stderr while it does this. If the download fails too (offline, say), the error names the version and the command that fixes the install: `npm install testingterm@<version>`.
+
 Requires Node 22.15 or later.
 
 ## Install the agent skill
