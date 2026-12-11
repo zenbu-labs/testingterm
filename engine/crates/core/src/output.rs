@@ -27,7 +27,10 @@ pub fn write_png(path: &Path, frame: &Frame) -> Result<(), String> {
     encoder.set_compression(png::Compression::Fast);
     encoder.set_filter(png::FilterType::Sub);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    let rgb: Vec<u8> = frame.pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut rgb = vec![0u8; frame.pixels.len() / 4 * 3];
+    for (to, from) in rgb.chunks_exact_mut(3).zip(frame.pixels.chunks_exact(4)) {
+        to.copy_from_slice(&from[..3]);
+    }
     writer.write_image_data(&rgb).map_err(|e| e.to_string())
 }
 

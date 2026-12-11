@@ -6,9 +6,11 @@ import module from "node:module";
 const argv = process.argv.slice(2);
 const command = argv[0];
 
+const help = () => import("./help.ts");
+
 async function main(): Promise<number> {
-  const { commandHelp, rootHelp } = await import("./help.ts");
   if (!command || command === "help" || command === "--help" || command === "-h") {
+    const { commandHelp, rootHelp } = await help();
     const topic = command === "help" ? argv[1] : undefined;
     process.stdout.write((topic && commandHelp(topic)) || rootHelp());
     return 0;
@@ -25,9 +27,9 @@ async function main(): Promise<number> {
     rest.splice(idAt, 2);
   }
   if (rest.includes("--help") || rest.includes("-h")) {
-    const help = commandHelp(command);
-    if (help) {
-      process.stdout.write(help);
+    const text = (await help()).commandHelp(command);
+    if (text) {
+      process.stdout.write(text);
       return 0;
     }
   }
@@ -48,7 +50,7 @@ async function main(): Promise<number> {
         const handler = commands.COMMANDS[command];
         if (!handler) {
           // fixme: placeholder copy
-          process.stderr.write(`testingterm: unknown command ${command}\n\n${rootHelp()}`);
+          process.stderr.write(`testingterm: unknown command ${command}\n\n${(await help()).rootHelp()}`);
           return 2;
         }
         return await handler(args);
@@ -56,7 +58,7 @@ async function main(): Promise<number> {
     }
   } catch (error) {
     if (error instanceof UsageError) {
-      process.stderr.write(`testingterm ${command}: ${error.message}\n\n${commandHelp(command) ?? ""}`);
+      process.stderr.write(`testingterm ${command}: ${error.message}\n\n${(await help()).commandHelp(command) ?? ""}`);
       return 2;
     }
     const screen = (error as { screen?: string }).screen;
