@@ -378,10 +378,13 @@ test("drag spreads its moves over --duration", () => {
   const id = tt("new", "--size", "100x6", "--", "node", fixture).split("\n")[0].trim();
   try {
     tt("wait", "--text", "drag me");
+    const started = Date.now();
     tt("drag", "--cell", "2", "2", "60", "4", "--steps", "8", "--duration", "200");
     tt("wait", "--text", "moves 8");
-    const took = Number(tt("screen").match(/took (\d+)/)[1]);
-    assert.ok(took >= 190 && took < 500, `took ${took}ms`);
+    const [, pressed, arrived, up] = tt("screen").match(/arrived (\d+) (\S+) up (\d+)/);
+    // Move i is due 25ms * i after the drag started; on a busy machine it can arrive late, but never early.
+    arrived.split(",").forEach((offset, i) => assert.ok(Number(pressed) + Number(offset) >= started + 25 * (i + 1), `move ${i + 1} arrived ${Number(pressed) + Number(offset) - started}ms after the drag started`));
+    assert.ok(Number(pressed) + Number(up) >= started + 200, `the release arrived ${Number(pressed) + Number(up) - started}ms after the drag started`);
     assert.equal(ttStatus("drag", "2", "2", "6", "4", "--steps", "0").status, 1);
   } finally {
     tt("close", "--id", id);

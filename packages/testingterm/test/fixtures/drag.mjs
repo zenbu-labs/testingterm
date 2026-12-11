@@ -4,14 +4,18 @@ process.stdout.write(`${mode === "late" ? "\x1b[?1000h" : "\x1b[?1003h\x1b[?1006
 let start = 0;
 let last = 0;
 let from = "";
+let pressedAt = 0;
 const gaps = [];
+const arrived = [];
 const pressed = (x, y) => {
   if (mode === "exit") process.exit(0);
   if (mode === "late") process.stdout.write("\x1b[?1002h\x1b[?1006h");
   if (mode === "paste") process.stdout.write("\x1b[?2004h");
   start = last = performance.now();
+  pressedAt = Date.now();
   from = `${x},${y}`;
   gaps.length = 0;
+  arrived.length = 0;
   process.stdout.write("\x1b[3;1Hbutton held\r\n");
 };
 process.stdin.on("data", (data) => {
@@ -25,9 +29,10 @@ process.stdin.on("data", (data) => {
       pressed(x, y);
     } else if (kind === "M" && b === "32") {
       gaps.push(Math.round(now - last));
+      arrived.push(Date.now() - pressedAt);
       last = now;
     } else if (kind === "m") {
-      process.stdout.write(`\x1b[2;1H\x1b[Jmoves ${gaps.length} took ${Math.round(now - start)} from ${from} to ${x},${y} gaps ${gaps.join(",")}\r\n`);
+      process.stdout.write(`\x1b[2;1H\x1b[Jmoves ${gaps.length} took ${Math.round(now - start)} from ${from} to ${x},${y} gaps ${gaps.join(",")}\r\n\x1b[6;1Harrived ${pressedAt} ${arrived.join(",")} up ${Date.now() - pressedAt}`);
     }
   }
   const pasted = text.match(/\x1b\[200~(.*)\x1b\[201~/);

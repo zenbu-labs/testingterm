@@ -1075,22 +1075,26 @@ test("an update left open is presented after a second, and a wait on it resolves
 
 const drag = ["node", path.join(fixtures, "drag.mjs")];
 const dragResult = async (term) => {
-  const [, moves, took, from, to, gaps] = (await term.waitForText(/moves (\d+) took (\d+) from (\S+) to (\S+) gaps (\S*)/)).match(/moves (\d+) took (\d+) from (\S+) to (\S+) gaps (\S*)/);
-  return { moves: Number(moves), took: Number(took), from, to, gaps: gaps.split(",").map(Number) };
+  const pattern = /moves (\d+) took (\d+) from (\S+) to (\S+) gaps \S*[\s\S]*arrived (\d+) (\S*) up (\d+)/;
+  const [, moves, took, from, to, pressed, arrived, up] = (await term.waitForText(pattern)).match(pattern);
+  // Wall-clock times the program read each move and the release, comparable with Date.now() in the test.
+  const at = (offset) => Number(pressed) + Number(offset);
+  return { moves: Number(moves), took: Number(took), from, to, arrived: arrived.split(",").filter(Boolean).map(at), released: at(up) };
 };
 
 test("drag with a duration spreads its moves over it", async () => {
   const term = launch(drag, { artifacts: out, cols: 100, rows: 6 });
   await term.waitForText("drag me");
-  const started = performance.now();
+  const started = Date.now();
   await term.drag({ col: 2, row: 2 }, { col: 60, row: 4 }, { steps: 10, duration: 300 });
-  const elapsed = performance.now() - started;
+  const elapsed = Date.now() - started;
   const result = await dragResult(term);
   assert.equal(result.moves, 10);
   assert.deepEqual([result.from, result.to], ["3,3", "61,5"]);
-  assert.ok(result.took >= 290 && result.took < 600, `took ${result.took}ms`);
-  assert.ok(Math.min(...result.gaps) >= 20, `gaps ${result.gaps}`);
-  assert.ok(elapsed >= 290, `drag resolved after ${elapsed}ms`);
+  // Move i is due 30ms * i after the drag started; on a busy machine it can arrive late, but never early.
+  result.arrived.forEach((at, i) => assert.ok(at >= started + 30 * (i + 1), `move ${i + 1} arrived ${at - started}ms after the drag started`));
+  assert.ok(result.released >= started + 300, `the release arrived ${result.released - started}ms after the drag started`);
+  assert.ok(elapsed >= 300, `drag resolved after ${elapsed}ms`);
   await term.close();
 });
 
