@@ -54,6 +54,8 @@ await term.wheel(3);
 
 A drag only runs while whoever asked for it is there. When the `testingterm drag` command is stopped (Ctrl-C) or the terminal is closed mid-drag, the moves not sent yet are dropped and the button is released where the pointer is, so the program is not left with it held. The same goes for any input a client queued and then left behind, such as `type --delay`: what was already sent stays sent, the rest is dropped, and input from other commands moves up and is sent right away.
 
+A point past the grid (in the margin, outside the window, or a cell that no longer exists after a zoom) goes to the nearest edge cell, like a real pointer that can't leave the window, and videos and the headed window draw the pointer there too, so they show where the input actually went.
+
 Programs only receive clicks when they turned on mouse reporting. `click` returns `{ sent }` so you can tell, and `screen().mouseTracking` says whether reporting is on. When it is off, `wheel` scrolls the terminal's own history (or sends arrow keys in full screen apps), like a real terminal.
 
 ## Clicking on text

@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.29
+
+- The pointer in videos and the headed window is drawn where the mouse input went. A `click`, `move` or `drag` aimed past the grid (a cell beyond the last column or row, a point in the margin, or a drag target that no longer exists after `setFontSize` zooms in) already sent the nearest edge cell to the program, but the pointer was drawn at the requested spot, outside the window or not at all. The point is now moved onto the grid once and that same point is used for the report, the pointer and the click ripple. When `resize` or `setFontSize` shrinks the grid under the pointer, the pointer moves to the new edge cell, which is where a drag cut short afterwards releases.
+
 ## 0.0.28
 
 - The key caption in videos and the headed window stays inside the frame. A long `type()` string used to be cut to its first 48 characters and drawn past the left edge of a narrow frame, so its start and end were both missing. The caption is now fitted to the frame's width when each frame is drawn (so it is right after `resize` and `setFontSize` too), keeps its `type` label, and shortens the text from the front with `…` so the latest characters stay visible. `press` and `paste` captions are fitted the same way.

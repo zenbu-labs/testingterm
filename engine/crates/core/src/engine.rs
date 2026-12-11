@@ -1100,9 +1100,16 @@ impl Engine {
             None => event.clear_button(),
         }
         event.set_mods(mods);
-        let (right, bottom) = ((self.config.cols as u32 * metrics.width) as f32 - 1.0, (self.config.rows as u32 * metrics.height) as f32 - 1.0);
-        event.set_position((x - pad).clamp(0.0, right.max(0.0)), (y - pad).clamp(0.0, bottom.max(0.0)));
+        event.set_position(x - pad, y - pad);
         self.mouse.encode(&event).map_err(|e| e.to_string())
+    }
+
+    // A point past the grid goes to its nearest edge cell, as in a real terminal where the pointer can't leave the window.
+    fn on_grid(&mut self, (x, y): (f32, f32)) -> (f32, f32) {
+        let metrics = self.painter.metrics();
+        let pad = self.painter.padding as f32;
+        let (right, bottom) = ((self.config.cols as u32 * metrics.width) as f32 - 1.0, (self.config.rows as u32 * metrics.height) as f32 - 1.0);
+        (pad + (x - pad).clamp(0.0, right.max(0.0)), pad + (y - pad).clamp(0.0, bottom.max(0.0)))
     }
 
     fn check_mouse_options(request: &Value) -> Result<(), String> {
@@ -1133,7 +1140,7 @@ impl Engine {
 
     fn perform_mouse(&mut self, request: &Value, along: Option<&Along>) -> Result<(Vec<u8>, Value), String> {
         let action = text_param(request, "action").unwrap_or_else(|| "click".into());
-        let (x, y) = match along {
+        let target = match along {
             Some(&Along { from, to, step, steps }) => {
                 let ((x0, y0), (x1, y1)) = (self.place(from), self.place(to));
                 // Multiplying before dividing keeps a move that falls on a cell boundary exactly on it, so it reports the cell it starts.
@@ -1142,6 +1149,7 @@ impl Engine {
             }
             None => self.point(request, "mouse")?,
         };
+        let (x, y) = self.on_grid(target);
         let button = Self::mouse_button(request);
         let mods = Self::mouse_mods(request);
         self.pointer = Some((x, y));
@@ -1195,8 +1203,7 @@ impl Engine {
         let sent = !bytes.is_empty();
         let metrics = self.painter.metrics();
         let pad = self.painter.padding as f32;
-        let col = (((x - pad).max(0.0) / metrics.width as f32) as u32).min(self.config.cols.saturating_sub(1) as u32);
-        let row = (((y - pad).max(0.0) / metrics.height as f32) as u32).min(self.config.rows.saturating_sub(1) as u32);
+        let (col, row) = (((x - pad) / metrics.width as f32) as u32, ((y - pad) / metrics.height as f32) as u32);
         let value = json!({ "sent": sent, "col": col, "row": row, "mouseTracking": self.terminal.mouse_tracking_enabled().unwrap_or(false) });
         self.presented();
         Ok((bytes, value))
@@ -1246,6 +1253,11 @@ impl Engine {
         self.pty.resize(cols, rows, (metrics.width, metrics.height));
         self.config.cols = cols;
         self.config.rows = rows;
+        self.pointer = self.pointer.map(|p| self.on_grid(p));
+        self.ripple = self.ripple.map(|(x, y, at)| {
+            let (x, y) = self.on_grid((x, y));
+            (x, y, at)
+        });
         self.end_sync();
         self.version += 1;
         self.presented();
@@ -2801,7 +2813,8 @@ mod tests {
         let replies = Replies::connect(&mut engine);
         engine.request(7, r#"{"id":1,"op":"drag","from":{"x":10,"y":10},"to":{"x":50,"y":20},"steps":2,"duration":100}"#);
         engine.request(7, r#"{"id":2,"op":"mouse","action":"click","x":200,"y":30}"#);
-        assert_eq!(engine.pointer, Some((10.0, 10.0)));
+        let pad = engine.painter.padding as f32;
+        assert_eq!(engine.pointer, Some((pad, pad)), "a drag from the margin starts on the nearest cell");
         assert!(engine.held.is_some());
         engine.tick(Instant::now() + Duration::from_millis(200));
         let reply = id_replies(&replies);
@@ -3013,5 +3026,96 @@ mod tests {
         assert_caption_inside(&mut engine, typed("END1"));
         assert_caption_inside(&mut engine, json!({ "id": 2, "op": "press", "keys": ["ctrl+shift+alt+PageDown", "ctrl+shift+alt+PageUp"], "count": 12 }));
         assert_caption_inside(&mut engine, json!({ "id": 3, "op": "paste", "text": "x".repeat(123_456_789 / 1000) }));
+    }
+
+    // The centre of the overlay pointer as drawn, from a frame with the overlay against one without (and no click ripple).
+    fn pointer_box(engine: &mut Engine) -> (f32, f32) {
+        engine.ripple = None;
+        let (with, without) = (engine.render(true, false), engine.render(false, false));
+        let changed: Vec<(u32, u32)> = (0..with.height).flat_map(|y| (0..with.width).map(move |x| (x, y))).filter(|(x, y)| {
+            let i = ((y * with.width + x) * 4) as usize;
+            with.pixels[i..i + 3] != without.pixels[i..i + 3]
+        }).collect();
+        assert!(!changed.is_empty(), "no pointer was drawn");
+        let (xs, ys): (Vec<u32>, Vec<u32>) = changed.into_iter().unzip();
+        let mid = |v: &[u32]| (*v.iter().min().unwrap() + *v.iter().max().unwrap()) as f32 / 2.0;
+        (mid(&xs), mid(&ys))
+    }
+
+    fn cell_of(engine: &mut Engine, (x, y): (f32, f32)) -> (u32, u32) {
+        let (metrics, pad) = (engine.painter.metrics(), engine.painter.padding as f32);
+        (((x - pad) / metrics.width as f32).floor() as u32, ((y - pad) / metrics.height as f32).floor() as u32)
+    }
+
+    #[test]
+    fn the_pointer_is_drawn_on_the_edge_cell_a_mouse_request_past_the_grid_goes_to() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1003h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"click","x":60,"y":1,"unit":"cell"}"#);
+        engine.tick(Instant::now() + Duration::from_millis(600));
+        assert_eq!(sent.take(), "\x1b[<0;20;2M\x1b[<0;20;2m");
+        let reply = id_replies(&replies);
+        assert_eq!((reply[0]["col"].as_u64(), reply[0]["row"].as_u64()), (Some(19), Some(1)));
+        let drawn = pointer_box(&mut engine);
+        assert_eq!(cell_of(&mut engine, drawn), (19, 1), "pointer drawn at {drawn:?}");
+
+        engine.request(7, r#"{"id":2,"op":"mouse","action":"move","x":-5,"y":-500}"#);
+        engine.tick(Instant::now() + Duration::from_millis(600));
+        assert_eq!(sent.take(), "\x1b[<35;1;1M");
+        let drawn = pointer_box(&mut engine);
+        assert_eq!(cell_of(&mut engine, drawn), (0, 0), "pointer drawn at {drawn:?}");
+    }
+
+    #[test]
+    fn a_drag_past_the_grid_moves_the_pointer_along_the_edge_with_the_input() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1002h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":10,"y":1,"unit":"cell"},"to":{"x":50,"y":9,"unit":"cell"},"steps":4,"duration":400}"#);
+        let first = engine.inputs.front().unwrap().at;
+        engine.tick(first + Duration::from_millis(300));
+        assert!(sent.take().ends_with("\x1b[<32;20;3M"), "the third move goes to the bottom-right cell");
+        let drawn = pointer_box(&mut engine);
+        assert_eq!(cell_of(&mut engine, drawn), (19, 2), "pointer drawn at {drawn:?}");
+        engine.tick(first + Duration::from_millis(600));
+        assert_eq!(sent.take(), "\x1b[<0;20;3m", "the last move stays in the same edge cell, so only the release is reported");
+        let pointer = engine.pointer.unwrap();
+        assert_eq!(cell_of(&mut engine, pointer), (19, 2));
+    }
+
+    #[test]
+    fn the_pointer_moves_onto_the_grid_when_the_grid_shrinks_under_it() {
+        let mut engine = engine();
+        engine.resize(&json!({ "cols": 40, "rows": 10 })).unwrap();
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"click","x":39,"y":9,"unit":"cell"}"#);
+        engine.tick(Instant::now() + Duration::from_millis(600));
+        engine.resize(&json!({ "cols": 10, "rows": 5 })).unwrap();
+        let drawn = pointer_box(&mut engine);
+        assert_eq!(cell_of(&mut engine, drawn), (9, 4), "pointer drawn at {drawn:?}");
+        engine.set_font_size(&json!({ "points": 40 })).unwrap();
+        let (cols, rows) = (engine.config.cols as u32, engine.config.rows as u32);
+        let drawn = pointer_box(&mut engine);
+        assert_eq!(cell_of(&mut engine, drawn), (cols - 1, rows - 1), "pointer drawn at {drawn:?}");
+    }
+
+    #[test]
+    fn a_drag_cut_short_after_the_grid_shrinks_releases_on_the_new_edge() {
+        let mut engine = engine();
+        engine.resize(&json!({ "cols": 40, "rows": 10 })).unwrap();
+        output(&mut engine, "\x1b[?1002h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"drag","from":{"x":30,"y":0,"unit":"cell"},"to":{"x":39,"y":0,"unit":"cell"},"steps":100,"duration":10000}"#);
+        engine.tick(engine.inputs.front().unwrap().at + Duration::from_millis(50));
+        engine.resize(&json!({ "cols": 10, "rows": 5 })).unwrap();
+        sent.take();
+        engine.handle(Event::Disconnected(7));
+        assert_eq!(sent.take(), "\x1b[<0;10;1m");
+        let pointer = engine.pointer.unwrap();
+        assert_eq!(cell_of(&mut engine, pointer), (9, 0));
     }
 }
