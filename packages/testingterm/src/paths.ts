@@ -6,17 +6,17 @@ import path from "node:path";
 
 import { EngineError } from "./errors.ts";
 
-function packageRoot(): string {
-  let dir = import.meta.dirname;
+function packageRootOf(start: string): string {
+  let dir = start;
   while (!fs.existsSync(path.join(dir, "package.json"))) {
     const parent = path.dirname(dir);
-    if (parent === dir) return path.resolve(import.meta.dirname, "..");
+    if (parent === dir) return path.resolve(start, "..");
     dir = parent;
   }
   return dir;
 }
 
-export const PACKAGE_ROOT = packageRoot();
+export const PACKAGE_ROOT = packageRootOf(import.meta.dirname);
 export const TARGET = `${process.platform}-${process.arch}`;
 
 function stateBase(): string {
@@ -99,9 +99,9 @@ function downloadEngines(name: string): string {
   );
 }
 
-export function version(): string {
+export function version(root = PACKAGE_ROOT): string {
   try {
-    return (JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")) as { version: string }).version;
+    return (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as { version: string }).version;
   } catch {
     return "0.0.0";
   }

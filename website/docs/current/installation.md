@@ -34,6 +34,18 @@ npm treats the engine package as optional, so when its download fails it finishe
 
 Requires Node 22.15 or later.
 
+## The CLI and a project's own copy
+
+`testingterm run` runs every file with its own copy of the library: `import "testingterm"` loads the copy the running `testingterm` command belongs to, whether that is the curl-installed CLI, a global npm install, `npx`, or the project's `node_modules` in a pnpm or npm workspace. Test files don't need the package installed, and a test file inside a package that is itself named `testingterm` works too.
+
+When the project has a different version installed than the CLI running it, `run` uses the CLI's and, after the tests, prints one line to stderr:
+
+```
+testingterm: ran tests with testingterm 0.0.25 (/Users/me/.local/share/testingterm/builds/0.0.25), not the 0.0.24 they would import (/Users/me/app/node_modules/testingterm)
+```
+
+To run the project's version, run it through the project: `npx testingterm run` or an npm script. A copy of 0.0.25 or later loaded another way, such as a path import of another install, still shares its tests and terminals with the runner, and `run` prints a similar line when its version differs. Older copies loaded that way keep their tests to themselves.
+
 ## Install the agent skill
 
 ```sh

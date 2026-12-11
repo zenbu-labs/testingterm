@@ -286,6 +286,65 @@ test.skip("skipped", async () => {});
   assert.ok(byName.fails.artifacts.some((f) => f.endsWith("failure.png")));
 });
 
+test("run finds tests in a file inside the package and in the helpers it imports", () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-inside-"));
+  const result = spawnSync(process.execPath, [cli, "run", path.join(import.meta.dirname, "fixtures", "inside.mjs"), "--json", "--out", out], { env, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report.tests.map((t) => [t.name, t.status]), [["declared here", "passed"], ["echoes one", "passed"], ["echoes two", "passed"]]);
+});
+
+test("a test file another test file imports keeps its own tests and test.only", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-imports-"));
+  fs.writeFileSync(
+    path.join(dir, "a.test.mjs"),
+    `import { test } from "testingterm";
+import { word } from "./b.test.mjs";
+test("a", () => { throw new Error(\`a ran with \${word}\`); });
+`,
+  );
+  fs.writeFileSync(path.join(dir, "b.test.mjs"), `import { test } from "testingterm";\nexport const word = "b";\ntest.only("b", () => {});\ntest("b skipped", () => {});\n`);
+  const result = spawnSync(process.execPath, [cli, "run", "a.test.mjs", "b.test.mjs", "--workers", "1", "--json", "--out", path.join(dir, "out")], { env, cwd: dir, encoding: "utf8" });
+  assert.equal(result.status, 1, result.stderr);
+  const tests = JSON.parse(result.stdout).tests.map((t) => [path.basename(t.file), t.name, t.status]);
+  assert.deepEqual(tests, [["a.test.mjs", "a", "failed"], ["b.test.mjs", "b", "passed"], ["b.test.mjs", "b skipped", "skipped"]]);
+});
+
+test("run shares tests with another version of testingterm in node_modules and says so once", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-copies-"));
+  const copy = path.join(dir, "node_modules", "testingterm");
+  const root = path.join(import.meta.dirname, "..");
+  fs.cpSync(path.join(root, "dist"), path.join(copy, "dist"), { recursive: true });
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  fs.writeFileSync(path.join(copy, "package.json"), JSON.stringify({ ...manifest, version: "0.0.0-other" }));
+  const body = `
+test("echo", async ({ launch }) => {
+  const term = launch("echo copied");
+  await expect(term).toHaveText("copied");
+  await expect(term.getByText("copied")).toBeVisible();
+});
+`;
+  fs.writeFileSync(path.join(dir, "bare.test.mjs"), `import { test, expect } from "testingterm";\n${body}`);
+  fs.writeFileSync(path.join(dir, "path.test.mjs"), `import { test, expect } from "./node_modules/testingterm/dist/index.js";\n${body}`);
+  const run = (...files) => spawnSync(process.execPath, [cli, "run", ...files, "--json", "--out", path.join(dir, "out")], { env, cwd: dir, encoding: "utf8" });
+
+  const bare = run("bare.test.mjs");
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.deepEqual(JSON.parse(bare.stdout).tests.map((t) => [t.name, t.status]), [["echo", "passed"]]);
+  assert.equal(bare.stderr, `testingterm: ran tests with testingterm ${manifest.version} (${fs.realpathSync(root)}), not the 0.0.0-other they would import (${fs.realpathSync(copy)})\n`);
+
+  const loaded = run("path.test.mjs");
+  assert.equal(loaded.status, 0, loaded.stderr);
+  assert.deepEqual(JSON.parse(loaded.stdout).tests.map((t) => [t.name, t.status]), [["echo", "passed"]]);
+  assert.equal(loaded.stderr.trim().split("\n").length, 1, loaded.stderr);
+  assert.match(loaded.stderr, /^testingterm: two versions are loaded, .*0\.0\.0-other/);
+
+  const both = run("bare.test.mjs", "path.test.mjs");
+  assert.equal(both.status, 0, both.stderr);
+  assert.equal(JSON.parse(both.stdout).tests.length, 2);
+  assert.equal(both.stderr.trim().split("\n").length, 1, both.stderr);
+});
+
 test("run -e evaluates inline code", () => {
   const output = tt("run", "-e", 'const t = launch("echo inline"); await expect(t).toHaveText("inline"); await t.screenshot();');
   assert.match(output, /1 passed/);

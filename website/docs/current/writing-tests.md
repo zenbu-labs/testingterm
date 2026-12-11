@@ -29,6 +29,27 @@ test("rejects unknown commands", async ({ launch }) => {
 
 Terminals started with the `launch` passed to a test close when the test ends, whether it passed or not.
 
+A test belongs to the test file whose top level declared it, so a helper module can declare tests for the files that call it:
+
+```js
+// helpers.mjs
+import { test, expect } from "testingterm";
+
+export function showsHelp(command) {
+  test(`${command} --help`, async ({ launch }) => {
+    await expect(launch([command, "--help"])).toHaveText("Usage:");
+  });
+}
+```
+
+```js
+// cli.test.mjs
+import { showsHelp } from "./helpers.mjs";
+
+showsHelp("mycli");
+showsHelp("mycli-admin");
+```
+
 ## Launching programs
 
 `launch(command, options)` returns a `Terminal` right away; you don't need to await it.

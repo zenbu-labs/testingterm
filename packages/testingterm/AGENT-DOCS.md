@@ -11,7 +11,8 @@ Paths are relative to `packages/testingterm/`. Public exports: `src/index.ts`. E
 | `src/terminal.ts` | `Terminal`: input, waits, screen reads, screenshots, recording, profiling, `verify` |
 | `src/locator.ts` | `Locator` from `terminal.getByText()`: strict text matching, `click`, `hover`, `nth` |
 | `src/expect.ts` | `expect()`: retrying assertions for terminals and locators, plain checks for values |
-| `src/runner.ts` | `test()`, and how `testingterm run` loads files, retries, and collects artifacts |
+| `src/runner.ts` | `test()`, and how `testingterm run` loads files, retries, and collects artifacts; a test belongs to the outermost file `run` was given on the stack of its `test()` call, else the file being imported (the `scopes` AsyncLocalStorage), and `hookResolution` points every `"testingterm"` import at the runner's own copy |
+| `src/context.ts` | settings, scopes and the test registry, kept on `globalThis[Symbol.for("testingterm")]` so every copy of testingterm in a process (one a test file imports by path) shares them with the runner |
 | `src/types.ts` | `LaunchOptions`, `Screen`, `Box`, `VerifyOptions` and the other public types |
 | `src/capabilities.ts` | capability presets, including each preset's XTVERSION answer; `../../engine/crates/core/src/filter.rs` enforces them on program output and resolves the default `ghostty <vendored libghostty-vt version>` answer |
 | `src/sync.ts` | `theme: "ghostty"` and `theme: "rex"`: reading Ghostty config files and Rex settings |

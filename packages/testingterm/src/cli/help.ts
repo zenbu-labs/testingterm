@@ -13,7 +13,7 @@ const COMMANDS: Record<string, CommandHelp> = {
 Runs JavaScript or TypeScript files that use the testingterm library, then
 prints what passed, what failed, and where the screenshots, videos and
 profiles are. A file can be a plain script (top level await) or declare
-tests with test(). "testingterm" resolves automatically, nothing to install.
+tests with test(). "testingterm" resolves to this CLI's copy, nothing to install.
 
 Pass files, directories (every *.test.* and *.spec.* file inside, skipping
 node_modules), or quoted globs like "tests/**/*.test.mjs", which testingterm
