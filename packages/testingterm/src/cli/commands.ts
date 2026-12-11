@@ -166,30 +166,39 @@ async function start(id: string, name: string, config: EngineConfig, json: boole
   const logs = path.join(STATE_DIR, "logs");
   fs.mkdirSync(logs, { recursive: true });
   const log = fs.openSync(path.join(logs, `${id}.log`), "a");
-  const child = spawn(engineBinary(config.headed), ["--config", JSON.stringify(config)], { detached: true, stdio: ["ignore", "ignore", log] });
+  const child = spawn(engineBinary(config.headed), ["--config", JSON.stringify(config)], { detached: true, stdio: ["ignore", "pipe", log] });
   child.unref();
   fs.closeSync(log);
   const deadline = Date.now() + 5000;
+  const notStarted = () => {
+    const detail = fs.readFileSync(path.join(logs, `${id}.log`), "utf8").trim().split("\n").at(-1);
+    // fixme: placeholder copy
+    return new Error(`the terminal did not start${detail ? `: ${detail}` : ""}`);
+  };
+  // The engine writes one line to stdout once its socket is listening, and closes stdout without one if it fails.
+  const stdout = child.stdout!;
+  const listening = await Promise.race([
+    new Promise<boolean>((resolve) => {
+      stdout.once("data", () => resolve(true));
+      stdout.once("end", () => resolve(false));
+    }),
+    sleep(5000, false, { ref: false }),
+  ]);
+  stdout.destroy();
+  if (!listening) throw notStarted();
   let programPid: number | null = null;
-  for (;;) {
-    try {
-      const connection = await connectSocket(socket);
-      try {
-        // A slow answer only costs the program pid in the instance record, never the start.
-        const info = connection.request("info").then((reply) => (reply.programPid as number | null) ?? null, () => null);
-        programPid = await Promise.race([info, sleep(Math.max(0, deadline - Date.now()), null, { ref: false })]);
-      } finally {
-        connection.close();
-      }
-      break;
-    } catch {
-      if (child.exitCode !== null || Date.now() > deadline) {
-        const detail = fs.readFileSync(path.join(logs, `${id}.log`), "utf8").trim().split("\n").at(-1);
-        // fixme: placeholder copy
-        throw new Error(`the terminal did not start${detail ? `: ${detail}` : ""}`);
-      }
-      await sleep(3);
-    }
+  let connection: Connection;
+  try {
+    connection = await connectSocket(socket);
+  } catch {
+    throw notStarted();
+  }
+  try {
+    // A slow answer only costs the program pid in the instance record, never the start.
+    const info = connection.request("info").then((reply) => (reply.programPid as number | null) ?? null, () => null);
+    programPid = await Promise.race([info, sleep(Math.max(0, deadline - Date.now()), null, { ref: false })]);
+  } finally {
+    connection.close();
   }
   const instance: InstanceRecord = {
     id,
@@ -244,7 +253,7 @@ async function screenCommand(args: Args): Promise<number> {
   const json = args.flag("--json");
   args.positional();
   const screen = await call(args, "screen", { styles });
-  const { id: _, ok: __, ...rest } = screen;
+  const { id: _, ok: __, version: _version, ...rest } = screen;
   if (json) {
     print(rest);
     return 0;

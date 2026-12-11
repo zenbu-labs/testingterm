@@ -6,7 +6,7 @@ description: Wait for what you expect instead of sleeping, and keep tests from f
 
 Terminal programs render asynchronously: output arrives in chunks, screens redraw, spinners spin. A test that reads the screen at the wrong moment fails randomly. testingterm avoids this the way good browser testing tools do: **every check waits**.
 
-## Assertions retry
+## Assertions wait
 
 ```js
 await expect(term).toHaveText("Ready");
@@ -23,7 +23,9 @@ await expect(term.getByText("Error")).not.toBeVisible();
 await expect(term.getByText("item")).toHaveCount(3);
 ```
 
-Each one retries until it passes or the timeout runs out (5 seconds by default; pass `{ timeout }` to change one). Failures include the screen at the moment they gave up.
+Each one waits until it passes or the timeout runs out (5 seconds by default; pass `{ timeout }` to change one). Failures include the screen at the moment they gave up.
+
+They don't poll. An assertion checks again each time something it reads changes: a new frame is presented, or the title, clipboard, resume record or exit changes. It passes on the first state that satisfies it, within a millisecond or so, and a screen that is up for only a few milliseconds is still seen. `.not` passes on the first state where the condition doesn't hold, so `expect(term).not.toHaveText("Loading")` waits for `Loading` to go away. Once the program has exited, the screen can't change any more, so an assertion that hasn't passed fails right away instead of waiting out its timeout (`toHaveResumeRecord` still waits, since a record can go away after its owner exits).
 
 `toHaveColorAt(point, "#rrggbb", { tolerance })` checks what was drawn, for programs that draw with kitty graphics or colored cells. `point` is screenshot pixels (the same as `click()`) or a `{ col, row }` cell, which means the cell's center. `tolerance` is the largest difference allowed per channel (default 0); scaled images and video frames blend at their edges, so 16 is a good start there. `.not` waits for a color to go away, like a hover highlight.
 
@@ -51,7 +53,7 @@ const { exitCode, signal } = await term.waitForExit();
 - **`waitForIdle(ms)`**: the program printed nothing for `ms`.
 - Add `{ scrollback: true }` to text waits to search lines that scrolled off the top.
 
-Waits run inside the engine and resolve the moment the condition holds. If the program exits while you wait for text that never came, the wait fails right away instead of timing out.
+Waits run inside the engine and resolve the moment the condition holds. If the program exits while you wait for text that never came, or for text to go away, the wait fails right away instead of timing out.
 
 Waits, like every read, screenshot and video frame, see the screen the terminal presented, not one it is halfway through drawing. A program that draws inside a synchronized update (mode 2026) is shown when the update ends: until then waits and reads see the frame from before it, so `waitForText("Done")` doesn't resolve while the rest of the screen is still missing, and a screenshot taken right after shows the whole frame. Like Ghostty, an update the program leaves open is shown after 1 second (or as soon as its output ends), and waits resolve then. `waitForStable` doesn't resolve while an update is open, since a new frame is on its way. The title, modes, clipboard and `scrollback()` are not held back; `{ scrollback: true }` waits check once the update is shown.
 

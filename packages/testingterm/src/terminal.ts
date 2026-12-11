@@ -9,6 +9,7 @@ import { resolveCapabilities } from "./capabilities.ts";
 import { resumeTarget, type ResumeState } from "./resume.ts";
 import { syncTheme } from "./sync.ts";
 import { Locator, type TextQuery } from "./locator.ts";
+import { internals, regexParams, type Read } from "./observe.ts";
 import type {
   Box,
   CapabilitiesOption,
@@ -101,11 +102,6 @@ function releaseHome(home: string, scope: Scope) {
   scope.homes.delete(home);
 }
 
-function regexParams(query: TextQuery, key: "text" | "gone" = "text"): Record<string, unknown> {
-  if (query instanceof RegExp) return { regex: query.source, flags: query.flags };
-  return { [key]: query };
-}
-
 export class Terminal {
   readonly id: string;
   readonly name: string;
@@ -132,6 +128,22 @@ export class Terminal {
   // fixme: placeholder copy
   /** What this terminal supports, after presets are applied. */
   readonly capabilities: ReturnType<typeof resolveCapabilities>;
+
+  static {
+    internals.read = async (terminal, op, params) => {
+      if (op === "resume") {
+        terminal.needResume();
+        if (terminal.closing) return { ...(await terminal.resumeInfo()) } as Read;
+      }
+      try {
+        return await terminal.tag(terminal.connection.request(op, params));
+      } catch (error) {
+        // A resume read held when the terminal closes answers with the record kept at close.
+        if (op !== "resume" || !terminal.closing) throw error;
+        return { ...(await terminal.resumeInfo()) } as Read;
+      }
+    };
+  }
 
   private constructor(options: LaunchOptions, scope: Scope, home?: string) {
     this.scope = scope;
@@ -486,7 +498,7 @@ export class Terminal {
   // fixme: placeholder copy
   /** Every place `text` appears on the screen right now, with pixel and cell positions. */
   async find(text: TextQuery): Promise<Box[]> {
-    const reply = await this.connection.request<{ matches: Box[] }>("find", text instanceof RegExp ? { regex: text.source, flags: text.flags } : { text });
+    const reply = await this.connection.request<{ matches: Box[] }>("find", regexParams(text));
     return reply.matches;
   }
 

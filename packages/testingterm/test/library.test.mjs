@@ -61,6 +61,28 @@ test("locators are strict", async () => {
   await term.close();
 });
 
+test("a locator or assertion waiting on a program that exits fails at once instead of at the timeout", async () => {
+  const term = launch("echo bye", { artifacts: out, timeout: 5000 });
+  const started = performance.now();
+  await assert.rejects(term.getByText("never").box(), /getByText\("never"\) did not appear before the program exited/);
+  await assert.rejects(expect(term).toHaveScreen("never"));
+  await assert.rejects(expect(term.getByText("bye")).not.toBeVisible(), /not to be visible before the program exited/);
+  await assert.rejects(expect(term.getByText(/bye/)).toHaveCount(0), /to match 0 places before the program exited/);
+  await assert.rejects(expect(term).toHaveText("never"), /to show "never" before the program exited/);
+  await assert.rejects(expect(term.getByText("program exited")).toBeVisible({ timeout: 50 }), /to be visible before the program exited/);
+  assert.ok(performance.now() - started < 2000);
+  await term.close();
+});
+
+test("exact locators match whole words, next to wide characters too", async () => {
+  const term = launch("echo '名前one one 名前 phone one'", { artifacts: out });
+  await expect(term).toHaveText("phone");
+  assert.deepEqual((await term.getByText("one", { exact: true }).all()).map((box) => box.col), [8, 23]);
+  assert.deepEqual((await term.getByText("名前", { exact: true }).all()).map((box) => box.col), [12]);
+  await expect(term.getByText("one")).toHaveCount(4);
+  await term.close();
+});
+
 test("types into a program and handles ctrl+c", async () => {
   const term = launch("cat", { artifacts: out });
   await term.type("hello\n");
@@ -972,6 +994,45 @@ test("frames() sees every one-frame glitch, every time", async () => {
     assert.ok(frames.every((frame, i) => i === 0 || frame.at >= frames[i - 1].at));
     assert.equal(frames[0].screen.cols, 40);
     assert.equal(frames[0].screen.lines[0], "row: WRAPPED");
+  }
+  await term.close();
+});
+
+test("assertions and locators resolve on the presented frame that satisfies them, not on a timer", async () => {
+  const term = launch(["node", path.join(fixtures, "changes.mjs")], { artifacts: out, cols: 30, rows: 6 });
+  await term.waitForText("count: 0");
+  const checks = [
+    (n) => expect(term).toHaveScreen(`count: ${n}`),
+    (n) => expect(term).toHaveTitle(`count ${n}`),
+    (n) => expect(term).toHaveCursorAt({ col: 0, row: (n % 4) + 1 }),
+    (n) => expect(term).toHaveClipboard(`copy ${n}`),
+    (n) => expect(term).not.toHaveText(`count: ${n - 1}`),
+    (n) => expect(term.getByText(`count: ${n}`)).toHaveCount(1),
+    (n) => expect(term.getByText(`count: ${n}`)).toBeVisible(),
+    (n) => term.getByText(`count: ${n}`).box(),
+  ];
+  const started = performance.now();
+  const resolved = [];
+  const { frames } = await term.frames(async () => {
+    for (const [i, check] of checks.entries()) {
+      await term.press("n");
+      await check(i + 1);
+      resolved.push(performance.now() - started);
+    }
+  });
+  // The capture starts after `started`, so each lag is an upper bound. Polling every 30ms lagged up to 30ms, about 31ms here.
+  const lags = resolved.map((at, i) => at - frames.find((frame) => frame.text === `count: ${i + 1}`).at);
+  assert.ok(lags.every((lag) => lag < 25), `lags after the frame: ${lags.map((lag) => lag.toFixed(1)).join(", ")}ms`);
+  await term.close();
+});
+
+test("an assertion sees a state that lasts 10ms, shorter than any polling interval", async () => {
+  const term = launch(["node", path.join(fixtures, "changes.mjs")], { artifacts: out, cols: 30, rows: 6 });
+  await term.waitForText("count: 0");
+  for (let n = 1; n <= 4; n++) {
+    await term.press("f");
+    await expect(term).toHaveScreen(`flash ${n}`, { timeout: 1000 });
+    await expect(term.getByText(`idle ${n}`)).toBeVisible();
   }
   await term.close();
 });

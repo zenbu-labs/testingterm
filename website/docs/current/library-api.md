@@ -110,7 +110,7 @@ Properties: `id`, `name`, `command`, `artifacts`, `timeout`, `capabilities`, `so
 
 ## Locator
 
-`terminal.getByText(text | RegExp, { exact })` returns a locator with `first()`, `last()`, `nth(i)`, `all()`, `count()`, `isVisible()`, `box()`, `waitFor({ state })`, `click()`, `dblclick()`, `hover()`. Actions wait for the text and fail if it matches more than one place.
+`terminal.getByText(text | RegExp, { exact })` returns a locator with `first()`, `last()`, `nth(i)`, `all()`, `count()`, `isVisible()`, `box()`, `waitFor({ state })`, `click()`, `dblclick()`, `hover()`. Actions wait for the text and fail if it matches more than one place. `exact: true` matches only where the text has whitespace or the line's edge on both sides.
 
 ## expect
 
@@ -120,7 +120,7 @@ Properties: `id`, `name`, `command`, `artifacts`, `timeout`, `capabilities`, `so
 | `expect(locator)` | `toBeVisible`, `toHaveCount` |
 | `expect(value)` | `toBe`, `toEqual`, `toBeTruthy`, `toContain`, `toMatch`, `toBeGreaterThan`, `toBeLessThan` |
 
-All support `.not`. Terminal and locator matchers retry until they pass or time out.
+All support `.not`. Terminal and locator matchers wait until they pass or time out, checking again each time the screen (or the title, clipboard, resume record or exit) changes.
 
 ## test
 
