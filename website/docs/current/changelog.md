@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.31
+
+- When the engine exits, every request still waiting fails with what the engine wrote to stderr before it exited. An engine that failed at startup (like `launch(..., { fontSize: 200 })`) could fail the first request with `the terminal is closed` instead of `the terminal stopped: font size must be a number of points from 4 to 96, got 200`, because its exit could be seen before its stderr was read; this happened now and then on busy Linux machines. Waiting requests now fail only once stderr and stdout are read to the end, so the reason is always there, and a reply the engine wrote just before exiting (like the one to `close()`, which carries the video path) is no longer lost either.
+- A CLI command whose terminal's engine crashes while the command waits now fails with the engine's own error (`testingterm press: the terminal stopped: ...`, read from the terminal's log) instead of `the terminal is closed`. A panic shows its message, not the backtrace or hint Rust prints after it.
+
 ## 0.0.30
 
 - `expect(term)` and locator assertions resolve on the first presented frame that satisfies them instead of polling every 30ms. `toHaveScreen`, `toHaveTitle`, `toHaveClipboard`, `toHaveCursorAt`, `toHaveColorAt`, `toHaveResumeRecord`, `.not.toHaveText`, `toHaveCount`, `toBeVisible` and the waits in `box()`, `click()`, `hover()` and `waitFor()` used to add up to 30ms after the screen was already right (15ms on average). They now resolve under a millisecond after the frame (median 0.6–0.8ms, was 13–19ms), so a test making 120 assertions on a program that redraws 5–25ms after each key takes 2.1s instead of 3.7s. A screen that is up for only 10ms while an assertion waits for it, which polling caught 2 to 7 times in 10, is now seen every time.

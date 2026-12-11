@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import type { EngineConfig } from "./engine.ts";
-import { INSTANCES_DIR, SOCKETS_DIR } from "./paths.ts";
+import { connectSocket, type Connection, type EngineConfig } from "./engine.ts";
+import { INSTANCES_DIR, LOGS_DIR, SOCKETS_DIR } from "./paths.ts";
 
 export interface InstanceRecord {
   id: string;
@@ -30,6 +30,15 @@ export function newId(): string {
 
 export function socketPath(id: string): string {
   return path.join(SOCKETS_DIR, `${id}.sock`);
+}
+
+export function logPath(id: string): string {
+  return path.join(LOGS_DIR, `${id}.log`);
+}
+
+// A script's terminal writes its stderr to the script, so only `testingterm new` terminals have a log to read why they stopped.
+export function connectInstance(record: InstanceRecord): Promise<Connection> {
+  return connectSocket(record.socket, record.owner === "cli" ? logPath(record.id) : undefined);
 }
 
 // Instance files can hold the program's --env values, so only their owner may read them.

@@ -411,6 +411,18 @@ test("killing a long drag stops it, releases the button and lets later input thr
   }
 });
 
+test("a command waiting on an engine that crashes fails with the engine's own error", () => {
+  const crashing = { ...env, TESTINGTERM_ENGINE: path.join(import.meta.dirname, "fixtures", "panicking-engine.mjs") };
+  const id = execFileSync(process.execPath, [cli, "new", "--", "true"], { env: crashing, encoding: "utf8" }).split("\n")[0].trim();
+  try {
+    const pressed = ttStatus("press", "--id", id, "x");
+    assert.equal(pressed.status, 1);
+    assert.equal(pressed.stderr, "testingterm press: the terminal stopped: the pty went away\n");
+  } finally {
+    ttStatus("close", "--id", id);
+  }
+});
+
 test("visibility hides and shows the terminal, and new --hidden starts hidden", () => {
   const fixture = path.join(import.meta.dirname, "fixtures", "visibility.mjs");
   const id = tt("new", "--hidden", "--", "node", fixture).split("\n")[0].trim();

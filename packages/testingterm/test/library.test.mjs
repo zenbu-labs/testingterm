@@ -182,6 +182,23 @@ test("setFontSize zooms like cmd+minus: same window, smaller cells, more cols an
   await assert.rejects(launch("true", { artifacts: out, fontSize: 200 }).waitForText("never"), /4 to 96/);
 });
 
+test("an engine that fails at startup rejects with its own error even when its stderr is read after its exit", async () => {
+  const engine = process.env.TESTINGTERM_ENGINE ?? path.join(import.meta.dirname, "..", "..", "..", "engine", "target", "release", "testingterm-engine");
+  const saved = process.env.TESTINGTERM_ENGINE;
+  process.env.TESTINGTERM_ENGINE = path.join(fixtures, "slow-stderr.sh");
+  process.env.SLOW_STDERR_ENGINE = engine;
+  let term;
+  try {
+    term = launch("true", { artifacts: out, fontSize: 200 });
+  } finally {
+    if (saved === undefined) delete process.env.TESTINGTERM_ENGINE;
+    else process.env.TESTINGTERM_ENGINE = saved;
+    delete process.env.SLOW_STDERR_ENGINE;
+  }
+  await assert.rejects(term.waitForText("never"), { name: "EngineError", message: "the terminal stopped: testingterm-engine: font size must be a number of points from 4 to 96, got 200" });
+  await assert.rejects(term.screen(), /font size must be/);
+});
+
 test("a zoom that keeps the grid still reaches the program with the new cell size", async () => {
   const term = launch(["node", path.join(fixtures, "zoom.mjs")], { artifacts: out, cols: 14, rows: 3 });
   await term.waitForText("#1 ");

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
 import net from "node:net";
 
 import { EngineError } from "./errors.ts";
@@ -95,7 +96,9 @@ export class Connection {
   }
 
   fail(error: Error) {
+    if (this.closed) return;
     this.closed = error;
+    if (this.pending.size) this.onBusy?.(false);
     for (const waiter of this.pending.values()) waiter.reject(error);
     this.pending.clear();
   }
@@ -114,6 +117,9 @@ export class Connection {
     this.end();
   }
 }
+
+// Enough of the end of stderr to hold a panic's message above its backtrace.
+const STDERR_KEPT = 64 * 1024;
 
 const live = new Set<ChildProcess>();
 process.once("exit", () => {
@@ -141,7 +147,8 @@ export function startEngine(config: EngineConfig): Engine {
   const debug = Boolean(process.env.TESTINGTERM_DEBUG);
   child.stderr!.on("data", (chunk: string) => {
     if (debug) process.stderr.write(chunk);
-    stderr = (stderr + chunk).slice(-4000);
+    stderr += chunk;
+    if (stderr.length > 2 * STDERR_KEPT) stderr = stderr.slice(-STDERR_KEPT);
   });
   child.stdin!.on("error", () => {});
   const handles = [child.stdout as unknown as { ref(): void; unref(): void }, child.stderr as unknown as { ref(): void; unref(): void }, child.stdin as unknown as { ref?(): void; unref?(): void }];
@@ -157,29 +164,90 @@ export function startEngine(config: EngineConfig): Engine {
   idle();
   live.add(child);
   child.on("error", (error) => connection.fail(error));
+  // "close" comes once stdout and stderr are read to the end, so the reason the engine wrote is never lost; it is not
+  // waited for long, since a process that inherited the pipes and outlives the engine would hold it back.
+  const closed = (code: number | null) => connection.fail(closedError(code === 0 ? "" : stderr, code !== null));
   child.on("exit", (code) => {
     live.delete(child);
-    // fixme: placeholder copy
-    const detail = stderr.trim().split("\n").at(-1);
-    connection.fail(new EngineError(detail && code ? `the terminal stopped: ${detail}` : "the terminal is closed"));
+    setTimeout(() => closed(code), 5000).unref();
   });
+  child.on("close", closed);
   return { connection, process: child };
 }
 
-export function connectSocket(socketPath: string): Promise<Connection> {
+const PANIC = /^thread '[^']*'(?: \(\d+\))? panicked at /;
+
+// Why the engine exited: its last "testingterm-engine: ..." error, or the message under a panic's header. Other lines
+// (TESTINGTERM_DEBUG timings, warnings from system frameworks, backtraces) never count as the reason.
+function engineReason(stderr: string): string | undefined {
+  const lines = stderr.split("\n").map((line) => line.trim());
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].startsWith("testingterm-engine: ")) return lines[i];
+    if (!PANIC.test(lines[i])) continue;
+    for (const line of lines.slice(i + 1)) {
+      if (line === "stack backtrace:" || line.startsWith("note: ")) break;
+      if (line) return line;
+    }
+    return lines[i];
+  }
+  return undefined;
+}
+
+// When the engine is known to have failed (an error exit code), its last line is the reason even without the usual
+// prefix, like a loader error. Otherwise only its own errors count, since it may have exited for another reason.
+export function engineFailure(stderr: string, failed: boolean): string | undefined {
+  const reason = engineReason(stderr);
+  if (reason || !failed) return reason;
+  return stderr.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("note: ") && !/^\[\w+\] /.test(line)).at(-1);
+}
+
+function closedError(stderr: string, failed = false): EngineError {
+  const reason = engineFailure(stderr, failed);
+  // fixme: placeholder copy
+  return new EngineError(reason ? `the terminal stopped: ${reason}` : "the terminal is closed");
+}
+
+export function readEngineLog(log: string | undefined): string {
+  if (!log) return "";
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(log, "r");
+    const size = fs.fstatSync(fd).size;
+    const tail = Buffer.alloc(Math.min(size, STDERR_KEPT));
+    fs.readSync(fd, tail, 0, tail.length, size - tail.length);
+    return tail.toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+// `log` is the file the engine's stderr goes to, read only when the engine closes the connection.
+export function connectSocket(socketPath: string, log?: string): Promise<Connection> {
   return new Promise((resolve, reject) => {
     const socket = net.connect(socketPath);
+    let ended = false;
     const connection = new Connection(
       (line) => socket.write(line),
-      () => socket.end(),
+      () => {
+        ended = true;
+        socket.end();
+      },
     );
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => connection.data(chunk));
-    socket.once("connect", () => resolve(connection));
-    socket.once("error", (error) => {
+    let connected = false;
+    socket.once("connect", () => {
+      connected = true;
+      resolve(connection);
+    });
+    // Once connected, an error (a reset when the engine exits) is always followed by "close", which says why.
+    socket.on("error", (error) => {
+      if (connected) return;
       reject(error);
       connection.fail(error);
     });
-    socket.on("close", () => connection.fail(new EngineError("the terminal is closed")));
+    socket.on("close", () => connection.fail(closedError(ended ? "" : readEngineLog(log))));
   });
 }

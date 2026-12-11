@@ -26,6 +26,7 @@ function stateBase(): string {
 
 export const STATE_DIR = process.env.TESTINGTERM_STATE_DIR ?? path.join(stateBase(), "testingterm");
 export const INSTANCES_DIR = path.join(STATE_DIR, "instances");
+export const LOGS_DIR = path.join(STATE_DIR, "logs");
 export const SOCKETS_DIR = process.env.TESTINGTERM_SOCKETS_DIR ?? path.join(os.tmpdir(), `testingterm-${process.getuid?.() ?? "user"}`);
 
 const SUPPORTED = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"];
