@@ -10,7 +10,7 @@ description: Every testingterm command.
 
 | Command | Description |
 | --- | --- |
-| `run <files, dirs or globs...>` | Run scripts and test files and print results. Quoted globs and directories are expanded by testingterm. See [writing tests](writing-tests#running-files) |
+| `run <files, dirs or globs...>` | Run scripts and test files and print results. Quoted globs and directories are expanded by testingterm. Arguments after `--` go to every file, which sees `process.argv` as `[node, <file>, ...args]`. See [writing tests](writing-tests#running-files) |
 | `run -e '<code>'` | Run code directly with `launch`, `expect` and `test` in scope |
 
 ## Terminals

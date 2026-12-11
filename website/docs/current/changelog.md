@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.35
+
+- `testingterm run file -- args` gives the file its arguments the way `node file args` does: inside the file, `process.argv` is `[node, <the file's absolute path>, ...args]`. `run` used to leave the CLI's own `process.argv` in place (`[node, <testingterm's main.js>, "run", "file", "--", ...args]`), so a script that read `process.argv.slice(2)` got `"run"` and its own path, and could write over itself. Every file run gets the same arguments; testingterm's options never appear in them. When several files run at once, each sees its own path in `process.argv[1]` while its own code runs, tests and callbacks included, and in its own `import { argv } from "node:process"`. A file given through a symlink sees the symlink's path, as with `node`. With `-e`, `process.argv[1]` is the temporary file holding the code.
+- `--help`, `-h` and `--id` after `--` belong to the program or script, not to testingterm: `testingterm run script.mjs -- --help` passes `--help` to the script, and `testingterm new -- mycli --help` starts `mycli --help` instead of printing `new`'s help.
+
 ## 0.0.34
 
 - `testingterm run` no longer reports a file as passing when tests it declared never ran. `run` collects a file's tests when the file finishes loading, so a `test()` called later (from a `setTimeout`, a `.then()`, an event handler, or inside another test) was silently dropped, and a file whose only tests were declared that way showed as `✓ passed` with nothing run. Such a file now fails with `1 test never ran: "<name>". test() was called after <file> finished loading (in a callback, or inside another test). Call test() at the top level of the test file, or in a helper the file calls at its top level.` A test that can't be traced to any file fails the run as `tests without a file`, and one declared after the run has printed its summary makes `run` exit 1 with the same message on stderr. A late `test.skip`, a late test `--grep` leaves out, or a late plain test in a file with `test.only` is not counted, since it would not have run anyway. Tests a test file declares for another test file it imports are still that file's, whichever runs first. A file without tests that declares none stays a passing script.

@@ -21,12 +21,14 @@ async function main(): Promise<number> {
     return 0;
   }
   const rest = argv.slice(1);
-  const idAt = rest.indexOf("--id");
-  if (idAt !== -1 && rest[idAt + 1] !== undefined && command !== "run") {
+  // What follows -- belongs to the program or script, not to testingterm.
+  const own = () => (rest.includes("--") ? rest.slice(0, rest.indexOf("--")) : rest);
+  const idAt = own().indexOf("--id");
+  if (idAt !== -1 && own()[idAt + 1] !== undefined && command !== "run") {
     process.env.TESTINGTERM_ID = rest[idAt + 1];
     rest.splice(idAt, 2);
   }
-  if (rest.includes("--help") || rest.includes("-h")) {
+  if (own().includes("--help") || own().includes("-h")) {
     const text = (await help()).commandHelp(command);
     if (text) {
       process.stdout.write(text);

@@ -424,6 +424,49 @@ test("echo", async ({ launch }) => {
   assert.equal(both.stderr.trim().split("\n").length, 1, both.stderr);
 });
 
+test("run gives each file the process.argv node would: its own path, then the arguments after --", () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-argv-")));
+  const argv = "JSON.stringify(process.argv.slice(1))";
+  fs.writeFileSync(path.join(dir, "script.mjs"), `console.log(${argv});\n`);
+  // Two files whose reads interleave: while fast waits, slow loads and its test runs.
+  fs.writeFileSync(
+    path.join(dir, "slow.mjs"),
+    `import { test } from "testingterm";\nawait new Promise((r) => setTimeout(r, 50));\nconsole.log("load", ${argv});\ntest("t", () => console.log("test", ${argv}));\n`,
+  );
+  fs.writeFileSync(path.join(dir, "fast.mjs"), `console.log("load", ${argv});\nawait new Promise((r) => setTimeout(r, 100));\nconsole.log("after", ${argv});\n`);
+  fs.writeFileSync(path.join(dir, "named.mjs"), `import { argv } from "node:process";\nconsole.log("named", JSON.stringify(argv.slice(1)));\n`);
+  fs.symlinkSync(path.join(dir, "script.mjs"), path.join(dir, "link.mjs"));
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [cli, "run", "--workers", "2", ...args], { env, cwd: dir, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.split("\n").filter((line) => line.includes("["));
+  };
+  const file = (name) => path.join(dir, name);
+  assert.deepEqual(run("script.mjs", "--", "a", "b"), [JSON.stringify([file("script.mjs"), "a", "b"])]);
+  assert.deepEqual(run("script.mjs"), [JSON.stringify([file("script.mjs")])]);
+  assert.deepEqual(run("script.mjs", "--", "--help", "--id", "x", "-e"), [JSON.stringify([file("script.mjs"), "--help", "--id", "x", "-e"])]);
+  assert.deepEqual(run("slow.mjs", "fast.mjs", "--", "a b").sort(), [
+    `after ${JSON.stringify([file("fast.mjs"), "a b"])}`,
+    `load ${JSON.stringify([file("fast.mjs"), "a b"])}`,
+    `load ${JSON.stringify([file("slow.mjs"), "a b"])}`,
+    `test ${JSON.stringify([file("slow.mjs"), "a b"])}`,
+  ]);
+  assert.deepEqual(run("link.mjs", "--", "a"), [JSON.stringify([file("link.mjs"), "a"])]);
+  assert.deepEqual(run("named.mjs", "--", "a"), [`named ${JSON.stringify([file("named.mjs"), "a"])}`]);
+  fs.copyFileSync(path.join(dir, "named.mjs"), path.join(dir, "named2.mjs"));
+  fs.writeFileSync(path.join(dir, "required.cjs"), `const p = require("node:process");\nconsole.log("required", p === process, ${argv});\n`);
+  assert.deepEqual(run("named.mjs", "named2.mjs", "required.cjs", "--", "a").sort(), [
+    `named ${JSON.stringify([file("named.mjs"), "a"])}`,
+    `named ${JSON.stringify([file("named2.mjs"), "a"])}`,
+    `required true ${JSON.stringify([file("required.cjs"), "a"])}`,
+  ]);
+  fs.writeFileSync(path.join(dir, "helper.mjs"), `export const who = () => process.argv[1];\n`);
+  for (const name of ["ha.mjs", "hb.mjs"]) fs.writeFileSync(path.join(dir, name), `import { who } from "./helper.mjs";\nconsole.log("[helper]", who());\n`);
+  assert.deepEqual(run("ha.mjs", "hb.mjs").sort(), [`[helper] ${file("ha.mjs")}`, `[helper] ${file("hb.mjs")}`]);
+  const inline = run("-e", `console.log(${argv})`, "--", "a");
+  assert.match(inline[0], /^\["[^"]*eval-\d+\.mjs","a"\]$/);
+});
+
 test("run -e evaluates inline code", () => {
   const output = tt("run", "-e", 'const t = launch("echo inline"); await expect(t).toHaveText("inline"); await t.screenshot();');
   assert.match(output, /1 passed/);
