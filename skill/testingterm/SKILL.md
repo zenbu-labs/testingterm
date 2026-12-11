@@ -60,7 +60,9 @@ test("rejects bad input", async ({ launch }) => {
 ```
 
 `test()` can also be called from a helper module the test file imports; the
-tests belong to the test file that called it.
+tests belong to the test file that called it. Declare tests while the file
+loads (top level, or a helper called there), never in a callback or inside
+another test: those never run, and `run` fails the file saying so.
 
 ## 2. Step by step: drive a terminal across commands
 

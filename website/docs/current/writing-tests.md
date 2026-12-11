@@ -50,6 +50,20 @@ showsHelp("mycli");
 showsHelp("mycli-admin");
 ```
 
+Declare every test while the file loads: at its top level (top level `await` is fine), or in a helper it calls there. `run` collects a file's tests when it finishes loading, so a `test()` called later, from a `setTimeout`, a `.then()` or an event handler, or inside another test, never runs. `run` fails the file and names those tests:
+
+```
+✗ cli.test.mjs
+    1 test never ran: "mycli --version". test() was called after cli.test.mjs finished loading (in a callback, or inside another test). Call test() at the top level of the test file, or in a helper the file calls at its top level.
+```
+
+To declare tests from data you load asynchronously, `await` it at the top level first:
+
+```js
+const cases = JSON.parse(await fs.promises.readFile("cases.json", "utf8"));
+for (const c of cases) test(c.name, async ({ launch }) => { /* ... */ });
+```
+
 ## Launching programs
 
 `launch(command, options)` returns a `Terminal` right away; you don't need to await it.

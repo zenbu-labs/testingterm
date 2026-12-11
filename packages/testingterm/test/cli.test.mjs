@@ -332,10 +332,61 @@ test("a", () => { throw new Error(\`a ran with \${word}\`); });
 `,
   );
   fs.writeFileSync(path.join(dir, "b.test.mjs"), `import { test } from "testingterm";\nexport const word = "b";\ntest.only("b", () => {});\ntest("b skipped", () => {});\n`);
-  const result = spawnSync(process.execPath, [cli, "run", "a.test.mjs", "b.test.mjs", "--workers", "1", "--json", "--out", path.join(dir, "out")], { env, cwd: dir, encoding: "utf8" });
-  assert.equal(result.status, 1, result.stderr);
-  const tests = JSON.parse(result.stdout).tests.map((t) => [path.basename(t.file), t.name, t.status]);
-  assert.deepEqual(tests, [["a.test.mjs", "a", "failed"], ["b.test.mjs", "b", "passed"], ["b.test.mjs", "b skipped", "skipped"]]);
+  for (const order of [["a.test.mjs", "b.test.mjs"], ["b.test.mjs", "a.test.mjs"]]) {
+    for (const workers of ["1", "2"]) {
+      const result = spawnSync(process.execPath, [cli, "run", ...order, "--workers", workers, "--json", "--out", path.join(dir, "out")], { env, cwd: dir, encoding: "utf8" });
+      assert.equal(result.status, 1, result.stderr);
+      const tests = JSON.parse(result.stdout).tests.map((t) => [path.basename(t.file), t.name, t.status]);
+      const expected = [["a.test.mjs", "a", "failed"], ["b.test.mjs", "b", "passed"], ["b.test.mjs", "b skipped", "skipped"]];
+      assert.deepEqual(tests, order[0] === "a.test.mjs" ? expected : [...expected.slice(1), expected[0]]);
+    }
+  }
+});
+
+test("run fails a file whose tests were declared too late to run, and says how to declare them", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-late-"));
+  const echo = `async ({ launch }) => { await expect(launch("echo hi")).toHaveText("hi"); }`;
+  fs.writeFileSync(path.join(dir, "timer.test.mjs"), `import { expect, test } from "testingterm";\nsetTimeout(() => test("in a timer", ${echo}));\n`);
+  fs.writeFileSync(path.join(dir, "nested.test.mjs"), `import { expect, test } from "testingterm";\ntest("outer", () => { test("inner", ${echo}); });\n`);
+  fs.writeFileSync(path.join(dir, "after.test.mjs"), `import { expect, test } from "testingterm";\nsetTimeout(() => test("after the run", ${echo}), 300);\n`);
+  fs.writeFileSync(path.join(dir, "lost.mjs"), `import { expect, test } from "testingterm";\nexport const declareLost = () => globalThis[Symbol.for("testingterm")].scopes.exit(() => setTimeout(() => test("lost", ${echo})));\n`);
+  fs.writeFileSync(path.join(dir, "lost.test.mjs"), `import { declareLost } from "./lost.mjs";\ndeclareLost();\n`);
+  fs.writeFileSync(path.join(dir, "fast.test.mjs"), `import { test } from "testingterm";\ntest("fast", () => {});\nsetTimeout(() => test("in a timer", () => {}));\nsetTimeout(() => test.skip("skipped anyway", () => {}));\n`);
+  fs.writeFileSync(path.join(dir, "only.test.mjs"), `import { test } from "testingterm";\ntest.only("only", () => {});\nsetTimeout(() => test("left out by only", () => {}));\n`);
+  fs.writeFileSync(path.join(dir, "plain.test.mjs"), `export const plain = true;\n`);
+  const run = (...args) => spawnSync(process.execPath, [cli, "run", ...args, "--out", path.join(dir, "out")], { env, cwd: dir, encoding: "utf8" });
+  const how = "Call test() at the top level of the test file, or in a helper the file calls at its top level.";
+
+  const timer = run("timer.test.mjs");
+  assert.equal(timer.status, 1, timer.stderr);
+  assert.equal(timer.stdout.split("\n").slice(0, 2).join("\n").replace(/\(\d+ms\)/, "(Nms)"), `✗ timer.test.mjs (Nms)\n    1 test never ran: "in a timer". test() was called after timer.test.mjs finished loading (in a callback, or inside another test). ${how}`);
+
+  const fast = run("fast.test.mjs", "--json");
+  assert.equal(fast.status, 1, fast.stderr);
+  const fastTests = JSON.parse(fast.stdout).tests;
+  assert.deepEqual(fastTests.map((t) => [t.name, t.status]), [["fast", "passed"], ["fast.test", "failed"]]);
+  assert.match(fastTests[1].error, /^1 test never ran: "in a timer"\./);
+
+  const only = run("only.test.mjs", "--json");
+  assert.equal(only.status, 0, only.stdout);
+  assert.deepEqual(JSON.parse(only.stdout).tests.map((t) => [t.name, t.status]), [["only", "passed"]]);
+
+  const report = JSON.parse(run("nested.test.mjs", "timer.test.mjs", "lost.test.mjs", "plain.test.mjs", "--json").stdout);
+  assert.deepEqual(report.tests.map((t) => [path.basename(t.file), t.name, t.status]), [
+    ["nested.test.mjs", "outer", "passed"],
+    ["nested.test.mjs", "nested.test", "failed"],
+    ["timer.test.mjs", "timer.test", "failed"],
+    ["lost.test.mjs", "lost.test", "passed"],
+    ["plain.test.mjs", "plain.test", "passed"],
+    ["unknown", "tests without a file", "failed"],
+  ]);
+  assert.match(report.tests[1].error, /^1 test never ran: "inner"\. test\(\) was called after nested\.test\.mjs finished loading/);
+  assert.match(report.tests[5].error, /^1 test never ran: "lost"\. testingterm run could not tell which test file called test\(\)\./);
+
+  const after = run("after.test.mjs");
+  assert.equal(after.status, 1);
+  assert.match(after.stdout, /✓ after\.test\.mjs/);
+  assert.equal(after.stderr, `testingterm: 1 test never ran: "after the run". test() was called after the run finished. ${how}\n`);
 });
 
 test("run shares tests with another version of testingterm in node_modules and says so once", () => {
