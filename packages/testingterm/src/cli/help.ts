@@ -292,10 +292,19 @@ Options:
   },
   record: {
     summary: "Record a video",
-    usage: "testingterm record [--id <id>] start [file] [--fps <n>]\n       testingterm record [--id <id>] stop",
+    usage: "testingterm record [--id <id>] start [file] [--fps <n>]\n       testingterm record [--id <id>] stop [file]",
     body: `
 Records an MP4 of the terminal, with the mouse pointer, clicks and key
-presses drawn in. stop prints the file path.
+presses drawn in. Several recordings can run at once, each with its own file
+and fps (up to 60, default 30), next to the video from new --record. stop
+finishes the given file, or the latest one started with record start, and
+prints its path. The video from new --record finishes when the terminal
+closes.
+
+Examples:
+  testingterm record start
+  testingterm record start /tmp/glitch.mp4 --fps 60
+  testingterm record stop /tmp/glitch.mp4
 `,
   },
   frames: {

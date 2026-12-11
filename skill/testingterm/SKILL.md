@@ -141,6 +141,9 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   { tolerance })` retries like the other assertions.
 - Videos: `launch(cmd, { record: true })`, `--video on` on `run`, or `testingterm
   record start|stop`. Videos show the pointer, clicks and keys pressed.
+  Recordings run side by side: inside a `--video on` test, `const { path } =
+  await term.startRecording({ fps: 60 })` / `term.stopRecording(path)` adds a
+  high-fps clip of one moment. `stopRecording()` never stops the run's video.
 - Let the human watch live: `--headed` on `run` or `new` opens a window, and
   `--slow-mo 300` makes it easy to follow.
 - Profiles: `{ profile: true }`, `--profile`, or `testingterm profile

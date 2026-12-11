@@ -54,7 +54,7 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | `resumeRecord()` | The program's OSC 7577 resume record `{ pid, time, argv, cwd }`, or `null`. After `close()`, the record the terminal kept. Needs `capabilities: { programResume: true }`, see [program resume](capabilities#program-resume-osc-7577) |
 | `resumeReports()` | Every OSC 7577 report, oldest first: `{ verdict, reason?, pid?, time?, argv?, cwd? }` |
 | `find(text)` | Every match: `{ text, row, col, width, x, y, w, h, center }` |
-| `info()` | `{ pid, programPid, cols, rows, cellWidth, cellHeight, fontSize, width, height, padding, scale, title, exited, exitCode, recording, profiling, uptimeMs, visible }`. `pid` is the engine's process id and `programPid` the program's, `null` once the program has exited |
+| `info()` | `{ pid, programPid, cols, rows, cellWidth, cellHeight, fontSize, width, height, padding, scale, title, exited, exitCode, recordings, profiling, uptimeMs, visible }`. `pid` is the engine's process id and `programPid` the program's, `null` once the program has exited. `recordings` lists the paths being recorded |
 | `processes()` | The program and all its live descendants as `{ pid, ppid, name }`, the program first, then breadth first (up to 1024); `[]` once the program has exited. Use it or `programPid` to attach a profiler (`sample`, `perf`) instead of finding the process by name with `ps` or `pgrep` |
 
 ### Input
@@ -97,10 +97,11 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | --- | --- |
 | `screenshot({ path, name, cursor })` | `{ path, width, height }` |
 | `pixels({ region, cursor })` | Raw RGBA of the frame or a `{ x, y, w, h }` region: `{ x, y, width, height, rgba, at(x, y) }`. See [pixels](artifacts#pixels) |
-| `startRecording({ path, fps })`, `stopRecording()` | `{ path, durationMs }` |
+| `startRecording({ path, fps })` | Starts a video next to any already running, each with its own path and fps (up to 60); returns `{ path }`. Starting a second one to the same path is an error |
+| `stopRecording(path?)` | Stops the recording at `path`, or the latest one `startRecording` started; returns `{ path, durationMs }`. Never stops the video recorded from launch (`record: true`, `--video`), which finishes on `close()` |
 | `startProfile({ path })`, `stopProfile()` | Path of the trace |
 | `verify(statement, options)` | [Experimental](verify) |
-| `close()` | Stops the program; returns `{ video, profile }` |
+| `close()` | Stops the program and finishes every recording; returns `{ video, profile }` (`video` is the one recorded from launch) |
 | `resume(options?)` | Closes the terminal (the resume record is kept) and starts the record's command in a new terminal with the same options plus `options`. Returns the new `Terminal` |
 
 Properties: `id`, `name`, `command`, `artifacts`, `timeout`, `capabilities`, `socket`.

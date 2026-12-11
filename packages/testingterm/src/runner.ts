@@ -146,7 +146,8 @@ async function finish(scope: Scope, failed: boolean, error?: unknown): Promise<s
   }
   for (const home of scope.homes) fs.rmSync(home, { recursive: true, force: true });
   scope.homes.clear();
-  return [...new Set(produced)].filter((file) => fs.existsSync(file));
+  // close() lists clips that were still recording in scope.produced, after the copy above was taken.
+  return [...new Set([...produced, ...scope.produced])].filter((file) => fs.existsSync(file));
 }
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, name: string): Promise<T> {

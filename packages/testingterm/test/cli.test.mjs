@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
+import { mp4 } from "./mp4.mjs";
+
 const cli = path.join(import.meta.dirname, "..", "dist", "cli", "main.js");
 const state = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-cli-"));
 const env = { ...process.env, TESTINGTERM_STATE_DIR: state };
@@ -60,6 +62,59 @@ test("clipboard command reads and sets the in-memory clipboard", () => {
   } finally {
     tt("close", "--id", id);
   }
+});
+
+test("run --video on records the whole test and a startRecording clip next to it", () => {
+  const artifacts = path.join(state, "clip-run");
+  const clip = path.join(state, "clip-60.mp4");
+  const open = path.join(state, "left-running.mp4");
+  const ticker = path.join(import.meta.dirname, "fixtures", "ticker.mjs");
+  const file = path.join(state, "clip.test.mjs");
+  fs.writeFileSync(
+    file,
+    `import { test } from "testingterm";
+test("a 60fps clip inside a run recorded with --video on", async ({ launch }) => {
+  const term = launch(["node", ${JSON.stringify(ticker)}], { cols: 20, rows: 3 });
+  await term.waitForText("tick");
+  await term.startRecording({ path: ${JSON.stringify(clip)}, fps: 60 });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await term.stopRecording();
+  await term.startRecording({ path: ${JSON.stringify(open)} });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+});
+`,
+  );
+  const result = spawnSync(process.execPath, [cli, "run", file, "--video", "on", "--out", artifacts, "--json"], { env, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const [{ artifacts: files }] = JSON.parse(result.stdout).tests;
+  const video = files.find((file) => file.endsWith(".mp4") && file !== clip && file !== open);
+  assert.ok(files.includes(clip) && files.includes(open), files.join("\n"));
+  assert.ok(mp4(open).samples > 0);
+  assert.equal(mp4(clip).timescale, 60);
+  assert.equal(mp4(video).timescale, 30);
+  assert.ok(mp4(video).durationMs > mp4(clip).durationMs + 200);
+});
+
+test("record start and stop take a file, and several recordings run at once", () => {
+  const ticker = path.join(import.meta.dirname, "fixtures", "ticker.mjs");
+  const id = tt("new", "--record", "--size", "20x3", "--", "node", ticker).split("\n")[0].trim();
+  const [fast, slow, open] = ["fast.mp4", "slow.mp4", "open.mp4"].map((name) => path.join(state, name));
+  try {
+    tt("wait", "--text", "tick");
+    assert.match(tt("record", "start", fast, "--fps", "60"), new RegExp(`recording to ${fast}`));
+    tt("record", "start", slow, "--fps", "24");
+    assert.match(ttStatus("record", "start", fast).stderr, /already recording to .*fast\.mp4/);
+    assert.match(tt("record", "stop", fast), new RegExp(`^${fast}  \\(\\d+\\.\\ds\\)`));
+    assert.match(tt("record", "stop"), new RegExp(`^${slow}  `));
+    const launchVideo = ttStatus("record", "stop");
+    assert.equal(launchVideo.status, 1);
+    assert.match(launchVideo.stderr, /the video recorded from launch stops when the terminal closes/);
+    tt("record", "start", open);
+  } finally {
+    const closed = tt("close", "--id", id);
+    assert.match(closed, new RegExp(`${id}\\.mp4\n${open}\n`));
+  }
+  assert.deepEqual([fast, slow, open].map((file) => mp4(file).timescale), [60, 24, 30]);
 });
 
 test("--xtversion sets the XTVERSION answer, and an empty one means no answer", () => {
