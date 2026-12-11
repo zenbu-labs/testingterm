@@ -35,7 +35,7 @@ type TestFn = (context: TestContext) => unknown;
 interface TestCase {
   name: string;
   fn: TestFn;
-  file: string;
+  file: string | null;
   only: boolean;
   skip: boolean;
   options: TestOptions;
@@ -63,9 +63,9 @@ const registry = shared.tests as TestCase[];
 
 // A test belongs to the outermost file `run` was given on its stack, even through helpers or another copy of testingterm.
 // Without one on the stack, it belongs to the file being imported.
-function ownerFile(): string {
+function ownerFile(): string | null {
   const site = callSite();
-  return site && shared.files.has(site.file) ? site.file : (currentScope().file ?? "unknown");
+  return site && shared.files.has(site.file) ? site.file : currentScope().file;
 }
 
 function register(name: string, fn: TestFn, options: TestOptions, flags: { only?: boolean; skip?: boolean }) {
@@ -113,8 +113,7 @@ function lookUpLater(dir: string) {
   setImmediate(() => installed.set(dir, installedCopy(dir)));
 }
 
-async function reportOtherVersions() {
-  await new Promise(setImmediate);
+function reportOtherVersions() {
   for (const root of installed.values()) {
     const other = root ? otherVersion(root) : null;
     // fixme: placeholder copy
@@ -139,6 +138,10 @@ export function hookResolution() {
       return { url: entry, shortCircuit: true, format: "module" };
     },
   });
+}
+
+function baseName(file: string): string {
+  return path.basename(file).replace(/\.[^.]+$/, "");
 }
 
 function scopeFor(name: string, file: string | null, artifacts: string): Scope {
@@ -189,16 +192,16 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, name: string): Pr
   }
 }
 
-async function runCase(test: TestCase, root: string, defaults: { retries: number; timeout: number }): Promise<TestResult> {
-  const base = path.basename(test.file).replace(/\.[^.]+$/, "");
+async function runCase(test: TestCase, file: string, root: string, defaults: { retries: number; timeout: number }): Promise<TestResult> {
+  const base = baseName(file);
   const started = Date.now();
-  if (test.skip) return { file: test.file, name: test.name, status: "skipped", durationMs: 0, attempts: 0, artifacts: [] };
+  if (test.skip) return { file, name: test.name, status: "skipped", durationMs: 0, attempts: 0, artifacts: [] };
   const retries = test.options.retries ?? defaults.retries;
   let last: TestResult | null = null;
   for (let attempt = 1; attempt <= retries + 1; attempt++) {
     const artifacts = path.join(root, safeName(`${base}-${test.name}${attempt > 1 ? `-retry${attempt - 1}` : ""}`));
     fs.mkdirSync(artifacts, { recursive: true });
-    const scope = scopeFor(test.name, test.file, artifacts);
+    const scope = scopeFor(test.name, file, artifacts);
     const context: TestContext = {
       name: test.name,
       artifacts,
@@ -211,9 +214,9 @@ async function runCase(test: TestCase, root: string, defaults: { retries: number
       error = caught;
     }
     const files = await finish(scope, error !== null, error);
-    if (error === null) return { file: test.file, name: test.name, status: "passed", durationMs: Date.now() - started, attempts: attempt, artifacts: files };
+    if (error === null) return { file, name: test.name, status: "passed", durationMs: Date.now() - started, attempts: attempt, artifacts: files };
     const described = describeError(error);
-    last = { file: test.file, name: test.name, status: "failed", durationMs: Date.now() - started, attempts: attempt, error: described.message, screen: described.screen, artifacts: files };
+    last = { file, name: test.name, status: "failed", durationMs: Date.now() - started, attempts: attempt, error: described.message, screen: described.screen, artifacts: files };
   }
   return last!;
 }
@@ -227,8 +230,56 @@ export interface RunOptions {
   onResult?: (result: TestResult) => void;
 }
 
+// Tests runFile has taken from the registry: the ones a file declared while it loaded, and late ones already reported.
+const taken = new Set<TestCase>();
+
+// Files with a test.only, whose other tests don't run.
+const onlyFiles = new Set<string>();
+
+// Takes the tests declared for `file` (or for any file, or none, when it is undefined) that runFile never took, and returns the
+// ones that would have run: a late test.skip, a test --grep leaves out, or a plain test in a file with test.only would not have.
+function takeLate(file: string | undefined, grep: RegExp | undefined): TestCase[] {
+  const late = registry.filter((t) => !taken.has(t) && (file === undefined || t.file === file));
+  for (const t of late) taken.add(t);
+  return late.filter((t) => !t.skip && (!grep || grep.test(t.name)) && (t.only || !t.file || !onlyFiles.has(t.file)));
+}
+
+// fixme: placeholder copy
+function neverRanMessage(tests: TestCase[], why: string): string {
+  // A test declared inside a retried test is declared again on every attempt.
+  const names = [...new Set(tests.map((t) => t.name))];
+  return `${names.length === 1 ? "1 test" : `${names.length} tests`} never ran: ${names.map((name) => JSON.stringify(name)).join(", ")}. ${why}. Call test() at the top level of the test file, or in a helper the file calls at its top level.`;
+}
+
+function lateMessage(file: string, tests: TestCase[]): string {
+  // fixme: placeholder copy
+  return neverRanMessage(tests, `test() was called after ${path.basename(file)} finished loading (in a callback, or inside another test)`);
+}
+
+function lateFailure(file: string, tests: TestCase[]): TestResult {
+  return { file, name: baseName(file), status: "failed", durationMs: 0, attempts: 0, error: lateMessage(file, tests), artifacts: [] };
+}
+
+// A test() a file calls from a callback usually comes soon after the file loaded. While the file could still have a setTimeout(0)
+// pending (due 1ms after it loaded; 3ms allows for the millisecond clock) or an fs call in flight (up to 20ms), waits for it, then
+// lets the event loop go round once.
+async function settle(loaded: number) {
+  let pending = process.getActiveResourcesInfo();
+  const waiting = () => {
+    const now = Date.now();
+    return (now < loaded + 3 && pending.some((r) => r === "Timeout" || r === "Immediate")) || (now < loaded + 20 && pending.some((r) => r.startsWith("FSReq")));
+  };
+  if (!pending.some((r) => r === "Timeout" || r === "Immediate" || r.startsWith("FSReq"))) return;
+  while (waiting()) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    pending = process.getActiveResourcesInfo();
+  }
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+}
+
 async function runFile(absolute: string, options: RunOptions): Promise<TestResult[]> {
-  const base = path.basename(absolute).replace(/\.[^.]+$/, "");
+  const base = baseName(absolute);
   const scope = scopeFor(base, absolute, path.join(options.artifacts, safeName(base)));
   fs.mkdirSync(scope.artifacts, { recursive: true });
   const started = Date.now();
@@ -238,14 +289,16 @@ async function runFile(absolute: string, options: RunOptions): Promise<TestResul
   } catch (caught) {
     error = caught;
   }
+  const loaded = Date.now();
   // A file another test file imported first was evaluated then, and declared its tests under its own name.
   const declared = registry.filter((t) => t.file === absolute);
+  for (const test of declared) taken.add(test);
   const results: TestResult[] = [];
   const scriptFailed = error !== null;
   if (declared.length === 0 || scriptFailed) {
     const files = await finish(scope, scriptFailed, error);
     const described = scriptFailed ? describeError(error) : null;
-    const result: TestResult = {
+    let result: TestResult = {
       file: absolute,
       name: base,
       status: scriptFailed ? "failed" : "passed",
@@ -255,6 +308,11 @@ async function runFile(absolute: string, options: RunOptions): Promise<TestResul
       screen: described?.screen,
       artifacts: files,
     };
+    if (declared.length === 0 && !scriptFailed) {
+      await settle(loaded);
+      const late = takeLate(absolute, options.grep);
+      if (late.length) result = { ...result, status: "failed", error: lateMessage(absolute, late) };
+    }
     options.onResult?.(result);
     results.push(result);
     if (declared.length === 0) return results;
@@ -262,10 +320,18 @@ async function runFile(absolute: string, options: RunOptions): Promise<TestResul
     await finish(scope, false);
   }
   const only = declared.some((t) => t.only);
+  if (only) onlyFiles.add(absolute);
   for (const test of declared) {
     const selected = (!only || test.only) && (!options.grep || options.grep.test(test.name));
     if (!selected && options.grep && !only) continue;
-    const result = selected ? await runCase(test, scope.artifacts, options) : { file: absolute, name: test.name, status: "skipped" as const, durationMs: 0, attempts: 0, artifacts: [] };
+    const result = selected ? await runCase(test, absolute, scope.artifacts, options) : { file: absolute, name: test.name, status: "skipped" as const, durationMs: 0, attempts: 0, artifacts: [] };
+    options.onResult?.(result);
+    results.push(result);
+  }
+  await settle(loaded);
+  const late = takeLate(absolute, options.grep);
+  if (late.length) {
+    const result = lateFailure(absolute, late);
     options.onResult?.(result);
     results.push(result);
   }
@@ -293,7 +359,32 @@ export async function runFiles(files: string[], options: RunOptions): Promise<Ru
     }
   });
   await Promise.all(workers);
-  await reportOtherVersions();
+  // Lets the lookups of installed copies finish.
+  await new Promise(setImmediate);
+  // A file that finished early can still have declared a test late, while other files ran.
+  for (const [index, file] of files.entries()) {
+    const late = takeLate(file, options.grep);
+    if (late.length === 0) continue;
+    const result = lateFailure(file, late);
+    results[index].push(result);
+    options.onResult?.(result);
+  }
+  const unowned = takeLate(undefined, options.grep);
+  if (unowned.length) {
+    // fixme: placeholder copy
+    const result: TestResult = { file: "unknown", name: "tests without a file", status: "failed", durationMs: 0, attempts: 0, error: neverRanMessage(unowned, "testingterm run could not tell which test file called test()"), artifacts: [] };
+    results.push([result]);
+    options.onResult?.(result);
+  }
+  reportOtherVersions();
+  // The run has printed its results by the time a test() from a later callback comes in; it can still fail the exit code.
+  process.once("exit", () => {
+    const after = takeLate(undefined, options.grep);
+    if (after.length === 0) return;
+    // fixme: placeholder copy
+    process.stderr.write(`testingterm: ${neverRanMessage(after, "test() was called after the run finished")}\n`);
+    process.exitCode = 1;
+  });
   const tests = results.flat();
   return { ok: tests.every((t) => t.status !== "failed"), durationMs: Date.now() - started, artifacts: options.artifacts, tests };
 }

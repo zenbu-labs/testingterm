@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.34
+
+- `testingterm run` no longer reports a file as passing when tests it declared never ran. `run` collects a file's tests when the file finishes loading, so a `test()` called later (from a `setTimeout`, a `.then()`, an event handler, or inside another test) was silently dropped, and a file whose only tests were declared that way showed as `✓ passed` with nothing run. Such a file now fails with `1 test never ran: "<name>". test() was called after <file> finished loading (in a callback, or inside another test). Call test() at the top level of the test file, or in a helper the file calls at its top level.` A test that can't be traced to any file fails the run as `tests without a file`, and one declared after the run has printed its summary makes `run` exit 1 with the same message on stderr. A late `test.skip`, a late test `--grep` leaves out, or a late plain test in a file with `test.only` is not counted, since it would not have run anyway. Tests a test file declares for another test file it imports are still that file's, whichever runs first. A file without tests that declares none stays a passing script.
+
 ## 0.0.33
 
 - `verify` tells the agent the right line again. Its excerpt of the code that called `verify` skipped every stack frame under testingterm's package folder by plain prefix, so a test file inside a package named `testingterm`, or in a folder like `testingterm-foo` next to it, got an excerpt of the wrong file (often a Node internal such as `/process/task_queues:103`) or none at all. The excerpt and the runner's choice of which file a `test()` belongs to now come from one place: inside `testingterm run`, the outermost line in a test file `run` was given (the test file's line even when a helper module calls `verify`); otherwise the nearest line outside testingterm's own `src/` and `dist/` folders.
