@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.28
+
+- The key caption in videos and the headed window stays inside the frame. A long `type()` string used to be cut to its first 48 characters and drawn past the left edge of a narrow frame, so its start and end were both missing. The caption is now fitted to the frame's width when each frame is drawn (so it is right after `resize` and `setFontSize` too), keeps its `type` label, and shortens the text from the front with `…` so the latest characters stay visible. `press` and `paste` captions are fitted the same way.
+- Captions are measured in grapheme clusters, so wide characters (CJK, emoji) take two cells and accents typed as combining marks stay on their letter. Tabs, escapes and other control characters typed with `type()` show as symbols (`⇥`, `⎋`, `␃`) instead of a blank.
+
 ## 0.0.27
 
 - Videos of busy screens keep their frames. The H.264 encoder now splits each frame into one slice per core (up to 4) and encodes the slices in parallel, and frames are converted to YUV about 4x faster. On an idle Apple M4, a frame where the whole screen changed now takes 17ms instead of 38ms at the default 100x30, and 27ms instead of 58ms at 120x40, so a 30fps recording of a full-screen redraw at 120x40 drops no frames (it dropped 64 of 151 in 5 seconds). 60fps recordings and 200x60 terminals get about twice as many frames as before, and `stopRecording()` returns sooner because the frame it waits for encodes faster. Text in videos is as sharp as before; files are about 5% larger per frame.

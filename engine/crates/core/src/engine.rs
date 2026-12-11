@@ -14,7 +14,7 @@ use crate::input;
 use crate::output::{write_png, Recorder, Renderer, Snapshot};
 use crate::profile::Profile;
 use crate::pty::Pty;
-use crate::raster::{Frame, Image, Overlay, Painter};
+use crate::raster::{Caption, Frame, Image, Overlay, Painter};
 use crate::resume::{Host as _, Resume};
 use crate::screen::{Reader, Screen};
 use crate::usage;
@@ -99,7 +99,7 @@ struct Along {
 struct Chunk {
     input: Input,
     gap: Duration,
-    caption: Option<String>,
+    caption: Option<Caption>,
 }
 
 impl Chunk {
@@ -122,7 +122,7 @@ struct Queued {
     request: u64,
     at: Instant,
     input: Input,
-    caption: Option<String>,
+    caption: Option<Caption>,
     first: bool,
     reply: Option<Pending>,
 }
@@ -186,7 +186,7 @@ pub struct Engine {
     pointer: Option<(f32, f32)>,
     held: Option<ffi::GhosttyMouseButton>,
     ripple: Option<(f32, f32, Instant)>,
-    caption: Option<(String, Instant)>,
+    caption: Option<(Caption, Instant)>,
     images: HashMap<(u32, u64), Arc<Vec<u8>>>,
     reports: Vec<Value>,
     filter: Option<crate::filter::Filter>,
@@ -775,7 +775,7 @@ impl Engine {
         Ok(text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim_end().to_string())
     }
 
-    fn show_caption(&mut self, caption: String) {
+    fn show_caption(&mut self, caption: Caption) {
         self.caption = Some((caption, Instant::now()));
         self.version += 1;
     }
@@ -1001,14 +1001,14 @@ impl Engine {
             // fixme: placeholder copy
             Some(v) => v.as_u64().filter(|d| *d as f64 <= MAX_DELAY_MS).ok_or_else(|| format!("type delay must be a whole number from 0 to {MAX_DELAY_MS} milliseconds (10 minutes), got {v}"))?,
         };
-        let display: String = text.chars().map(|c| if c == '\n' { '⏎' } else { c }).collect();
+        let caption = Caption::new("type ", &text);
         let mut chunks = if delay == 0 {
             vec![Chunk::new(Input::Text(text), KEY_GAP)]
         } else {
             text.chars().map(|c| Chunk::new(Input::Text(c.to_string()), Duration::from_millis(delay))).collect()
         };
         if let Some(first) = chunks.first_mut() {
-            first.caption = Some(format!("type {display}"));
+            first.caption = Some(caption);
         }
         Ok((chunks, json!({})))
     }
@@ -1029,14 +1029,14 @@ impl Engine {
             }
         }
         if let Some(first) = chunks.first_mut() {
-            first.caption = Some(if count > 1 { format!("{} ×{count}", keys.join(" ")) } else { keys.join(" ") });
+            first.caption = Some(Caption::new("", &if count > 1 { format!("{} ×{count}", keys.join(" ")) } else { keys.join(" ") }));
         }
         Ok((chunks, json!({})))
     }
 
     fn paste(&mut self, request: &Value) -> Result<(Vec<Chunk>, Value), String> {
         let text = text_param(request, "text").unwrap_or_default();
-        let caption = Some(format!("paste {} chars", text.chars().count()));
+        let caption = Some(Caption::new("", &format!("paste {} chars", text.chars().count())));
         Ok((vec![Chunk { input: Input::Paste(text), gap: KEY_GAP, caption }], json!({})))
     }
 
@@ -2864,7 +2864,7 @@ mod tests {
         engine.tick(Instant::now() + Duration::from_millis(200));
         let reply = id_replies(&replies);
         assert_eq!((reply[1]["id"].as_u64(), reply[1]["bracketed"].as_bool()), (Some(2), Some(true)));
-        assert_eq!(engine.caption.as_ref().map(|(c, _)| c.as_str()), Some("paste 2 chars"));
+        assert_eq!(engine.caption.as_ref().map(|(c, _)| c.shown()).as_deref(), Some("paste 2 chars"));
     }
 
     #[test]
@@ -2972,5 +2972,46 @@ mod tests {
         engine.shutdown();
         assert_eq!(sent.take(), "\x1b[<0;1;1m");
         assert!(engine.inputs.is_empty() && engine.held.is_none());
+    }
+
+    fn caption_frame(engine: &mut Engine, request: Value) -> Frame {
+        engine.request(7, &request.to_string());
+        engine.tick(Instant::now() + Duration::from_millis(20));
+        engine.render(true, false)
+    }
+
+    fn changed_columns(a: &Frame, b: &Frame) -> Vec<u32> {
+        (0..a.width).filter(|x| (0..a.height).any(|y| {
+            let i = ((y * a.width + x) * 4) as usize;
+            a.pixels[i..i + 3] != b.pixels[i..i + 3]
+        })).collect()
+    }
+
+    fn assert_caption_inside(engine: &mut Engine, request: Value) -> (Frame, u32) {
+        let with = caption_frame(engine, request.clone());
+        let changed = changed_columns(&with, &engine.render(false, false));
+        assert!(!changed.is_empty(), "{request}: no caption was drawn");
+        let (left, right) = (changed[0], *changed.last().unwrap());
+        assert!(left > 0 && right < with.width - 1, "{request}: caption spans x {left}..={right} of a {} px wide frame", with.width);
+        (with, right)
+    }
+
+    #[test]
+    fn a_long_caption_stays_inside_the_frame_and_ends_with_the_latest_text() {
+        let mut engine = engine();
+        Replies::connect(&mut engine);
+        let typed = |end: &str| json!({ "id": 1, "op": "type", "text": format!("git commit -m \"Keep long captions inside the frame of the video\" {end}") });
+        let (first, right) = assert_caption_inside(&mut engine, typed("END1"));
+        let (second, _) = assert_caption_inside(&mut engine, typed("END2"));
+        let cw = engine.painter.metrics().width;
+        let last_cell = right + 1 - (10.0 * engine.painter.scale) as u32 - cw;
+        let changed = changed_columns(&first, &second);
+        assert!(!changed.is_empty() && changed[0] >= last_cell && *changed.last().unwrap() <= right, "the last character typed should be the caption's last cell, x {last_cell}..={right}; changed {changed:?}");
+        engine.set_font_size(&json!({ "points": 40 })).unwrap();
+        assert_caption_inside(&mut engine, typed("END1"));
+        engine.resize(&json!({ "cols": 8, "rows": 3 })).unwrap();
+        assert_caption_inside(&mut engine, typed("END1"));
+        assert_caption_inside(&mut engine, json!({ "id": 2, "op": "press", "keys": ["ctrl+shift+alt+PageDown", "ctrl+shift+alt+PageUp"], "count": 12 }));
+        assert_caption_inside(&mut engine, json!({ "id": 3, "op": "paste", "text": "x".repeat(123_456_789 / 1000) }));
     }
 }

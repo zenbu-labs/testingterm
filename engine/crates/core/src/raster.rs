@@ -19,7 +19,83 @@ pub struct Overlay {
     pub pointer: Option<(f32, f32)>,
     pub pressed: bool,
     pub ripple: Option<(f32, f32, f32)>,
-    pub caption: Option<String>,
+    pub caption: Option<Caption>,
+}
+
+#[derive(Clone)]
+pub struct Caption {
+    label: Vec<(String, usize)>,
+    text: Vec<(String, usize)>,
+    cut: bool,
+}
+
+const CAPTION_MAX_CELLS: usize = 48;
+const CAPTION_KEPT_CLUSTERS: usize = 4 * CAPTION_MAX_CELLS;
+
+impl Caption {
+    pub fn new(label: &str, text: &str) -> Caption {
+        let visible = |c: char| match c {
+            '\n' | '\r' => '⏎',
+            '\t' => '⇥',
+            '\x1b' => '⎋',
+            '\x7f' => '␡',
+            c if (c as u32) < 0x20 => char::from_u32(0x2400 + c as u32).unwrap_or(c),
+            c => c,
+        };
+        let (text, cut) = clusters(text.chars().map(visible), CAPTION_KEPT_CLUSTERS);
+        Caption { label: clusters(label.chars(), usize::MAX).0, text, cut }
+    }
+
+    #[cfg(test)]
+    pub fn shown(&self) -> String {
+        self.label.iter().chain(&self.text).map(|(c, _)| c.as_str()).collect()
+    }
+}
+
+// The last `keep` grapheme clusters with their width in cells, and whether any were dropped.
+fn clusters(text: impl Iterator<Item = char>, keep: usize) -> (Vec<(String, usize)>, bool) {
+    let codepoints: Vec<u32> = text.map(|c| c as u32).collect();
+    let mut kept = std::collections::VecDeque::new();
+    let mut cut = false;
+    let mut i = 0;
+    while i < codepoints.len() {
+        let (consumed, width) = ghostty_vt::unicode_grapheme_width(&codepoints[i..]);
+        let consumed = consumed.max(1);
+        if kept.len() == keep {
+            kept.pop_front();
+            cut = true;
+        }
+        kept.push_back((codepoints[i..i + consumed].iter().filter_map(|c| char::from_u32(*c)).collect(), width as usize));
+        i += consumed;
+    }
+    (kept.into(), cut)
+}
+
+fn tail_start<'a>(mut clusters: impl DoubleEndedIterator<Item = &'a (String, usize)> + ExactSizeIterator, room: usize) -> usize {
+    let mut used = 0;
+    clusters.rposition(|(_, w)| {
+        used += w;
+        used > room
+    }).map_or(0, |i| i + 1)
+}
+
+// Like a key-cast overlay, a caption that doesn't fit keeps its latest text and drops its start behind "…".
+fn fit_caption(caption: &Caption, max: usize) -> Vec<&(String, usize)> {
+    static ELLIPSIS: std::sync::LazyLock<(String, usize)> = std::sync::LazyLock::new(|| ("…".to_string(), 1));
+    let width = |c: &[(String, usize)]| c.iter().map(|(_, w)| w).sum::<usize>();
+    let (label, text) = (&caption.label, &caption.text);
+    let (label_w, last_w) = (width(label), text.last().map_or(0, |(_, w)| *w));
+    if !caption.cut && label_w + width(text) <= max {
+        label.iter().chain(text).collect()
+    } else if label_w + 1 + last_w <= max {
+        label.iter().chain([&*ELLIPSIS]).chain(&text[tail_start(text.iter(), max - label_w - 1)..]).collect()
+    } else {
+        let all: Vec<&(String, usize)> = label.iter().chain(text).collect();
+        match tail_start(all.iter().copied(), max.saturating_sub(1)) {
+            start if start == all.len() => all[tail_start(all.iter().copied(), max)..].to_vec(),
+            start => [&*ELLIPSIS].into_iter().chain(all[start..].iter().copied()).collect(),
+        }
+    }
 }
 
 // Kitty unicode placeholder: marks where an image goes; terminals with kitty graphics draw it blank.
@@ -395,27 +471,30 @@ impl Painter {
         }
         if let Some(caption) = &overlay.caption {
             let m = self.metrics();
-            let chars: Vec<char> = caption.chars().take(48).collect();
-            let text_w = chars.len() as i32 * m.width as i32;
+            let cw = m.width as i32;
             let pad_x = (10.0 * s) as i32;
             let pad_y = (5.0 * s) as i32;
-            let box_w = text_w + 2 * pad_x;
-            let box_h = m.height as i32 + 2 * pad_y;
-            let x = frame.width as i32 - box_w - (12.0 * s) as i32;
-            let y = frame.height as i32 - box_h - (12.0 * s) as i32;
-            frame.fill(x, y, box_w, box_h, Rgb::new(24, 24, 28), 0.88);
-            frame.fill(x, y, box_w, (1.0 * s) as i32, Rgb::new(80, 80, 90), 0.9);
-            let fonts = self.fonts();
-            for (i, c) in chars.iter().enumerate() {
-                let glyph = fonts.glyph(&c.to_string(), 1, false);
-                frame.mask(
-                    x + pad_x + i as i32 * m.width as i32 + glyph.left,
-                    y + pad_y + glyph.top,
-                    glyph.width,
-                    glyph.height,
-                    &glyph.coverage,
-                    Rgb::new(245, 245, 247),
-                );
+            let margin = (12.0 * s) as i32;
+            let room = (frame.width as i32 - 2 * margin - 2 * pad_x).max(0) / cw.max(1);
+            let text = fit_caption(caption, CAPTION_MAX_CELLS.min(room as usize));
+            let text_w = text.iter().map(|(_, w)| w).sum::<usize>() as i32 * cw;
+            if text_w > 0 {
+                let box_w = text_w + 2 * pad_x;
+                let box_h = m.height as i32 + 2 * pad_y;
+                let x = frame.width as i32 - box_w - margin;
+                let y = (frame.height as i32 - box_h - margin).max(0);
+                frame.fill(x, y, box_w, box_h, Rgb::new(24, 24, 28), 0.88);
+                frame.fill(x, y, box_w, (1.0 * s) as i32, Rgb::new(80, 80, 90), 0.9);
+                let fonts = self.fonts();
+                let mut left = x + pad_x;
+                for (cluster, cells) in text.into_iter().filter(|(_, w)| *w > 0) {
+                    let glyph = fonts.glyph(cluster, 1, *cells == 2);
+                    match &glyph.color {
+                        Some(rgba) => frame.rgba(left + glyph.left, y + pad_y + glyph.top, glyph.width, glyph.height, rgba),
+                        None => frame.mask(left + glyph.left, y + pad_y + glyph.top, glyph.width, glyph.height, &glyph.coverage, Rgb::new(245, 245, 247)),
+                    }
+                    left += *cells as i32 * cw;
+                }
             }
         }
     }
@@ -585,4 +664,52 @@ fn block_element(frame: &mut Frame, code: u32, x: i32, y: i32, w: i32, h: i32, c
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fit(label: &str, text: &str, max: usize) -> String {
+        fit_caption(&Caption::new(label, text), max).into_iter().map(|(c, _)| c.as_str()).collect()
+    }
+
+    #[test]
+    fn a_caption_that_does_not_fit_keeps_its_label_and_the_end_of_its_text() {
+        assert_eq!(fit("type ", "hello", 10), "type hello");
+        assert_eq!(fit("type ", "hello world", 10), "type …orld");
+        assert_eq!(fit("", "ctrl+c Enter ×3", 9), "…Enter ×3");
+        assert_eq!(fit("paste ", "1234 chars", 4), "…ars");
+        assert_eq!(fit("type ", "abc", 0), "");
+    }
+
+    #[test]
+    fn a_very_long_caption_keeps_only_its_end_and_always_shows_the_ellipsis() {
+        let long = format!("{}{}", "a".repeat(1_000_000), "z".repeat(10));
+        assert_eq!(Caption::new("type ", &long).text.len(), CAPTION_KEPT_CLUSTERS);
+        assert_eq!(fit("type ", &long, 12), "type …zzzzzz");
+        let flags = "🇯🇵".repeat(3 * CAPTION_KEPT_CLUSTERS + 1);
+        assert_eq!(fit("", &flags, 9), "…🇯🇵🇯🇵🇯🇵🇯🇵");
+    }
+
+    #[test]
+    fn control_characters_are_shown_as_symbols() {
+        assert_eq!(Caption::new("type ", "a\tb\x1b[A\x03\n\r\x7f").shown(), "type a⇥b⎋[A␃⏎⏎␡");
+    }
+
+    #[test]
+    fn wide_characters_take_two_cells_when_a_caption_is_fitted() {
+        assert_eq!(fit("type ", "日本語のテキスト", 12), "type …キスト");
+        assert_eq!(fit("type ", "日本語のテキスト", 11), "type …スト");
+        assert_eq!(fit("type ", "git commit -m 確認", 7), "…m 確認");
+        assert_eq!(fit("type ", "git commit -m 確認", 3), "…認");
+        assert_eq!(fit("type ", "git commit -m 確認", 2), "認");
+        assert_eq!(fit("type ", "git commit -m 確認", 8), "type …認");
+    }
+
+    #[test]
+    fn combining_marks_stay_with_their_letter_when_a_caption_is_fitted() {
+        assert_eq!(fit("type ", "cafe\u{301}", 20), "type cafe\u{301}");
+        assert_eq!(fit("type ", "a long cafe\u{301}", 9), "type …afe\u{301}");
+    }
 }
