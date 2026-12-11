@@ -158,7 +158,6 @@ pub struct Capture {
     pub stored: Vec<StoredPixels>,
     pub last_hash: Option<u64>,
     pub stopping: Option<(crate::events::ClientId, Value)>,
-    pub scanner: SyncScanner,
     pub failed: Option<String>,
 }
 

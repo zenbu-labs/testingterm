@@ -55,6 +55,15 @@ fn real_file(path: &str, create: bool) -> Result<std::path::PathBuf, String> {
     Ok(path.file_name().map_or(dir.clone(), |name| dir.join(name)))
 }
 
+// The last presented frame, besides its cells: the reader's state is not updated while an update is open, so it still has those.
+#[derive(Default)]
+struct Presented {
+    version: u64,
+    cursor: Option<Rgb>,
+    graphics: Option<u64>,
+    images: Vec<Image>,
+}
+
 struct Wait {
     client: ClientId,
     id: Value,
@@ -165,7 +174,10 @@ pub struct Engine {
     resume: Option<Resume>,
     resume_checked: Instant,
     capture: Option<Capture>,
+    sync_scanner: crate::frames::SyncScanner,
+    sync_cuts: Vec<(usize, Sync)>,
     sync_since: Option<Instant>,
+    presented: Presented,
     captured: (u64, Vec<StoredPixels>),
     captures: u64,
     pub quit: bool,
@@ -346,7 +358,10 @@ impl Engine {
             resume: resume_token.map(Resume::new),
             resume_checked: now,
             capture: None,
+            sync_scanner: Default::default(),
+            sync_cuts: Vec::new(),
             sync_since: None,
+            presented: Presented::default(),
             captured: (0, Vec::new()),
             captures: 0,
             quit: false,
@@ -354,6 +369,7 @@ impl Engine {
             started: now,
             config,
         };
+        engine.presented();
         if let Some(path) = engine.config.record.clone() {
             engine.start_recording(&path, engine.config.fps, true)?;
         }
@@ -380,12 +396,18 @@ impl Engine {
                     None => self.write_output(&bytes),
                 }
                 self.last_output = Instant::now();
-                self.version += 1;
                 if let Some(profile) = &mut self.profile {
                     profile.output(bytes.len());
                 }
             }
-            Event::OutputEnd => self.output_done = true,
+            Event::OutputEnd => {
+                self.output_done = true;
+                // Nothing can end an open update once the program's output is over, so it is presented now rather than after the timeout.
+                if self.updating() {
+                    self.end_sync();
+                    self.presented();
+                }
+            }
             Event::Exited(code, signal) => {
                 if let (Some(resume), Some(pid)) = (&mut self.resume, self.pty.pid) {
                     resume.owner_exited(pid as i32);
@@ -552,11 +574,16 @@ impl Engine {
         self.reply(client, id, result);
     }
 
+    // The presented screen: what a real terminal shows. While a synchronized update is open that is the frame from before it opened.
     pub fn screen(&mut self) -> &Screen {
-        let stale = self.screen.as_ref().is_none_or(|(v, _)| *v != self.version);
-        if stale {
-            let cursor = self.terminal.effective_cursor_color().ok().flatten().map(|c| Rgb::new(c.r, c.g, c.b));
-            let screen = self.reader.read(&self.terminal, cursor).unwrap_or_else(|_| Screen {
+        let presented = self.kept();
+        let version = presented.map_or(self.version, |p| p.version);
+        if self.screen.as_ref().is_none_or(|(v, _)| *v != version) {
+            let (updated, cursor, graphics) = match presented {
+                Some(p) => (Ok(()), p.cursor, p.graphics),
+                None => (self.reader.update(&self.terminal), self.cursor_color(), self.terminal.kitty_graphics_fingerprint().ok()),
+            };
+            let screen = updated.and_then(|_| self.reader.read(cursor)).unwrap_or_else(|_| Screen {
                 cols: self.config.cols,
                 rows: self.config.rows,
                 cells: vec![Default::default(); self.config.cols as usize * self.config.rows as usize],
@@ -567,7 +594,7 @@ impl Engine {
                 cursor_text: None,
             });
             // A failed read keeps the last graphics hash so it does not look like a change.
-            if let Ok(graphics) = self.terminal.kitty_graphics_fingerprint() {
+            if let Some(graphics) = graphics {
                 self.graphics_hash = graphics;
             }
             let hash = hash_screen(&screen, self.graphics_hash);
@@ -577,9 +604,18 @@ impl Engine {
             }
             let mut screen = screen;
             screen.cursor_text = self.theme.cursor_text;
-            self.screen = Some((self.version, Arc::new(screen)));
+            self.screen = Some((version, Arc::new(screen)));
         }
         &self.screen.as_ref().unwrap().1
+    }
+
+    // The frame reads see, when it is already kept: the one an open update hides behind, or the latest one presented if nothing changed since.
+    fn kept(&self) -> Option<&Presented> {
+        (self.updating() || self.presented.version == self.version).then_some(&self.presented)
+    }
+
+    fn cursor_color(&self) -> Option<Rgb> {
+        self.terminal.effective_cursor_color().ok().flatten().map(|c| Rgb::new(c.r, c.g, c.b))
     }
 
     fn info(&mut self) -> Value {
@@ -1162,14 +1198,25 @@ impl Engine {
 
     // Ghostty ends a synchronized update on resize and when it times out (resetSynchronizedOutput).
     fn end_sync(&mut self) {
-        if self.sync_since.take().is_some() || self.terminal.mode_get(2026).unwrap_or(false) {
+        if self.sync_since.take().is_some() || self.updating() {
             let _ = self.terminal.mode_set(2026, false);
             self.version += 1;
         }
     }
 
+    // A new frame is on screen (output outside an update, an update ending, or a change the test made). The reader keeps it, so an update that opens next hides behind it.
     fn presented(&mut self) {
-        if self.capture.as_ref().is_some_and(Capture::active) && !self.terminal.mode_get(2026).unwrap_or(false) {
+        if self.updating() {
+            return;
+        }
+        let _ = self.reader.update(&self.terminal);
+        self.presented = Presented {
+            version: self.version,
+            cursor: self.cursor_color(),
+            graphics: self.terminal.kitty_graphics_fingerprint().ok(),
+            images: self.images(),
+        };
+        if self.capture.as_ref().is_some_and(Capture::active) {
             self.capture_frame();
             self.settle_stop();
         }
@@ -1223,7 +1270,9 @@ impl Engine {
         }
         let needs_screen = self.waits.iter().any(|w| !matches!(w.condition, Condition::Idle(_) | Condition::Exit | Condition::Sent));
         let text = if needs_screen { Some(self.screen().text()) } else { None };
-        let needs_history = self.waits.iter().any(|w| w.scrollback);
+        // The history can't be read as it was before an open update, so scrollback waits check again once it is presented.
+        let holding = self.updating();
+        let needs_history = !holding && self.waits.iter().any(|w| w.scrollback);
         let history = if needs_history { self.scrollback().ok() } else { None };
         let title = self.terminal.title();
         let finished = self.finished();
@@ -1233,6 +1282,7 @@ impl Engine {
             let haystack = if wait.scrollback { history.as_deref() } else { text.as_deref() }.unwrap_or("");
             let mut found: Option<Value> = None;
             match &wait.condition {
+                Condition::Text(_) | Condition::Gone(_) | Condition::Regex(_) if wait.scrollback && holding => {}
                 Condition::Text(t) => {
                     if haystack.contains(t.as_str()) {
                         found = Some(json!({}));
@@ -1253,6 +1303,8 @@ impl Engine {
                         found = Some(json!({}));
                     }
                 }
+                // An open update is a change on its way, so the screen is not stable yet.
+                Condition::Stable(_) if holding => {}
                 Condition::Stable(d) => {
                     let since = self.last_change.max(wait.started.checked_sub(*d).unwrap_or(wait.started));
                     if now.duration_since(since) >= *d {
@@ -1378,7 +1430,10 @@ impl Engine {
     }
 
     fn snapshot(&mut self, overlay: bool, cursor: bool) -> Snapshot {
-        let images = self.images();
+        let images = match self.kept() {
+            Some(presented) => presented.images.clone(),
+            None => self.images(),
+        };
         let overlay = if overlay { self.overlay(Instant::now()) } else { None };
         self.screen();
         let screen = self.screen.as_ref().unwrap().1.clone();
@@ -1443,57 +1498,38 @@ impl Engine {
         Ok((x, y, w, h, rgba))
     }
 
+    // Splits the batch at each mode 2026 begin and end, so the screen is presented as it was when an update opened and as it is when one closes.
     fn write_output(&mut self, bytes: &[u8]) {
-        match &mut self.capture {
-            Some(capture) if capture.active() => {
-                let mut cuts = Vec::new();
-                capture.scanner.scan(bytes, &mut cuts);
-                if cuts.last().is_none_or(|(end, _)| *end < bytes.len()) {
-                    cuts.push((bytes.len(), Sync::End));
-                }
-                let mut start = 0;
-                for (end, sync) in cuts {
-                    self.terminal.write(&bytes[start..end]);
-                    start = end;
-                    self.version += 1;
-                    if !self.terminal.mode_get(2026).unwrap_or(false) {
-                        self.sync_since = None;
-                        if !self.capture.as_ref().is_some_and(Capture::active) {
-                            break;
-                        }
-                        self.capture_frame();
-                        self.settle_stop();
-                    } else if sync == Sync::Begin || self.sync_since.is_none() {
-                        self.sync_since = Some(Instant::now());
-                    }
-                }
-                if start < bytes.len() {
-                    self.terminal.write(&bytes[start..]);
-                    self.track_sync(&bytes[start..]);
-                }
-                self.settle_stop();
-            }
-            _ => {
-                self.terminal.write(bytes);
-                self.track_sync(bytes);
-            }
+        let mut cuts = std::mem::take(&mut self.sync_cuts);
+        cuts.clear();
+        self.sync_scanner.scan(bytes, &mut cuts);
+        let mut start = 0;
+        for &(end, sync) in &cuts {
+            self.write_chunk(&bytes[start..end], Some(sync));
+            start = end;
         }
+        if start < bytes.len() {
+            self.write_chunk(&bytes[start..], None);
+        }
+        self.sync_cuts = cuts;
     }
 
-    // Without a capture there is no scanner state across chunks, so a begin split between chunks keeps the older start time.
-    fn track_sync(&mut self, bytes: &[u8]) {
-        if self.terminal.mode_get(2026).unwrap_or(false) {
-            let begins = || {
-                let mut found = Vec::new();
-                crate::frames::SyncScanner::default().scan(bytes, &mut found);
-                found.iter().any(|(_, sync)| *sync == Sync::Begin)
-            };
-            if self.sync_since.is_none() || (bytes.windows(4).any(|w| w == b"2026") && begins()) {
+    // Output inside an update changes nothing anyone sees, so only output outside one counts as a new version.
+    fn write_chunk(&mut self, bytes: &[u8], sync: Option<Sync>) {
+        self.terminal.write(bytes);
+        if self.updating() {
+            if sync == Some(Sync::Begin) || self.sync_since.is_none() {
                 self.sync_since = Some(Instant::now());
             }
         } else {
+            self.version += 1;
             self.sync_since = None;
+            self.presented();
         }
+    }
+
+    fn updating(&self) -> bool {
+        self.terminal.mode_get(2026).unwrap_or(false)
     }
 
     fn frame_fingerprint(&mut self) -> u64 {
@@ -1564,9 +1600,7 @@ impl Engine {
                 Some(PixelSpec { region, cursor })
             }
         };
-        let open = self.terminal.mode_get(2026).unwrap_or(false);
-        // Mid-update the buffer has not been presented yet, so it can't be the baseline the first frame is compared to.
-        let baseline = if open { None } else { Some(self.frame_fingerprint()) };
+        let baseline = Some(self.frame_fingerprint());
         self.captures += 1;
         self.captured = (self.captures, Vec::new());
         let now = Instant::now();
@@ -1579,14 +1613,13 @@ impl Engine {
             stored: Vec::new(),
             last_hash: baseline,
             stopping: None,
-            scanner: Default::default(),
             failed: None,
         });
         Ok(json!({ "capture": self.captures }))
     }
 
     fn request_stop(&mut self, client: ClientId, id: Value) {
-        let open = self.terminal.mode_get(2026).unwrap_or(false);
+        let open = self.updating();
         match self.capture.as_mut() {
             // fixme: placeholder copy
             Some(capture) if capture.stopping.is_some() => self.reply(client, id, Err("this frames capture is already stopping".into())),
@@ -1603,8 +1636,9 @@ impl Engine {
     }
 
     fn settle_stop(&mut self) {
+        let updating = self.updating();
         let Some(capture) = self.capture.as_mut().filter(|c| c.stopping.is_some()) else { return };
-        if capture.active() && self.terminal.mode_get(2026).unwrap_or(false) {
+        if capture.active() && updating {
             return;
         }
         let (client, id) = capture.stopping.take().unwrap();
@@ -2254,6 +2288,93 @@ mod tests {
         assert!(engine.sync_since.unwrap() > old + Duration::from_millis(800));
         engine.tick(Instant::now() + Duration::from_millis(200));
         assert!(engine.terminal.mode_get(2026).unwrap());
+    }
+
+    #[test]
+    fn reads_see_the_frame_from_before_an_open_update_until_it_ends() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[Hold");
+        let pixels = engine.render(false, false).pixels;
+        output(&mut engine, &format!("{BSU}\x1b[H\x1b[2Knew"));
+        assert_eq!(engine.screen().text(), "old");
+        assert_eq!(engine.render(false, false).pixels, pixels, "screenshots and video frames show the old frame too");
+        let version = engine.version();
+        output(&mut engine, "\x1b[2;1Hrest");
+        assert_eq!(engine.version(), version, "video and the headed window have nothing new to draw");
+        output(&mut engine, ESU);
+        assert_eq!(engine.screen().text(), "new\nrest");
+        assert_ne!(engine.render(false, false).pixels, pixels);
+        output(&mut engine, &format!("\x1b[H\x1b[2Kmore{BSU}\x1b[H\x1b[2Khidden"));
+        assert_eq!(engine.screen().text(), "new\nrest", "output just before the begin, in the same batch, was never presented");
+        engine.tick(Instant::now() + crate::frames::SYNC_TIMEOUT);
+        assert_eq!(engine.screen().text(), "hidden\nrest");
+    }
+
+    #[test]
+    fn an_update_opened_by_the_first_output_shows_the_blank_screen() {
+        let mut engine = engine();
+        output(&mut engine, &format!("{BSU}hidden"));
+        let screen = engine.screen();
+        assert_eq!((screen.text().as_str(), screen.cols, screen.rows), ("", 20, 3));
+    }
+
+    #[test]
+    fn waits_resolve_when_an_update_ends_or_times_out() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        output(&mut engine, &format!("{BSU}\x1b[Hdone"));
+        engine.request(7, r#"{"id":1,"op":"wait","text":"done"}"#);
+        engine.request(7, r#"{"id":2,"op":"wait","text":"done","scrollback":true}"#);
+        engine.request(7, r#"{"id":3,"op":"wait","gone":"never","scrollback":true}"#);
+        engine.tick(Instant::now());
+        assert!(replies.take().is_empty());
+        engine.tick(Instant::now() + crate::frames::SYNC_TIMEOUT);
+        let ids: Vec<_> = replies.take().iter().map(|r| (r["id"].clone(), r["ok"].clone())).collect();
+        assert_eq!(ids, [(json!(1), json!(true)), (json!(2), json!(true)), (json!(3), json!(true))]);
+    }
+
+    #[test]
+    fn an_update_open_when_the_output_ends_is_presented_before_waits_give_up() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        output(&mut engine, &format!("{BSU}\x1b[Hdone"));
+        let waits = [(1, r#""text":"done""#), (2, r#""regex":"d.ne""#), (3, r#""text":"done","scrollback":true"#)];
+        for (id, wait) in &waits[..2] {
+            engine.request(7, &format!(r#"{{"id":{id},"op":"wait",{wait}}}"#));
+        }
+        engine.handle(Event::Exited(Some(0), None));
+        engine.handle(Event::OutputEnd);
+        let (id, wait) = waits[2];
+        engine.request(7, &format!(r#"{{"id":{id},"op":"wait",{wait}}}"#));
+        engine.tick(Instant::now());
+        let results: Vec<_> = replies.take().iter().filter(|r| r.get("id").is_some()).map(|r| (r["id"].clone(), r["ok"].clone())).collect();
+        assert_eq!(results, [(json!(1), json!(true)), (json!(2), json!(true)), (json!(3), json!(true))]);
+    }
+
+    #[test]
+    fn a_stable_wait_does_not_resolve_while_an_update_is_open() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        output(&mut engine, "old");
+        engine.screen();
+        engine.last_change = Instant::now() - Duration::from_secs(1);
+        output(&mut engine, &format!("{BSU}\x1b[Hnew"));
+        engine.request(7, r#"{"id":1,"op":"wait","stable":100}"#);
+        assert!(replies.take().is_empty());
+        output(&mut engine, ESU);
+        engine.tick(Instant::now() + Duration::from_millis(150));
+        assert_eq!(replies.take()[0]["ok"], json!(true));
+    }
+
+    #[test]
+    fn a_held_frame_keeps_the_cursor_color_it_was_presented_with() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b]12;#ff0000\x07");
+        let red = engine.screen().cursor_color;
+        output(&mut engine, &format!("\x1b]12;#00ff00\x07{BSU}x"));
+        assert_eq!(engine.screen().cursor_color, red);
+        output(&mut engine, ESU);
+        assert_ne!(engine.screen().cursor_color, red);
     }
 
     #[test]

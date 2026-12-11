@@ -1036,6 +1036,38 @@ test("frames() waits for an open synchronized update to be presented before stop
   await term.close();
 });
 
+const torn = path.join(fixtures, "torn.mjs");
+
+test("waits, reads and screenshots see a synchronized update only once it is presented", async () => {
+  const term = launch(["node", torn], { artifacts: out, cols: 20, rows: 6, cursor: false });
+  await term.waitForText("ready");
+  const typed = Date.now();
+  await term.type("x");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(await term.text(), "ready", "the open update is not shown yet");
+  await term.waitForText("Done");
+  assert.ok(Date.now() - typed >= 250, `resolved after ${Date.now() - typed}ms, before the update closed`);
+  assert.equal(await term.text(), "Done\nrow 2\nrow 3\nrow 4\nrow 5");
+  const { cellHeight, padding } = await term.info();
+  const shot = readPng((await term.screenshot()).path);
+  const [x, y] = [padding + 1, padding + 4 * cellHeight + Math.floor(cellHeight / 2)];
+  const at = (y * shot.width + x) * 3;
+  assert.deepEqual([...shot.rgb.subarray(at, at + 3)], [20, 180, 60], "the screenshot has the last row the update drew");
+  await term.close();
+});
+
+test("an update left open is presented after a second, and a wait on it resolves without more output", async () => {
+  const term = launch(["node", torn, "never-close"], { artifacts: out, cols: 20, rows: 4 });
+  await term.waitForText("ready");
+  const typed = Date.now();
+  await term.type("x");
+  await term.waitForText("Done", { timeout: 10000 });
+  const took = Date.now() - typed;
+  assert.ok(took >= 900 && took < 5000, `resolved after ${took}ms`);
+  assert.equal(await term.text(), "Done");
+  await term.close();
+});
+
 const drag = ["node", path.join(fixtures, "drag.mjs")];
 const dragResult = async (term) => {
   const [, moves, took, from, to, gaps] = (await term.waitForText(/moves (\d+) took (\d+) from (\S+) to (\S+) gaps (\S*)/)).match(/moves (\d+) took (\d+) from (\S+) to (\S+) gaps (\S*)/);

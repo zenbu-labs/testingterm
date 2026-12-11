@@ -53,6 +53,8 @@ const { exitCode, signal } = await term.waitForExit();
 
 Waits run inside the engine and resolve the moment the condition holds. If the program exits while you wait for text that never came, the wait fails right away instead of timing out.
 
+Waits, like every read, screenshot and video frame, see the screen the terminal presented, not one it is halfway through drawing. A program that draws inside a synchronized update (mode 2026) is shown when the update ends: until then waits and reads see the frame from before it, so `waitForText("Done")` doesn't resolve while the rest of the screen is still missing, and a screenshot taken right after shows the whole frame. Like Ghostty, an update the program leaves open is shown after 1 second (or as soon as its output ends), and waits resolve then. `waitForStable` doesn't resolve while an update is open, since a new frame is on its way. The title, modes, clipboard and `scrollback()` are not held back; `{ scrollback: true }` waits check once the update is shown.
+
 ## Every frame
 
 Checks and waits look at the screen when they run, so a glitch that is on screen for a single frame is usually gone by then. `term.frames(action)` captures every frame the terminal presented while `action` ran: the screen when each synchronized update (mode 2026) ends, and after each batch of output outside one. It doesn't depend on timing, so "this never shows" becomes a test that fails every time it should.
