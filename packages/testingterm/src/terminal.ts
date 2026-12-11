@@ -121,9 +121,9 @@ export class Terminal {
   private readonly videoMode: string;
   private geometry: Geometry | null = null;
   private shots = 0;
+  private clips = 0;
   private closing: Promise<{ video?: string; profile?: string }> | null = null;
   private home: string | null = null;
-  private recordingPath: string | null = null;
   private readonly options: LaunchOptions;
   private readonly cwd: string;
   private resumeState: ResumeState | null = null;
@@ -166,7 +166,6 @@ export class Terminal {
         : this.videoMode !== "off"
           ? this.file("mp4")
           : undefined;
-    this.recordingPath = record ?? null;
     const profile = typeof options.profile === "string" ? path.resolve(options.profile) : options.profile || settings.profile ? this.file("profile.json") : undefined;
     const headed = options.headed ?? settings.headed;
     this.capabilities = resolveCapabilities(options.capabilities ?? (settings.capabilities as CapabilitiesOption | undefined));
@@ -276,7 +275,8 @@ export class Terminal {
   // fixme: placeholder copy
   /**
    * The engine's process id (`pid`), the program's process id (`programPid`, null once the program has exited),
-   * sizes and recording state. Use `programPid` or {@link processes} to find the program instead of `ps` or `pgrep`.
+   * sizes, and the paths of the videos being recorded (`recordings`). Use `programPid` or {@link processes} to find the
+   * program instead of `ps` or `pgrep`.
    */
   async info(): Promise<Record<string, unknown>> {
     const { id: _, ok: __, ...rest } = await this.connection.request("info");
@@ -595,19 +595,23 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** Start recording a video. Stop it with {@link stopRecording}. */
-  async startRecording(options: { path?: string; fps?: number } = {}): Promise<string> {
-    const file = options.path ? path.resolve(options.path) : this.file("mp4", `${this.name}-${this.id}-${Date.now()}`);
+  /**
+   * Start recording a video, alongside any recording already running (like the one from `--video` or `record: true`).
+   * Each recording has its own path and fps. Stop it with {@link stopRecording}.
+   */
+  async startRecording(options: { path?: string; fps?: number } = {}): Promise<{ path: string }> {
+    const file = options.path ? path.resolve(options.path) : this.file("mp4", `${this.name}-${this.id}-${Date.now()}-${++this.clips}`);
     await this.connection.request("record", { action: "start", path: file, fps: options.fps });
-    this.recordingPath = file;
-    return file;
+    return { path: file };
   }
 
   // fixme: placeholder copy
-  /** Stop the video and return its path. */
-  async stopRecording(): Promise<{ path: string; durationMs: number }> {
-    const reply = await this.connection.request<{ path: string; durationMs: number } & Reply>("record", { action: "stop" });
-    this.recordingPath = null;
+  /**
+   * Stop the recording at `path`, or without one the latest still running {@link startRecording} recording. Never stops
+   * the video recorded from launch (`--video`, `record: true`); that one finishes when the terminal closes.
+   */
+  async stopRecording(file?: string): Promise<{ path: string; durationMs: number }> {
+    const reply = await this.connection.request<{ path: string; durationMs: number } & Reply>("record", { action: "stop", path: file === undefined ? undefined : path.resolve(file) });
     this.scope.produced.push(reply.path);
     return { path: reply.path, durationMs: reply.durationMs };
   }
@@ -721,15 +725,17 @@ export class Terminal {
 
   // fixme: placeholder copy
   /**
-   * Stop the program and the terminal. Finishes any video and profile and returns their paths. With program resume on,
-   * the resume record is kept as it was before the hangup; reports the program sends while exiting are not seen.
+   * Stop the program and the terminal. Finishes every recording and the profile, and returns the paths of the video
+   * recorded from launch and the profile. With program resume on, the resume record is kept as it was before the
+   * hangup; reports the program sends while exiting are not seen.
    */
   close(options: { keepVideo?: boolean } = {}): Promise<{ video?: string; profile?: string }> {
     this.closing ??= (async () => {
       let summary: { video?: string; profile?: string } = {};
       try {
-        const reply = await this.connection.request<{ video?: string; profile?: string; resume?: ResumeState } & Reply>("close");
+        const reply = await this.connection.request<{ video?: string; profile?: string; recordings?: string[]; resume?: ResumeState } & Reply>("close");
         summary = { video: reply.video, profile: reply.profile };
+        this.scope.produced.push(...(reply.recordings ?? []));
         this.resumeState = reply.resume ?? null;
       } catch (error) {
         if (!(error instanceof EngineError)) throw error;
@@ -748,10 +754,6 @@ export class Terminal {
       return summary;
     })();
     return this.closing;
-  }
-
-  get recording(): string | null {
-    return this.recordingPath;
   }
 
 }

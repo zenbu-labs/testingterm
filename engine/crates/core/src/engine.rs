@@ -11,7 +11,7 @@ use crate::config::{Config, Rgb, Theme};
 use crate::events::{ClientId, Event, Sender};
 use crate::frames::{Capture, PixelSpec, StoredPixels, Sync};
 use crate::input;
-use crate::output::{write_png, Recorder};
+use crate::output::{write_png, Recorder, SharedFrame};
 use crate::profile::Profile;
 use crate::pty::Pty;
 use crate::raster::{Frame, Image, Overlay, Painter};
@@ -34,6 +34,25 @@ enum Condition {
     Exit,
     Title(String),
     Sent,
+}
+
+struct Recording {
+    recorder: Recorder,
+    file: std::path::PathBuf,
+    version: u64,
+    // Started with the terminal (record: true, --video, new --record): only closing the terminal stops it.
+    launch: bool,
+}
+
+// Two spellings of one file (through a symlinked folder, say) would have two encoders truncating it.
+fn real_file(path: &str, create: bool) -> Result<std::path::PathBuf, String> {
+    let path = std::path::Path::new(path);
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    if create {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(path.file_name().map_or(dir.clone(), |name| dir.join(name)))
 }
 
 struct Wait {
@@ -132,8 +151,7 @@ pub struct Engine {
     output_done: bool,
     exit: Option<(Option<i32>, Option<String>)>,
     exit_announced: bool,
-    recorder: Option<Recorder>,
-    recorded: u64,
+    recordings: Vec<Recording>,
     profile: Option<Profile>,
     pointer: Option<(f32, f32)>,
     held: Option<ffi::GhosttyMouseButton>,
@@ -311,8 +329,7 @@ impl Engine {
             output_done: false,
             exit: None,
             exit_announced: false,
-            recorder: None,
-            recorded: 0,
+            recordings: Vec::new(),
             profile,
             pointer: None,
             held: None,
@@ -333,7 +350,7 @@ impl Engine {
             config,
         };
         if let Some(path) = engine.config.record.clone() {
-            engine.start_recording(&path, engine.config.fps)?;
+            engine.start_recording(&path, engine.config.fps, true)?;
         }
         Ok(engine)
     }
@@ -578,7 +595,7 @@ impl Engine {
             "title": self.terminal.title(),
             "exited": self.finished(),
             "exitCode": self.exit.as_ref().and_then(|e| e.0),
-            "recording": self.recorder.as_ref().map(|r| r.path.clone()),
+            "recordings": self.recordings.iter().map(|r| r.recorder.path.clone()).collect::<Vec<_>>(),
             "profiling": self.profile.as_ref().map(|p| p.path.clone()),
             "uptimeMs": self.started.elapsed().as_millis() as u64,
             "visible": self.visible.load(Ordering::Relaxed),
@@ -1620,27 +1637,54 @@ impl Engine {
         }
     }
 
-    fn start_recording(&mut self, path: &str, fps: u32) -> Result<(), String> {
-        if self.recorder.is_some() {
+    fn start_recording(&mut self, path: &str, fps: u32, launch: bool) -> Result<(), String> {
+        let file = real_file(path, true)?;
+        if self.recordings.iter().any(|r| r.file == file) {
             // fixme: placeholder copy
-            return Err(format!("already recording to {}; stop that recording first", self.recorder.as_ref().unwrap().path));
+            return Err(format!("already recording to {path}"));
         }
         let (width, height) = self.painter.size(self.config.cols, self.config.rows);
-        self.recorder = Some(Recorder::start(path, width, height, fps.clamp(1, 60))?);
-        self.recorded = 0;
+        let recorder = Recorder::start(path, width, height, fps.clamp(1, 60), self.started)?;
+        self.recordings.push(Recording { recorder, file, version: 0, launch });
         Ok(())
     }
 
-    fn stop_recording(&mut self) -> Result<Value, String> {
-        // fixme: placeholder copy
-        let recorder = self.recorder.take().ok_or("not recording")?;
-        let mut recorder = recorder;
+    fn stop_recording(&mut self, path: Option<&str>) -> Result<Value, String> {
+        let index = match path {
+            Some(path) => {
+                let file = real_file(path, false).ok();
+                let index = self.recordings.iter().position(|r| Some(&r.file) == file.as_ref() || r.recorder.path == path).ok_or_else(|| {
+                    // fixme: placeholder copy
+                    format!("not recording to {path}")
+                })?;
+                if self.recordings[index].launch {
+                    // fixme: placeholder copy
+                    return Err(format!("{path} is the video recorded from launch; it stops when the terminal closes"));
+                }
+                index
+            }
+            None => self.recordings.iter().rposition(|r| !r.launch).ok_or_else(|| {
+                // fixme: placeholder copy
+                if self.recordings.is_empty() { "not recording".to_string() } else { "no recording to stop: the video recorded from launch stops when the terminal closes".to_string() }
+            })?,
+        };
+        let recording = self.recordings.remove(index);
+        self.finish_recording(recording, &mut None)
+    }
+
+    fn finish_recording(&mut self, recording: Recording, last_frame: &mut Option<SharedFrame>) -> Result<Value, String> {
+        let changed = recording.version != self.version;
+        let mut recorder = recording.recorder;
         let cap = self.exited_at.map(|at| at + Duration::from_millis(1000));
         let now = Instant::now();
         let at = cap.map_or(now, |cap| cap.min(now));
-        if recorder.last_push.is_none_or(|last| at > last) {
-            let frame = self.render(true, self.config.cursor);
-            recorder.push(&frame, at);
+        // A second frame in the last slot makes the video a frame longer, so it is only taken when the screen changed in it.
+        if recorder.due(at) || changed {
+            let frame = match last_frame {
+                Some(frame) => frame,
+                None => last_frame.insert(SharedFrame::from(self.render(true, self.config.cursor))),
+            };
+            recorder.push(frame, at);
         }
         let (path, duration) = recorder.finish(cap)?;
         Ok(json!({ "path": path, "durationMs": duration }))
@@ -1652,10 +1696,10 @@ impl Engine {
                 // fixme: placeholder copy
                 let path = text_param(request, "path").ok_or("record start needs a path")?;
                 let fps = param(request, "fps").and_then(|v| v.as_u64()).unwrap_or(self.config.fps as u64) as u32;
-                self.start_recording(&path, fps)?;
+                self.start_recording(&path, fps, false)?;
                 Ok(json!({ "path": path }))
             }
-            Some("stop") => self.stop_recording(),
+            Some("stop") => self.stop_recording(text_param(request, "path").as_deref()),
             // fixme: placeholder copy
             _ => Err("record needs action start or stop".into()),
         }
@@ -1708,10 +1752,20 @@ impl Engine {
             .and_then(Resume::record)
             .map(|record| record.pid)
             .filter(|pid| self.pty.pid.is_some_and(|leader| session(leader as i32) > 0 && session(leader as i32) == session(*pid)));
-        if self.recorder.is_some() {
-            if let Ok(video) = self.stop_recording() {
-                summary["video"] = video["path"].clone();
+        let mut clips = Vec::new();
+        let mut last_frame = None;
+        for recording in std::mem::take(&mut self.recordings) {
+            let launch = recording.launch;
+            if let Ok(video) = self.finish_recording(recording, &mut last_frame) {
+                if launch {
+                    summary["video"] = video["path"].clone();
+                } else {
+                    clips.push(video["path"].clone());
+                }
             }
+        }
+        if !clips.is_empty() {
+            summary["recordings"] = json!(clips);
         }
         if let Some(profile) = self.profile.take() {
             if let Ok((path, _)) = profile.finish(json!({})) {
@@ -1757,13 +1811,15 @@ impl Engine {
             profile.sample(now);
         }
         let animating = self.animating(now);
-        if self.recorder.as_ref().is_some_and(|r| r.due(now)) && (self.recorded != self.version || animating) {
+        let version = self.version;
+        let wants_frame = |r: &Recording| r.recorder.due(now) && (r.version != version || animating);
+        if self.recordings.iter().any(wants_frame) {
             let started = Instant::now();
-            let frame = self.render(true, self.config.cursor);
-            if let Some(recorder) = &mut self.recorder {
-                recorder.push(&frame, now);
+            let frame = SharedFrame::from(self.render(true, self.config.cursor));
+            for recording in self.recordings.iter_mut().filter(|r| wants_frame(r)) {
+                recording.recorder.push(&frame, now);
+                recording.version = version;
             }
-            self.recorded = self.version;
             if let Some(profile) = &mut self.profile {
                 profile.span(3, "video frame", started, Instant::now(), json!({}));
             }
@@ -1786,9 +1842,9 @@ impl Engine {
         if self.resume.as_ref().is_some_and(Resume::has_record) {
             next.push(self.resume_checked + RESUME_OWNER_CHECK);
         }
-        if let Some(recorder) = &self.recorder {
-            if self.recorded != self.version || animating {
-                next.push(recorder.next_due().unwrap_or(now));
+        for recording in &self.recordings {
+            if recording.version != self.version || animating {
+                next.push(recording.recorder.next_due().unwrap_or(now));
             }
         }
         if animating {

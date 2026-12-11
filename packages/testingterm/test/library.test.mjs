@@ -7,6 +7,7 @@ import { test } from "node:test";
 import zlib from "node:zlib";
 
 import { expect, launch } from "../dist/index.js";
+import { mp4 } from "./mp4.mjs";
 
 const fixtures = path.join(import.meta.dirname, "fixtures");
 const menu = ["node", path.join(fixtures, "menu.mjs")];
@@ -187,6 +188,81 @@ test("screenshot, video and profile files", async () => {
   assert.ok(trace.traceEvents.some((e) => e.name === "output"));
   assert.ok(trace.traceEvents.some((e) => e.name === "program" && e.args.cpu_percent >= 0 && e.args.rss_mb > 0));
   assert.ok(trace.metadata.summary.program.max_rss_mb > 0);
+});
+
+const ticker = ["node", path.join(fixtures, "ticker.mjs")];
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("a clip records next to the video from launch, and stopRecording() never stops that video", async () => {
+  const term = launch(ticker, { artifacts: out, cols: 20, rows: 3, record: true, profile: true });
+  await term.waitForText("tick");
+  const [video] = (await term.info()).recordings;
+  const clip = path.join(out, "clip-60.mp4");
+  const clipStart = performance.now();
+  assert.deepEqual(await term.startRecording({ path: clip, fps: 60 }), { path: clip });
+  assert.deepEqual((await term.info()).recordings, [video, clip]);
+  await assert.rejects(term.startRecording({ path: clip }), /already recording to .*clip-60\.mp4/);
+  await assert.rejects(term.startRecording({ path: video }), /already recording to/);
+  const linked = path.join(out, "linked");
+  fs.symlinkSync(out, linked);
+  await assert.rejects(term.startRecording({ path: path.join(linked, "clip-60.mp4") }), /already recording to .*linked\/clip-60\.mp4/);
+  await pause(1000);
+  const stopped = await term.stopRecording();
+  const clipWall = performance.now() - clipStart;
+  assert.equal(stopped.path, clip);
+  assert.deepEqual((await term.info()).recordings, [video]);
+  await assert.rejects(term.stopRecording(), /no recording to stop: the video recorded from launch stops when the terminal closes/);
+  await assert.rejects(term.stopRecording(video), /is the video recorded from launch; it stops when the terminal closes/);
+  await assert.rejects(term.stopRecording(clip), /not recording to .*clip-60\.mp4/);
+  await pause(300);
+  const closed = await term.close();
+  assert.equal(closed.video, video);
+  const clipFile = mp4(clip);
+  const videoFile = mp4(video);
+  assert.equal(clipFile.timescale, 60);
+  assert.equal(videoFile.timescale, 30);
+  assert.ok(Math.abs(clipFile.durationMs - stopped.durationMs) < 1000 / 60, `clip ${clipFile.durationMs}ms, stopRecording said ${stopped.durationMs}ms`);
+  assert.ok(clipFile.durationMs > 900 && clipFile.durationMs <= clipWall + 3000 / 60, `clip ${clipFile.durationMs}ms, recorded for ${clipWall}ms`);
+  assert.ok(clipFile.samples >= 20, `${clipFile.samples} clip frames`);
+  assert.ok(videoFile.durationMs > clipFile.durationMs + 250, `video ${videoFile.durationMs}ms, clip ${clipFile.durationMs}ms`);
+  // Every 30fps slot is also a 60fps slot, so while both record each video frame comes from a render the clip needed anyway.
+  const trace = JSON.parse(fs.readFileSync(closed.profile, "utf8"));
+  const renders = trace.traceEvents.filter((e) => e.name === "video frame").length;
+  assert.ok(renders < clipFile.samples + videoFile.samples * 0.75, `${renders} renders for ${clipFile.samples} + ${videoFile.samples} frames`);
+});
+
+test("overlapping recordings with different fps each keep their own frame rate", async () => {
+  const term = launch(ticker, { artifacts: out, cols: 20, rows: 3 });
+  await term.waitForText("tick");
+  const fast = path.join(out, "overlap-60.mp4");
+  const slow = path.join(out, "overlap-24.mp4");
+  const started = performance.now();
+  await term.startRecording({ path: fast, fps: 60 });
+  await term.startRecording({ path: slow, fps: 24 });
+  await pause(700);
+  const first = { ...(await term.stopRecording(fast)), wall: performance.now() - started };
+  await pause(500);
+  const second = { ...(await term.stopRecording()), wall: performance.now() - started };
+  assert.deepEqual([first.path, second.path], [fast, slow]);
+  await assert.rejects(term.stopRecording(), /^EngineError: not recording$/);
+  await term.close();
+  for (const [file, fps, { durationMs, wall }] of [[fast, 60, first], [slow, 24, second]]) {
+    const video = mp4(file);
+    assert.equal(video.timescale, fps);
+    assert.ok(Math.abs(video.durationMs - durationMs) < 1000 / fps, `${fps}fps: ${video.durationMs}ms, stopRecording said ${durationMs}ms`);
+    assert.ok(video.durationMs <= wall + 3000 / fps, `${fps}fps: ${video.durationMs}ms long, recorded for ${wall}ms`);
+    assert.ok(video.samples >= (video.durationMs * fps) / 3000, `${fps}fps: ${video.samples} frames in ${video.durationMs}ms`);
+  }
+});
+
+test("close finishes recordings that are still running", async () => {
+  const term = launch(ticker, { artifacts: out, cols: 20, rows: 3 });
+  await term.waitForText("tick");
+  const clips = (await Promise.all([term.startRecording(), term.startRecording({ fps: 60 })])).map((clip) => clip.path);
+  assert.notEqual(clips[0], clips[1]);
+  await pause(200);
+  assert.deepEqual(await term.close(), { video: undefined, profile: undefined });
+  for (const clip of clips) assert.ok(mp4(clip).samples > 0);
 });
 
 test("processes() lists the program and its children until it exits, and info().programPid turns null", async () => {

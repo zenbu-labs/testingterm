@@ -505,12 +505,12 @@ async function recordCommand(args: Args): Promise<number> {
   const { record, connection } = await open(args);
   try {
     if (action === "start") {
-      const target = file ? path.resolve(file) : path.join(record.artifacts, `${record.id}-${Date.now()}.mp4`);
+      const target = file ? path.resolve(file) : path.join(record.artifacts, `${record.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.mp4`);
       await connection.request("record", { action: "start", path: target, fps });
       // fixme: placeholder copy
       print(`recording to ${target} (testingterm record stop to finish)`);
     } else if (action === "stop") {
-      const reply = await connection.request("record", { action: "stop" });
+      const reply = await connection.request("record", { action: "stop", path: file === undefined ? undefined : path.resolve(file) });
       print(`${reply.path}  (${((reply.durationMs as number) / 1000).toFixed(1)}s)`);
     } else {
       // fixme: placeholder copy
@@ -647,7 +647,7 @@ async function closeEngine(record: InstanceRecord): Promise<Reply | null> {
 }
 
 function closedFiles(reply: Reply | null): string[] {
-  return [reply?.video, reply?.profile].filter((v): v is string => typeof v === "string");
+  return [reply?.video, ...((reply?.recordings as string[] | undefined) ?? []), reply?.profile].filter((v): v is string => typeof v === "string");
 }
 
 async function closeOne(record: InstanceRecord): Promise<string[]> {

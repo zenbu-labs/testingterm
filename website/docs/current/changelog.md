@@ -4,6 +4,14 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.18
+
+- Any number of recordings can run at once, each with its own path and fps. A test run with `--video on` or `--video retain-on-failure`, or a terminal launched with `record: true`, can take a `startRecording({ fps: 60 })` clip without the "already recording … stop that recording first" error. When several recordings take a frame at the same moment the terminal renders it once and they share it, and frames are taken on one clock, so a 30fps video next to a 60fps clip costs no extra renders. Starting a second recording to the same file is still an error, even when the path goes through a symlinked folder.
+- `startRecording()` returns `{ path }` instead of the path string. `stopRecording(path?)` stops that recording, or the latest one `startRecording` started. It never stops the video recorded from launch, which finishes when the terminal closes; with nothing else running it fails with "no recording to stop". `close()` finishes recordings that are still running.
+- A video never has more frames than its fps allows, so long 60fps recordings of a busy screen no longer run ahead of real time, and `durationMs` is the video's length.
+- `info()` reports `recordings` (every path being recorded) instead of `recording`, and the `term.recording` getter is gone.
+- CLI: `testingterm record stop [file]`; `record stop` without a file never stops the `new --record` video, and `close` prints every video it finished.
+
 ## 0.0.17
 
 - `term.processes()` returns the program and all its live descendants as `{ pid, ppid, name }`, the program first, so a test can attach its own profiler (`sample`, `perf`) to the right process, like the child a launcher starts, instead of finding it by name with `ps` or `pgrep`, which can pick up another test's exiting process. `name` is the executable's name on macOS and Linux alike (`node`, not the `node-MainThread` thread name Linux reports), processes that exited but weren't reaped yet are left out, and it returns `[]` once the program has exited. CLI: `testingterm processes [--json]`, with control characters in names shown as `\xNN`.
