@@ -88,7 +88,7 @@ export class Connection {
       if (!waiter) continue;
       this.pending.delete(id);
       if (this.pending.size === 0) this.onBusy?.(false);
-      if (message.ok === false) waiter.reject(new EngineError(String(message.error), message.screen));
+      if (message.ok === false) waiter.reject(Object.assign(new EngineError(String(message.error), message.screen), message.exited === true ? { exited: true } : {}));
       else waiter.resolve(message);
     }
     if (start < chunk.length) this.partial.push(chunk.slice(start));

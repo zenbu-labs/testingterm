@@ -53,3 +53,13 @@ pub fn listen(path: &str, events: Sender) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+// The CLI that started this engine waits for this line before it connects, then stops reading. stdout goes to /dev/null so nothing later writes into the closed pipe.
+pub fn ready() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let _ = std::io::stdout().write_all(b"listening\n").and_then(|_| std::io::stdout().flush());
+    if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
+        unsafe { libc::dup2(null.as_raw_fd(), libc::STDOUT_FILENO) };
+    }
+}

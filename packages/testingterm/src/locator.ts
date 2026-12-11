@@ -1,12 +1,9 @@
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { shareInstanceof } from "./context.ts";
+import { read, regexParams, until, waitedFor } from "./observe.ts";
 import type { Terminal } from "./terminal.ts";
 import type { Box, ClickOptions } from "./types.ts";
 
 export type TextQuery = string | RegExp;
-
-const POLL_MS = 30;
 
 export class LocatorError extends Error {
   readonly screen: string | undefined;
@@ -17,11 +14,18 @@ export class LocatorError extends Error {
   }
 }
 
+// What the engine's find takes for a locator; a module function so it stays out of the public API.
+export let findParams: (locator: Locator) => Record<string, unknown>;
+
 export class Locator {
   readonly terminal: Terminal;
   readonly query: TextQuery;
   private readonly exact: boolean;
   private readonly index: number | null;
+
+  static {
+    findParams = (locator) => (locator.query instanceof RegExp ? regexParams(locator.query) : { ...regexParams(locator.query), exact: locator.exact });
+  }
 
   constructor(terminal: Terminal, query: TextQuery, exact: boolean, index: number | null) {
     this.terminal = terminal;
@@ -56,18 +60,7 @@ export class Locator {
   // fixme: placeholder copy
   /** Every current match, without waiting. */
   async all(): Promise<Box[]> {
-    let boxes = await this.terminal.find(this.query);
-    if (this.exact && typeof this.query === "string") {
-      const lines = (await this.terminal.screen()).lines;
-      boxes = boxes.filter((box) => {
-        const line = lines[box.row] ?? "";
-        const chars = [...line];
-        const before = chars[box.col - 1];
-        const after = chars[box.col + [...box.text].length];
-        return (before === undefined || /\s/.test(before)) && (after === undefined || /\s/.test(after));
-      });
-    }
-    return boxes;
+    return (await read(this.terminal, "find", findParams(this))).matches as Box[];
   }
 
   // fixme: placeholder copy
@@ -92,29 +85,22 @@ export class Locator {
   /** Wait for the text, then return where it is on screen. Errors if several places match and no index was chosen. */
   async box(options: { timeout?: number } = {}): Promise<Box> {
     const timeout = options.timeout ?? this.terminal.timeout;
-    const deadline = Date.now() + timeout;
-    try {
-      await this.terminal.waitForText(this.query, { timeout });
-    } catch (error) {
-      const screen = (error as { screen?: string }).screen;
+    const { reply } = await until(this.terminal, "find", findParams(this), (r) => this.pick(r.matches as Box[]) !== null, timeout);
+    const boxes = reply.matches as Box[];
+    const picked = this.pick(boxes);
+    if (picked === "ambiguous") {
+      const places = boxes.map((b) => `  row ${b.row}, col ${b.col}: ${JSON.stringify(b.text)}`).join("\n");
       // fixme: placeholder copy
-      throw new LocatorError(`${this} did not appear within ${timeout}ms`, screen);
+      throw await this.failure(`matched ${boxes.length} places; use .first(), .last() or .nth(i) to pick one:\n${places}`, reply.exited === true);
     }
-    for (;;) {
-      const boxes = await this.all();
-      const picked = this.pick(boxes);
-      if (picked === "ambiguous") {
-        const places = boxes.map((b) => `  row ${b.row}, col ${b.col}: ${JSON.stringify(b.text)}`).join("\n");
-        // fixme: placeholder copy
-        throw new LocatorError(`${this} matched ${boxes.length} places; use .first(), .last() or .nth(i) to pick one:\n${places}`);
-      }
-      if (picked) return picked;
-      if (Date.now() >= deadline) {
-        // fixme: placeholder copy
-        throw new LocatorError(`${this} did not appear within ${timeout}ms`, await this.terminal.text().catch(() => undefined));
-      }
-      await sleep(POLL_MS);
-    }
+    // fixme: placeholder copy
+    if (!picked) throw await this.failure(`did not appear ${waitedFor(timeout, reply.exited === true)}`, reply.exited === true);
+    return picked;
+  }
+
+  // A failed wait, tagged like the terminal's own errors so a runner knows which terminal it was and whether the program had exited.
+  private async failure(message: string, exited: boolean): Promise<LocatorError> {
+    return Object.assign(new LocatorError(`${this} ${message}`, await this.terminal.text().catch(() => undefined)), { terminal: this.terminal, exited });
   }
 
   // fixme: placeholder copy
@@ -129,12 +115,9 @@ export class Locator {
       await this.terminal.waitForGone(this.query, { timeout });
       return;
     }
-    const deadline = Date.now() + timeout;
-    while ((await this.count()) > 0) {
-      // fixme: placeholder copy
-      if (Date.now() >= deadline) throw new LocatorError(`${this} was still visible after ${timeout}ms`, await this.terminal.text());
-      await sleep(POLL_MS);
-    }
+    const { passed, reply } = await until(this.terminal, "find", findParams(this), (r) => (r.matches as Box[]).length === 0, timeout);
+    // fixme: placeholder copy
+    if (!passed) throw await this.failure(`did not go away ${waitedFor(timeout, reply.exited === true)}`, reply.exited === true);
   }
 
   // fixme: placeholder copy

@@ -91,8 +91,10 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 - Never sleep. Wait for what you expect: `waitForText` / `--text`, `--gone`,
   `waitForStable(ms)` / `--stable` after animations and spinners (kitty graphics
   changes count too), `--idle` for output to stop, `waitForExit` / `--exit`.
-- `expect(term)` assertions retry until they pass or time out (default 5s), so
-  they never race the program.
+- `expect(term)` and locator assertions wait until they pass or time out
+  (default 5s), so they never race the program. They check again on every
+  change (a new frame, title, clipboard or exit), not on a timer, so they pass
+  within a millisecond of the frame that satisfies them.
 - `getByText()` is strict: if the text appears more than once it errors; pick
   one with `.first()`, `.last()` or `.nth(i)`.
 - Clicks only reach programs that turned on mouse reporting; `testingterm
@@ -145,7 +147,7 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 - Pixels in a test: `term.pixels({ region })` returns raw RGBA (`at(x, y)` ->
   `[r, g, b, a]`), so you can assert colors and images without decoding PNGs.
   To wait for a color, `await expect(term).toHaveColorAt({ x, y }, "#rrggbb",
-  { tolerance })` retries like the other assertions.
+  { tolerance })` waits like the other assertions.
 - Videos: `launch(cmd, { record: true })`, `--video on` on `run`, or `testingterm
   record start|stop`. Videos show the pointer, clicks and keys pressed.
   Recordings run side by side: inside a `--video on` test, `const { path } =

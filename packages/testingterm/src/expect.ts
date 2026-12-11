@@ -1,11 +1,9 @@
 import { isDeepStrictEqual, inspect } from "node:util";
-import { setTimeout as sleep } from "node:timers/promises";
 
-import { Locator, type TextQuery } from "./locator.ts";
+import { Locator, findParams, type TextQuery } from "./locator.ts";
+import { endedByExit, until, waitedFor, type Read } from "./observe.ts";
 import { Terminal } from "./terminal.ts";
-import type { Point, ResumeRecord, ResumeReport } from "./types.ts";
-
-const POLL_MS = 30;
+import type { Point, ResumeRecord, ResumeReport, Screen } from "./types.ts";
 
 export class AssertionError extends Error {
   readonly screen: string | undefined;
@@ -31,18 +29,9 @@ function failWith(message: string, screen?: string): never {
 
 function matches(text: string, query: TextQuery): boolean {
   if (!(query instanceof RegExp)) return text.includes(query);
-  // A g or y regex keeps lastIndex between calls; every poll must test the text from the start.
+  // A g or y regex keeps lastIndex between calls; every check must test the text from the start.
   query.lastIndex = 0;
   return query.test(text);
-}
-
-async function poll(check: () => Promise<boolean>, timeout: number): Promise<boolean> {
-  const deadline = Date.now() + timeout;
-  for (;;) {
-    if (await check()) return true;
-    if (Date.now() >= deadline) return false;
-    await sleep(POLL_MS);
-  }
 }
 
 export interface TerminalAssertions {
@@ -118,42 +107,35 @@ function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAsser
           await terminal.waitForText(text, { timeout, scrollback: options?.scrollback });
         } catch (error) {
           // fixme: placeholder copy
-          fail(`expected the terminal to show ${show(text)} within ${timeout}ms`, (error as { screen?: string }).screen ?? (await terminal.text()));
+          fail(`expected the terminal to show ${show(text)} ${waitedFor(timeout, endedByExit(error))}`, (error as { screen?: string }).screen ?? (await terminal.text()));
         }
         return;
       }
-      const read = () => (options?.scrollback ? terminal.scrollback() : terminal.text());
-      const ok = await poll(async () => !matches(await read(), text), timeout);
+      const { passed, reply } = await until(terminal, options?.scrollback ? "scrollback" : "screen", {}, (r) => !matches(r.text as string, text), timeout);
       // fixme: placeholder copy
-      if (!ok) fail(`expected the terminal not to show ${show(text)} within ${timeout}ms`, await read());
+      if (!passed) fail(`expected the terminal not to show ${show(text)} ${waitedFor(timeout, reply.exited === true)}`, reply.text as string);
     },
     async toHaveScreen(expected, options) {
       const timeout = timeoutOf(options);
       const normalize = (s: string) => s.split("\n").map((l) => l.trimEnd()).join("\n").trimEnd();
-      const ok = await poll(async () => (normalize(await terminal.text()) === normalize(expected)) !== negated, timeout);
+      const want = normalize(expected);
+      const { passed, reply } = await until(terminal, "screen", {}, (r) => (normalize(r.text as string) === want) !== negated, timeout);
       // fixme: placeholder copy
-      if (!ok) fail(`expected the screen ${negated ? "not " : ""}to equal:\n${expected}`, await terminal.text());
+      if (!passed) fail(`expected the screen ${negated ? "not " : ""}to equal:\n${expected}`, reply.text as string);
     },
     async toHaveTitle(title, options) {
       const timeout = timeoutOf(options);
-      let last = "";
-      const ok = await poll(async () => {
-        last = (await terminal.screen()).title;
-        return matches(last, title) !== negated;
-      }, timeout);
+      const { passed, reply } = await until(terminal, "screen", {}, (r) => matches(r.title as string, title) !== negated, timeout);
       // fixme: placeholder copy
-      if (!ok) fail(`expected the title ${negated ? "not " : ""}to match ${show(title)}, but it is ${JSON.stringify(last)}`);
+      if (!passed) fail(`expected the title ${negated ? "not " : ""}to match ${show(title)}, but it is ${JSON.stringify(reply.title)}`);
     },
     async toHaveClipboard(text, options) {
       const timeout = timeoutOf(options);
-      let last: string | null = null;
-      const ok = await poll(async () => {
-        last = await terminal.clipboard();
-        const hit = last !== null && (text instanceof RegExp ? matches(last, text) : last === text);
-        return hit !== negated;
-      }, timeout);
+      const hit = (copied: string | null) => copied !== null && (text instanceof RegExp ? matches(copied, text) : copied === text);
+      const { passed, reply } = await until(terminal, "clipboard", {}, (r) => hit(r.text as string | null) !== negated, timeout);
+      const last = reply.text as string | null;
       // fixme: placeholder copy
-      if (!ok) fail(`expected the clipboard ${negated ? "not " : ""}to be ${show(text)}, but it is ${last === null ? "empty (nothing copied)" : JSON.stringify(last)}`);
+      if (!passed) fail(`expected the clipboard ${negated ? "not " : ""}to be ${show(text)}, but it is ${last === null ? "empty (nothing copied)" : JSON.stringify(last)}`);
     },
     async toHaveColorAt(point, color, options) {
       const timeout = timeoutOf(options);
@@ -172,27 +154,22 @@ function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAsser
         x = Math.floor(point.x);
         y = Math.floor(point.y);
       }
-      let seen = [0, 0, 0];
-      const ok = await poll(async () => {
-        seen = (await terminal.pixels({ region: { x, y, w: 1, h: 1 } })).at(x, y).slice(0, 3);
-        return seen.every((value, i) => Math.abs(value - want[i]!) <= tolerance) !== negated;
-      }, timeout);
+      const rgb = (r: Read) => [...Buffer.from(r.rgba as string, "base64").subarray(0, 3)];
+      const { passed, reply } = await until(terminal, "pixels", { region: { x, y, w: 1, h: 1 } }, (r) => rgb(r).every((value, i) => Math.abs(value - want[i]!) <= tolerance) !== negated, timeout);
+      const seen = rgb(reply);
       const hex = "#" + seen.map((value) => value.toString(16).padStart(2, "0")).join("");
       const within = tolerance ? ` (±${tolerance} per channel)` : "";
       // fixme: placeholder copy
-      if (!ok) fail(`expected the pixel at ${x},${y} ${negated ? "not " : ""}to be ${color.toLowerCase()}${within} within ${timeout}ms, but it is ${hex}`);
+      if (!passed) fail(`expected the pixel at ${x},${y} ${negated ? "not " : ""}to be ${color.toLowerCase()}${within} ${waitedFor(timeout, reply.exited === true)}, but it is ${hex}`);
     },
     async toHaveResumeRecord(expected, options) {
       const timeout = timeoutOf(options);
-      let last: ResumeRecord | null = null;
-      const fits = (record: ResumeRecord) =>
-        (expected?.argv === undefined || isDeepStrictEqual(record.argv, expected.argv)) && (expected?.cwd === undefined || record.cwd === expected.cwd);
-      const ok = await poll(async () => {
-        last = await terminal.resumeRecord();
-        return (last !== null && fits(last)) !== negated;
-      }, timeout);
-      if (ok) return;
-      const report: ResumeReport | undefined = (await terminal.resumeReports()).at(-1);
+      const fits = (record: ResumeRecord | null) =>
+        record !== null && (expected?.argv === undefined || isDeepStrictEqual(record.argv, expected.argv)) && (expected?.cwd === undefined || record.cwd === expected.cwd);
+      const { passed, reply } = await until(terminal, "resume", {}, (r) => fits(r.record as ResumeRecord | null) !== negated, timeout);
+      if (passed) return;
+      const last = reply.record as ResumeRecord | null;
+      const report = (reply.reports as ResumeReport[]).at(-1);
       const wanted = expected?.argv !== undefined || expected?.cwd !== undefined ? ` ${inspect(expected)}` : "";
       // fixme: placeholder copy
       const lastReport = report ? `the last report was ${report.verdict}${report.reason ? `: ${report.reason}` : ""}` : "the program sent no reports";
@@ -201,13 +178,11 @@ function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAsser
     },
     async toHaveCursorAt(cell, options) {
       const timeout = timeoutOf(options);
-      let last: { col: number; row: number } | null = null;
-      const ok = await poll(async () => {
-        last = (await terminal.screen()).cursor;
-        return (last?.col === cell.col && last?.row === cell.row) !== negated;
-      }, timeout);
+      const at = (r: Read) => r.cursor as Screen["cursor"];
+      const { passed, reply } = await until(terminal, "screen", {}, (r) => (at(r)?.col === cell.col && at(r)?.row === cell.row) !== negated, timeout);
+      const last = at(reply);
       // fixme: placeholder copy
-      if (!ok) fail(`expected the cursor ${negated ? "not " : ""}at col ${cell.col}, row ${cell.row}, but it is at ${last ? `col ${(last as { col: number }).col}, row ${(last as { row: number }).row}` : "no cell"}`, await terminal.text());
+      if (!passed) fail(`expected the cursor ${negated ? "not " : ""}at col ${cell.col}, row ${cell.row}, but it is at ${last ? `col ${last.col}, row ${last.row}` : "no cell"}`, reply.text as string);
     },
     async toHaveExited(options) {
       const timeout = timeoutOf(options);
@@ -252,18 +227,14 @@ function locatorAssertions(locator: Locator, negated: boolean): LocatorAssertion
         await locator.waitFor({ state: negated ? "hidden" : "visible", timeout });
       } catch (error) {
         // fixme: placeholder copy
-        fail(`expected ${locator} ${negated ? "not " : ""}to be visible within ${timeout}ms`, (error as { screen?: string }).screen ?? (await locator.terminal.text()));
+        fail(`expected ${locator} ${negated ? "not " : ""}to be visible ${waitedFor(timeout, endedByExit(error))}`, (error as { screen?: string }).screen ?? (await locator.terminal.text()));
       }
     },
     async toHaveCount(count, options) {
       const timeout = timeoutOf(options);
-      let last = 0;
-      const ok = await poll(async () => {
-        last = await locator.count();
-        return (last === count) !== negated;
-      }, timeout);
+      const { passed, reply } = await until(locator.terminal, "find", findParams(locator), (r) => ((r.matches as unknown[]).length === count) !== negated, timeout);
       // fixme: placeholder copy
-      if (!ok) fail(`expected ${locator} ${negated ? "not " : ""}to match ${count} places, found ${last}`, await locator.terminal.text());
+      if (!passed) fail(`expected ${locator} ${negated ? "not " : ""}to match ${count} places ${waitedFor(timeout, reply.exited === true)}, found ${(reply.matches as unknown[]).length}`, await locator.terminal.text());
     },
   };
 }

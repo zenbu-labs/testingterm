@@ -79,7 +79,7 @@ pub fn new_token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| TOKEN_CHARS[(b & 63) as usize] as char).collect())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Record {
     pub pid: i32,
     pub time: u64,

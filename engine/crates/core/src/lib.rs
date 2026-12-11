@@ -29,6 +29,9 @@ pub fn connect(config: &Config, events: &Sender) -> Result<(), String> {
     }
     if let Some(path) = &config.listen {
         transport::listen(path, events.clone())?;
+        if !config.stdio {
+            transport::ready();
+        }
     }
     Ok(())
 }

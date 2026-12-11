@@ -4,6 +4,14 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.30
+
+- `expect(term)` and locator assertions resolve on the first presented frame that satisfies them instead of polling every 30ms. `toHaveScreen`, `toHaveTitle`, `toHaveClipboard`, `toHaveCursorAt`, `toHaveColorAt`, `toHaveResumeRecord`, `.not.toHaveText`, `toHaveCount`, `toBeVisible` and the waits in `box()`, `click()`, `hover()` and `waitFor()` used to add up to 30ms after the screen was already right (15ms on average). They now resolve under a millisecond after the frame (median 0.6–0.8ms, was 13–19ms), so a test making 120 assertions on a program that redraws 5–25ms after each key takes 2.1s instead of 3.7s. A screen that is up for only 10ms while an assertion waits for it, which polling caught 2 to 7 times in 10, is now seen every time.
+- The engine keeps a version of everything a test can read: the presented frame, the title, the clipboard, the resume record and whether the program exited. Any read can ask to be answered only once that version has moved past one it already saw, so an assertion checks once per change, and a title or clipboard change wakes it without a new frame. These reads, and `waitForText`, regex and `waitForGone` waits, are checked as each frame is presented rather than once per batch of output, so a program that draws two synchronized frames in one write no longer hides the first from them.
+- Once the program has exited, a screen assertion or locator that hasn't passed fails right away (a locator says it `did not appear before the program exited`) instead of waiting out its timeout. `waitForGone` does the same, like `waitForText` already did.
+- `getByText(text, { exact: true })` finds whole words next to wide characters. It used to compare the wrong characters on a line with CJK text or emoji before the match, and missed matches there.
+- `testingterm new` connects as soon as the engine is listening, instead of retrying the socket every 3ms.
+
 ## 0.0.29
 
 - The pointer in videos and the headed window is drawn where the mouse input went. A `click`, `move` or `drag` aimed past the grid (a cell beyond the last column or row, a point in the margin, or a drag target that no longer exists after `setFontSize` zooms in) already sent the nearest edge cell to the program, but the pointer was drawn at the requested spot, outside the window or not at all. The point is now moved onto the grid once and that same point is used for the report, the pointer and the click ripple. When `resize` or `setFontSize` shrinks the grid under the pointer, the pointer moves to the new edge cell, which is where a drag cut short afterwards releases.

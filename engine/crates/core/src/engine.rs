@@ -34,6 +34,8 @@ enum Condition {
     Exit,
     Title(String),
     Sent,
+    // A read deferred until what tests can read has changed since `after`, answered then or at the deadline.
+    Changed { after: u64, op: String, request: Value },
 }
 
 struct Recording {
@@ -202,6 +204,7 @@ pub struct Engine {
     pub quit: bool,
     pub shown: u64,
     started: Instant,
+    state: (u64, u64),
 }
 
 fn hash_screen(screen: &Screen, graphics: u64) -> u64 {
@@ -358,6 +361,7 @@ impl Engine {
             exited_at: None,
             screen: None,
             version: 1,
+            state: (0, 0),
             hash: 0,
             last_output: now,
             last_change: now,
@@ -486,7 +490,8 @@ impl Engine {
 
     fn fail_with_screen(&mut self, client: ClientId, id: Value, error: String) {
         let text = self.screen().text();
-        self.send(client, json!({ "id": id, "ok": false, "error": error, "screen": text }));
+        let exited = self.finished();
+        self.send(client, json!({ "id": id, "ok": false, "error": error, "screen": text, "exited": exited }));
     }
 
     fn request(&mut self, client: ClientId, line: &str) {
@@ -505,9 +510,7 @@ impl Engine {
             "ping" => Ok(json!({})),
             "info" => Ok(self.info()),
             "processes" => Ok(self.processes()),
-            "screen" => Ok(self.screen_json(&request)),
-            "scrollback" => self.scrollback().map(|text| json!({ "text": text })),
-            "find" => self.find(&request),
+            "screen" | "scrollback" | "find" | "pixels" | "resume" | "clipboard" => return self.start_read(client, id, op, request, started),
             "type" | "press" | "paste" | "mouse" | "drag" => {
                 let prepared = match self.exited_error() {
                     Some(error) => Err(error),
@@ -547,14 +550,6 @@ impl Engine {
             "signal" => self.pty.signal(&text_param(&request, "signal").unwrap_or_else(|| "INT".into())).map(|_| json!({})),
             "wait" => return self.start_wait(client, id, &request),
             "screenshot" => self.screenshot(&request),
-            "pixels" => self.pixels(&request),
-            "clipboard" => {
-                if let Some(text) = text_param(&request, "text") {
-                    self.terminal.set_clipboard(Some(text.into_bytes()));
-                }
-                Ok(json!({ "text": self.terminal.clipboard().map(|bytes| String::from_utf8_lossy(bytes).into_owned()) }))
-            }
-            "resume" => self.resume_json(),
             "record" => self.record_op(&request),
             "frames" if text_param(&request, "action").as_deref() == Some("stop") => return self.request_stop(client, id),
             "frames" => self.frames_op(&request),
@@ -588,12 +583,64 @@ impl Engine {
             other => Err(format!("unknown op \"{other}\"")),
         };
         if let Some(profile) = &mut self.profile {
-            if !matches!(op.as_str(), "screen" | "info" | "processes" | "ping" | "reports" | "clipboard" | "resume" | "frames") {
+            if !matches!(op.as_str(), "info" | "processes" | "ping" | "reports" | "frames") {
                 let args = request.clone();
                 profile.span(1, &op, started, Instant::now(), args);
             }
         }
         self.reply(client, id, result);
+    }
+
+    // Every read answers with the state version it saw. With `after`, it is answered once the version has moved past that (or at `timeout`), so a test can check each new state instead of polling.
+    fn start_read(&mut self, client: ClientId, id: Value, op: String, request: Value, started: Instant) {
+        if let Some(text) = text_param(&request, "text").filter(|_| op == "clipboard") {
+            self.terminal.set_clipboard(Some(text.into_bytes()));
+        }
+        if let Some(after) = param(&request, "after").and_then(|v| v.as_u64()) {
+            if self.state_version() == after {
+                let timeout = param(&request, "timeout").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_TIMEOUT);
+                let condition = Condition::Changed { after, op, request };
+                self.waits.push(Wait { client, id, condition, deadline: started + Duration::from_millis(timeout), started, scrollback: false });
+                return;
+            }
+        }
+        let result = self.read(&op, &request);
+        if let Some(profile) = self.profile.as_mut().filter(|_| matches!(op.as_str(), "scrollback" | "find" | "pixels")) {
+            profile.span(1, &op, started, Instant::now(), request);
+        }
+        self.reply(client, id, result);
+    }
+
+    fn read(&mut self, op: &str, request: &Value) -> Result<Value, String> {
+        let mut value = match op {
+            "screen" => Ok(self.screen_json(request)),
+            "scrollback" => self.scrollback().map(|text| json!({ "text": text })),
+            "find" => self.find(request),
+            "pixels" => self.pixels(request),
+            "resume" => self.resume_json(),
+            "clipboard" => Ok(json!({ "text": self.terminal.clipboard().map(|bytes| String::from_utf8_lossy(bytes).into_owned()) })),
+            // fixme: placeholder copy
+            other => Err(format!("{other} is not a read")),
+        }?;
+        value["version"] = json!(self.state_version());
+        value["exited"] = json!(self.finished());
+        Ok(value)
+    }
+
+    // Moves on when anything a test reads changes: the presented frame, the title, the clipboard, the resume record or the program's exit.
+    fn state_version(&mut self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.presented.version.hash(&mut hasher);
+        self.terminal.title().hash(&mut hasher);
+        self.terminal.clipboard().hash(&mut hasher);
+        self.finished().hash(&mut hasher);
+        self.resume.as_ref().and_then(Resume::record).hash(&mut hasher);
+        let hash = hasher.finish();
+        if hash != self.state.1 {
+            self.state = (self.state.0 + 1, hash);
+        }
+        self.state.0
     }
 
     // The presented screen: what a real terminal shows. While a synchronized update is open that is the frame from before it opened.
@@ -692,7 +739,6 @@ impl Engine {
         let visibility = self.terminal.mode_get(2033).unwrap_or(false);
         let finished = self.finished();
         let exit = self.exit.clone();
-        let version = self.version;
         let screen = self.screen();
         let mut value = json!({
             "text": screen.text(),
@@ -709,7 +755,6 @@ impl Engine {
             "exited": finished,
             "exitCode": if finished { exit.as_ref().and_then(|e| e.0) } else { None },
             "signal": if finished { exit.as_ref().and_then(|e| e.1.clone()) } else { None },
-            "version": version,
         });
         if styles {
             value["styles"] = screen.styled();
@@ -724,6 +769,7 @@ impl Engine {
             // fixme: placeholder copy
             (None, None) => return Err("find needs text or regex".into()),
         };
+        let exact = text_param(request, "text").is_some() && param(request, "exact").and_then(|v| v.as_bool()).unwrap_or(false);
         let metrics = self.painter.metrics();
         let pad = self.painter.padding as f64;
         let screen = self.screen();
@@ -742,6 +788,9 @@ impl Engine {
             let column_at = |byte: usize| columns.iter().rev().find(|(b, _)| *b <= byte).map_or(0, |(_, c)| *c);
             for m in regex.find_iter(&line) {
                 if m.as_str().is_empty() {
+                    continue;
+                }
+                if exact && !(line[..m.start()].chars().next_back().is_none_or(char::is_whitespace) && line[m.end()..].chars().next().is_none_or(char::is_whitespace)) {
                     continue;
                 }
                 let start = column_at(m.start());
@@ -1320,6 +1369,7 @@ impl Engine {
             self.capture_frame();
             self.settle_stop();
         }
+        self.check_waits(Instant::now(), true);
     }
 
     fn start_wait(&mut self, client: ClientId, id: Value, request: &Value) {
@@ -1348,7 +1398,7 @@ impl Engine {
         let now = Instant::now();
         let scrollback = param(request, "scrollback").and_then(|v| v.as_bool()).unwrap_or(false);
         self.waits.push(Wait { client, id, condition, deadline: now + Duration::from_millis(timeout), started: now, scrollback });
-        self.check_waits(now);
+        self.check_waits(now, false);
     }
 
     fn describe(condition: &Condition) -> String {
@@ -1361,24 +1411,54 @@ impl Engine {
             Condition::Exit => "the program to exit".into(),
             Condition::Title(t) => format!("title {t:?}"),
             Condition::Sent => "nothing".into(),
+            // fixme: placeholder copy
+            Condition::Changed { .. } => "a change".into(),
         }
     }
 
-    fn check_waits(&mut self, now: Instant) {
-        if self.waits.is_empty() {
+    // `presenting` checks only the waits that look at frames, right as one is presented, so a frame followed by another in the same batch of output is still seen.
+    fn check_waits(&mut self, now: Instant, presenting: bool) {
+        // Pixels reads render the frame, so they wait for the tick rather than slow down output.
+        let checked = |w: &Wait| {
+            !presenting
+                || match &w.condition {
+                    Condition::Text(_) | Condition::Gone(_) | Condition::Regex(_) => !w.scrollback,
+                    Condition::Changed { op, .. } => op != "pixels" && op != "scrollback",
+                    _ => false,
+                }
+        };
+        if !self.waits.iter().any(checked) {
             return;
         }
-        let needs_screen = self.waits.iter().any(|w| !matches!(w.condition, Condition::Idle(_) | Condition::Exit | Condition::Sent));
+        let needs_screen = self.waits.iter().filter(|w| checked(w)).any(|w| !matches!(w.condition, Condition::Idle(_) | Condition::Exit | Condition::Sent | Condition::Changed { .. }));
+        let state = self.waits.iter().any(|w| matches!(w.condition, Condition::Changed { .. })).then(|| self.state_version());
         let text = if needs_screen { Some(self.screen().text()) } else { None };
         // The history can't be read as it was before an open update, so scrollback waits check again once it is presented.
         let holding = self.updating();
-        let needs_history = !holding && self.waits.iter().any(|w| w.scrollback);
+        let needs_history = !holding && self.waits.iter().filter(|w| checked(w)).any(|w| w.scrollback);
         let history = if needs_history { self.scrollback().ok() } else { None };
         let title = self.terminal.title();
         let finished = self.finished();
         let exit = self.exit.clone();
         let waits = std::mem::take(&mut self.waits);
         for wait in waits {
+            if !checked(&wait) {
+                self.waits.push(wait);
+                continue;
+            }
+            if let Condition::Changed { after, op, request } = &wait.condition {
+                let history_held = op == "scrollback" && holding;
+                if state != Some(*after) && !history_held {
+                    let result = self.read(op, request);
+                    self.reply(wait.client, wait.id, result);
+                } else if !presenting && now >= wait.deadline {
+                    // Nothing new to read: the caller already has this state.
+                    self.reply(wait.client, wait.id, Ok(json!({ "version": after, "exited": finished })));
+                } else {
+                    self.waits.push(wait);
+                }
+                continue;
+            }
             let haystack = if wait.scrollback { history.as_deref() } else { text.as_deref() }.unwrap_or("");
             let mut found: Option<Value> = None;
             match &wait.condition {
@@ -1422,6 +1502,7 @@ impl Engine {
                     }
                 }
                 Condition::Sent => found = Some(json!({})),
+                Condition::Changed { .. } => {}
             }
             let elapsed = now.duration_since(wait.started).as_millis() as u64;
             if let Some(mut value) = found {
@@ -1432,8 +1513,8 @@ impl Engine {
                 self.reply(wait.client, wait.id, Ok(value));
                 continue;
             }
-            let gives_up_on_exit = finished && matches!(wait.condition, Condition::Text(_) | Condition::Regex(_) | Condition::Title(_));
-            if now >= wait.deadline || gives_up_on_exit {
+            let gives_up_on_exit = finished && matches!(wait.condition, Condition::Text(_) | Condition::Gone(_) | Condition::Regex(_) | Condition::Title(_));
+            if !presenting && (now >= wait.deadline || gives_up_on_exit) {
                 let reason = if gives_up_on_exit {
                     let code = exit.as_ref().and_then(|e| e.0).map_or("unknown".into(), |c| c.to_string());
                     // fixme: placeholder copy
@@ -1658,10 +1739,7 @@ impl Engine {
         }
         let at = capture.started.elapsed().as_secs_f64() * 1000.0;
         let spec = capture.pixels.as_ref().map(|p| (p.region, p.cursor));
-        let mut screen = self.screen_json(&json!({}));
-        if let Value::Object(map) = &mut screen {
-            map.remove("version");
-        }
+        let screen = self.screen_json(&json!({}));
         let stored = spec.map(|(region, cursor)| self.render_region(region, cursor, true).and_then(|(x, y, w, h, rgba)| StoredPixels::encode(x, y, w, h, &rgba)));
         let capture = self.capture.as_mut().unwrap();
         match stored {
@@ -1958,7 +2036,7 @@ impl Engine {
             self.end_sync();
             self.presented();
         }
-        self.check_waits(now);
+        self.check_waits(now, false);
         if let Some(profile) = &mut self.profile {
             profile.sample(now);
         }
@@ -2450,6 +2528,71 @@ mod tests {
         engine.tick(Instant::now());
         let results: Vec<_> = replies.take().iter().filter(|r| r.get("id").is_some()).map(|r| (r["id"].clone(), r["ok"].clone())).collect();
         assert_eq!(results, [(json!(1), json!(true)), (json!(2), json!(true)), (json!(3), json!(true))]);
+    }
+
+    #[test]
+    fn a_read_after_a_version_waits_for_anything_a_test_reads_to_change() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        output(&mut engine, "one");
+        engine.request(7, r#"{"id":1,"op":"screen"}"#);
+        let version = replies.take()[0]["version"].as_u64().unwrap();
+        let read = |id: u64, op: &str| format!(r#"{{"id":{id},"op":"{op}","after":{version},"timeout":1000}}"#);
+        engine.request(7, &read(2, "screen"));
+        engine.request(7, &read(3, "find").replace(r#""after""#, r#""text":"two","after""#));
+        engine.request(7, &read(4, "clipboard"));
+        engine.tick(Instant::now());
+        assert!(replies.take().is_empty(), "nothing changed, so the reads wait");
+        output(&mut engine, &format!("{BSU}\x1b[Htwo"));
+        engine.tick(Instant::now());
+        assert!(replies.take().is_empty(), "an open update shows nothing new");
+        output(&mut engine, ESU);
+        engine.tick(Instant::now());
+        let answers = replies.take();
+        assert_eq!(answers.iter().map(|r| r["id"].as_u64().unwrap()).collect::<Vec<_>>(), [2, 3, 4]);
+        assert_eq!(answers[0]["text"], "two");
+        assert_eq!(answers[1]["matches"][0]["col"], 0);
+        assert!(answers.iter().all(|r| r["version"].as_u64().unwrap() > version));
+        let version = answers[0]["version"].as_u64().unwrap();
+        engine.request(7, &format!(r#"{{"id":5,"op":"screen","after":{version}}}"#));
+        output(&mut engine, &format!("{BSU}\x1b]2;titled\x07"));
+        assert!(replies.take().is_empty());
+        engine.tick(Instant::now());
+        let answers = replies.take();
+        assert_eq!((answers[0]["id"].as_u64(), &answers[0]["title"]), (Some(5), &json!("titled")), "a title change wakes a read while the frame is held");
+        output(&mut engine, ESU);
+        engine.request(7, r#"{"id":9,"op":"screen"}"#);
+        let version = replies.take()[0]["version"].as_u64().unwrap();
+        engine.request(7, &format!(r#"{{"id":6,"op":"clipboard","after":{version}}}"#));
+        engine.handle(Event::Request(7, r#"{"id":7,"op":"clipboard","text":"copied"}"#.into()));
+        engine.tick(Instant::now());
+        let answers = replies.take();
+        assert_eq!(answers.iter().map(|r| r["id"].as_u64().unwrap()).collect::<Vec<_>>(), [7, 6]);
+        assert_eq!(answers[1]["text"], "copied", "a clipboard change wakes a read without a new frame");
+        let version = answers[1]["version"].as_u64().unwrap();
+        engine.request(7, &format!(r#"{{"id":8,"op":"screen","after":{version},"timeout":50}}"#));
+        engine.tick(Instant::now());
+        assert!(replies.take().is_empty());
+        engine.tick(Instant::now() + Duration::from_millis(60));
+        let answers = replies.take();
+        assert_eq!((answers[0]["id"].as_u64(), answers[0]["version"].as_u64()), (Some(8), Some(version)), "at the timeout the read answers with the same version");
+    }
+
+    #[test]
+    fn reads_and_waits_see_each_frame_of_a_batch_that_presents_several() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        output(&mut engine, "start");
+        engine.request(7, r#"{"id":1,"op":"screen"}"#);
+        let version = replies.take()[0]["version"].as_u64().unwrap();
+        engine.request(7, &format!(r#"{{"id":2,"op":"screen","after":{version}}}"#));
+        engine.request(7, r#"{"id":3,"op":"wait","text":"Ready"}"#);
+        output(&mut engine, &format!("{BSU}\x1b[H\x1b[2KReady{ESU}{BSU}\x1b[H\x1b[2KRunning{ESU}"));
+        engine.tick(Instant::now());
+        let answers = replies.take();
+        assert_eq!(answers.iter().map(|r| r["id"].as_u64().unwrap()).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(answers[0]["text"], "Ready", "the read is answered with the first frame after its version, not the last of the batch");
+        assert_eq!(engine.screen().text(), "Running");
     }
 
     #[test]
