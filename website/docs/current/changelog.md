@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.27
+
+- Videos of busy screens keep their frames. The H.264 encoder now splits each frame into one slice per core (up to 4) and encodes the slices in parallel, and frames are converted to YUV about 4x faster. On an idle Apple M4, a frame where the whole screen changed now takes 17ms instead of 38ms at the default 100x30, and 27ms instead of 58ms at 120x40, so a 30fps recording of a full-screen redraw at 120x40 drops no frames (it dropped 64 of 151 in 5 seconds). 60fps recordings and 200x60 terminals get about twice as many frames as before, and `stopRecording()` returns sooner because the frame it waits for encodes faster. Text in videos is as sharp as before; files are about 5% larger per frame.
+- The Linux x64 and Intel Mac engines now include openh264's x86 assembly. The release build had no `nasm`, so the encoder silently fell back to C, which takes about twice as long. On a 4-core Linux x64 machine, a full-screen 120x40 frame now encodes in 25ms instead of 93ms.
+
 ## 0.0.26
 
 - Releases no longer stop halfway when npm's provenance signing or the registry has a brief outage. `npm publish` is retried with backoff (up to 8 tries over about 5 minutes) when it fails with a transparency log error, a 5xx, or a network error, and fails at once on anything else. Provenance is still attached to every package.

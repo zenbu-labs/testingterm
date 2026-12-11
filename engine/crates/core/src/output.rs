@@ -9,10 +9,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use mp4::{AvcConfig, MediaConfig, Mp4Config, Mp4Sample, Mp4Writer, TrackConfig, TrackType};
-use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, RateControlMode, UsageType};
-use openh264::formats::{RgbaSliceU8, YUVBuffer};
-use openh264::OpenH264API;
 
+use crate::h264::H264;
 use crate::raster::{Frame, Image, Overlay, Painter, Style};
 use crate::screen::Screen;
 
@@ -208,6 +206,8 @@ impl Recorder {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let fps = fps.max(1);
+        // H.264 needs even sizes; a headed window can be odd, and `fit` pads its frames.
+        let (width, height) = (width + width % 2, height + height % 2);
         let mailbox = Arc::new(Mailbox::new(wake));
         let inbox = mailbox.clone();
         let worker = std::thread::Builder::new()
@@ -328,37 +328,8 @@ fn fit(pixels: &[u8], frame_width: u32, frame_height: u32, width: u32, height: u
     out
 }
 
-fn nal_units(stream: &[u8]) -> Vec<&[u8]> {
-    let mut units = Vec::new();
-    let mut i = 0;
-    let mut start = None;
-    while i + 3 <= stream.len() {
-        let three = stream[i] == 0 && stream[i + 1] == 0 && stream[i + 2] == 1;
-        let four = i + 4 <= stream.len() && stream[i] == 0 && stream[i + 1] == 0 && stream[i + 2] == 0 && stream[i + 3] == 1;
-        if three || four {
-            if let Some(s) = start {
-                units.push(&stream[s..i]);
-            }
-            i += if four { 4 } else { 3 };
-            start = Some(i);
-        } else {
-            i += 1;
-        }
-    }
-    if let Some(s) = start {
-        units.push(&stream[s..]);
-    }
-    units
-}
-
 fn encode(path: std::path::PathBuf, width: u32, height: u32, fps: u32, mailbox: &Mailbox) -> Result<u64, String> {
-    let config = EncoderConfig::new()
-        .usage_type(UsageType::ScreenContentRealTime)
-        .rate_control_mode(RateControlMode::Quality)
-        .bitrate(BitRate::from_bps((width * height * 6).clamp(2_000_000, 20_000_000)))
-        .max_frame_rate(FrameRate::from_hz(fps as f32))
-        .skip_frames(false);
-    let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), config).map_err(|e| e.to_string())?;
+    let mut encoder = H264::new(width, height, fps)?;
     let mut writer: Option<Mp4Writer<BufWriter<File>>> = None;
     let mut pending: Option<Pending> = None;
     let mut sps = Vec::new();
@@ -380,11 +351,9 @@ fn encode(path: std::path::PathBuf, width: u32, height: u32, fps: u32, mailbox: 
                 break;
             }
         };
-        let yuv = YUVBuffer::from_rgb_source(RgbaSliceU8::new(&pixels, (width as usize, height as usize)));
-        let stream = encoder.encode(&yuv).map_err(|e| e.to_string())?.to_vec();
         let mut sample = Vec::new();
         let mut sync = false;
-        for unit in nal_units(&stream) {
+        for unit in encoder.encode(&pixels)? {
             match unit.first().map(|b| b & 0x1f) {
                 Some(7) => sps = unit.to_vec(),
                 Some(8) => pps = unit.to_vec(),

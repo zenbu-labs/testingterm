@@ -4,6 +4,7 @@ pub mod events;
 pub mod filter;
 mod font;
 mod frames;
+mod h264;
 mod input;
 mod output;
 mod profile;

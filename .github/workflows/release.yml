@@ -47,12 +47,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust }}
+      # openh264 builds its x86 assembly with nasm and silently falls back to C (about half the speed) without it; the cache key keeps builds from before nasm out.
+      - name: Install nasm
+        if: startsWith(matrix.rust, 'x86_64')
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install nasm; else sudo apt-get update && sudo apt-get install -y nasm; fi
+          nasm -v
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine
-          key: ${{ matrix.rust }}
+          key: ${{ matrix.rust }}-nasm
       - name: Build the engine
         run: cargo build --release --locked --manifest-path engine/Cargo.toml --target ${{ matrix.rust }} -p testingterm-engine -p testingterm-engine-headed
+      - name: Check openh264 was built with its x86 assembly
+        if: startsWith(matrix.rust, 'x86_64')
+        run: find engine/target/${{ matrix.rust }}/release/build -path '*openh264-sys2*' -name cpuid.o | grep .
       - name: Collect binaries
         run: |
           mkdir -p "out/engines/${{ matrix.target }}"
