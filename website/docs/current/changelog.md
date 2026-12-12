@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.40
+
+- A profile counts the program's CPU, wakeups and energy right up to its exit. Before, whatever the program did after the last 50ms sample was lost once it exited, because the process was gone by the time the profile looked again: a CLI that ran for less than 50ms under `launch([...], { profile: true })` could show no CPU at all. The engine now reads the program once more after it exits and before it reaps it, and that reading is the last point on the `program` track and on the program's own track, at the exit time. A `stopProfile()` that lands after the exit but before the engine handled it ends at the same reading.
+
 ## 0.0.39
 
 - The CLI no longer crashes with an `EPIPE` stack trace when its output is piped into something that stops reading early, like `testingterm run tests/ | head -1` or `testingterm scrollback | grep -m 1 error`. When the reader goes away, every command now stops quietly with exit status 141 (128 + SIGPIPE, what a shell reports for other Unix tools), and nothing is written to stderr. `run` then closes the terminals its tests started (no new ones start) and waits for them to write their videos and profiles before it exits, so a recording in progress is a playable MP4.

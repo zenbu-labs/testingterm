@@ -438,6 +438,26 @@ test("a profile counts work that ends just before stopProfile()", async () => {
   assert.ok(Math.abs(used(node) - measured) < 0.001, `${node} used ${used(node)}s, the program ${measured}s`);
 });
 
+test("a profile counts a program's work up to its exit, even when it exits between samples", async () => {
+  const term = launch(["node", path.join(fixtures, "spin.mjs"), "40", "exit"], { artifacts: out });
+  await term.waitForText("ready");
+  await term.startProfile();
+  await term.press("Enter");
+  await term.waitForExit();
+  const trace = JSON.parse(fs.readFileSync(await term.stopProfile(), "utf8"));
+  const truth = Number((await term.text()).match(/used (\d+)us/)[1]) / 1e6;
+  await term.close();
+  const samples = trace.traceEvents.filter((e) => e.ph === "C" && e.name === "program");
+  const measured = samples.slice(1).reduce((sum, e, i) => sum + ((e.args.cpu_percent ?? 0) / 100) * ((e.ts - samples[i].ts) / 1e6), 0);
+  // The spin and the exit mostly land after the last 50ms sample, so they only count if the profile reads the program
+  // after it exits and before it is reaped. The profile also sees node reading the key, printing and exiting.
+  const tick = process.platform === "linux" ? 0.012 : 0.002;
+  const total = (trace.metadata.summary.program.cpu_percent / 100) * (trace.metadata.durationMs / 1000);
+  for (const [what, used] of [["track", measured], ["summary", total]]) {
+    assert.ok(used >= truth * 0.95 - tick && used <= truth * 1.1 + 0.05, `the ${what} says ${used}s, the program's cpuUsage ${truth}s`);
+  }
+});
+
 test("a profile counts the time after the program exited as idle", async () => {
   const term = launch(["node", path.join(fixtures, "burst.mjs"), "1000"], { artifacts: out });
   await term.waitForText("ready");
