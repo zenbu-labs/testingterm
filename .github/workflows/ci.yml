@@ -40,6 +40,8 @@ jobs:
       - name: Check openh264 was built with its x86 assembly
         if: runner.os == 'Linux'
         run: find engine/target/release/build -path '*openh264-sys2*' -name cpuid.o | grep .
+      - name: Engine unit tests
+        run: cargo test --release --locked --manifest-path engine/Cargo.toml --workspace
       - run: pnpm --filter testingterm build
       - run: pnpm typecheck
       - run: pnpm test
