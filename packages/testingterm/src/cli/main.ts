@@ -3,6 +3,23 @@ import module from "node:module";
 
 (module as unknown as { enableCompileCache?: () => void }).enableCompileCache?.();
 
+// When the reader of the output goes away (`testingterm run … | head -1`), stop quietly like other Unix tools: write
+// nothing more, let the terminals this process started close and write their artifacts, then exit 141 (128 + SIGPIPE).
+let readerGone = false;
+const onOutputError = (error: NodeJS.ErrnoException) => {
+  if (error.code !== "EPIPE") throw error;
+  if (readerGone) return;
+  readerGone = true;
+  const discard = (() => true) as typeof process.stdout.write;
+  process.stdout.write = discard;
+  process.stderr.write = discard;
+  void import("../engine.ts")
+    .then(({ endEngines }) => endEngines())
+    .finally(() => process.exit(141));
+};
+process.stdout.on("error", onOutputError);
+process.stderr.on("error", onOutputError);
+
 const argv = process.argv.slice(2);
 const command = argv[0];
 

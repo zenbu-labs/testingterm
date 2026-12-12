@@ -470,6 +470,61 @@ test("run gives each file the process.argv node would: its own path, then the ar
   assert.match(inline[0], /^\["[^"]*eval-\d+\.mjs","a"\]$/);
 });
 
+// Reads the first chunk of the CLI's stdout and then closes it, the way `| head -1` does.
+async function readFirstChunkThenClose(...args) {
+  const child = spawn(process.execPath, [cli, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+  const [first] = await once(child.stdout, "data");
+  child.stdout.destroy();
+  const [code] = await once(child, "close");
+  return { first: String(first), stderr, code };
+}
+
+test("output piped into a reader that goes away ends quietly with status 141, after run's terminals have written their videos", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-pipe-"));
+  try {
+    const file = path.join(dir, "slow.test.mjs");
+    fs.writeFileSync(
+      file,
+      `import { test } from "testingterm";
+test("one", async ({ launch }) => {
+  await launch(["echo", "one"]).waitForText("one");
+});
+test("two", async ({ launch }) => {
+  const t = launch(["sh", "-c", "echo two; sleep 5"]);
+  await t.waitForText("two");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  console.log("two is still recording");
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+});
+`,
+    );
+    const out = path.join(dir, "out");
+    const run = await readFirstChunkThenClose("run", "--workers", "1", "--video", "on", "--out", out, file);
+    assert.match(run.first, /✓ .*slow\.test\.mjs › one/);
+    assert.equal(run.stderr, "");
+    assert.equal(run.code, 141);
+    // "two" was recording when its console.log found the reader gone; its video is finished by the time run exits.
+    for (const name of ["one", "two"]) {
+      const [video] = fs.globSync(path.join(out, "**", `*-${name}`, "*.mp4"));
+      assert.ok(mp4(video).samples > 0, name);
+    }
+
+    const id = tt("new", "--size", "250x30", "--", "sh", "-c", "seq -f '%0240g' 1 4000; echo finished").split("\n")[0].trim();
+    try {
+      tt("wait", "--id", id, "--text", "finished");
+      const scrollback = await readFirstChunkThenClose("scrollback", "--id", id);
+      assert.equal(scrollback.stderr, "");
+      assert.equal(scrollback.code, 141);
+    } finally {
+      tt("close", "--id", id);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("run -e evaluates inline code", () => {
   const output = tt("run", "-e", 'const t = launch("echo inline"); await expect(t).toHaveText("inline"); await t.screenshot();');
   assert.match(output, /1 passed/);

@@ -21,7 +21,7 @@ Paths are relative to `packages/testingterm/`. Public exports: `src/index.ts`. E
 | `src/engine.ts` | the JSON-lines protocol to the Rust engine (stdio for scripts, a unix socket for the CLI) |
 | `src/paths.ts`, `src/engine-fetch.ts` | where the engine binary is found; when an install lacks it, the download from the npm registry into `<state dir>/engines/<version>/<target>/` |
 | `src/instances.ts` | the records of running terminals (`<state dir>/instances/<id>.json`) and their sockets; a `testingterm new` engine's stderr goes to `<state dir>/logs/<id>.log`, which a clean `close` deletes and `new` prunes a day after its terminal was found gone (`forgetInstance` restarts the log's day) |
-| `src/cli/` | the `testingterm` CLI; `help.ts` holds every command's help text; `new` stops an engine that never says it is listening |
+| `src/cli/` | the `testingterm` CLI; `help.ts` holds every command's help text; `main.ts` exits quietly with 141 on EPIPE from stdout or stderr, after `endEngines()` (src/engine.ts) has closed the script terminals and their artifacts are written; `new` stops an engine that never says it is listening |
 | `../../engine/crates/core/src/engine.rs` | the engine: requests, waits, input queue, screenshots, recording, profiles |
 | `../../engine/crates/core/src/resume.rs` | OSC 7577 program resume: the token, report checks (with its own SHA-256), the record and report log |
 | `../../engine/crates/core/src/raster.rs` | the CPU renderer used for screenshots, videos and the headed window |

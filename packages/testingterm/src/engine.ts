@@ -122,9 +122,25 @@ export class Connection {
 const STDERR_KEPT = 64 * 1024;
 
 const live = new Set<ChildProcess>();
+let ending = false;
 process.once("exit", () => {
   for (const child of live) child.stdin?.end();
 });
+
+// Closes every engine this process started and waits until they have written their videos and profiles, as when
+// their terminals close. No engine starts after this.
+export async function endEngines(timeoutMs = 10_000): Promise<void> {
+  ending = true;
+  const exits = [...live].map((child) => {
+    child.ref();
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.stdin?.end();
+    return exited;
+  });
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([Promise.all(exits), new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs)))]);
+  clearTimeout(timer);
+}
 
 export interface Engine {
   connection: Connection;
@@ -132,6 +148,8 @@ export interface Engine {
 }
 
 export function startEngine(config: EngineConfig): Engine {
+  // fixme: placeholder copy
+  if (ending) throw new EngineError("testingterm is shutting down");
   const child = spawn(engineBinary(config.headed), ["--config", JSON.stringify(config)], {
     stdio: ["pipe", "pipe", "pipe"],
     env: process.env,

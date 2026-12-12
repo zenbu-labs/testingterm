@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.39
+
+- The CLI no longer crashes with an `EPIPE` stack trace when its output is piped into something that stops reading early, like `testingterm run tests/ | head -1` or `testingterm scrollback | grep -m 1 error`. When the reader goes away, every command now stops quietly with exit status 141 (128 + SIGPIPE, what a shell reports for other Unix tools), and nothing is written to stderr. `run` then closes the terminals its tests started (no new ones start) and waits for them to write their videos and profiles before it exits, so a recording in progress is a playable MP4.
+
 ## 0.0.38
 
 - `testingterm close` deletes the terminal's engine log (`<state dir>/logs/<id>.log`). Before, every `testingterm new` left a log behind for good, so agents that start and close terminals in a loop filled the state folder. A terminal that crashed, was killed, or didn't answer `close` keeps its log so you can still see why it stopped; `testingterm new` deletes such a log a day after the terminal was found gone, once the folder holds more than 16 logs.

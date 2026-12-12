@@ -6,6 +6,8 @@ description: Every testingterm command.
 
 `testingterm --help` lists the commands and `testingterm <command> --help` explains one. Commands that act on a terminal take `--id <id>` when more than one is running.
 
+Every command can be piped into a reader that stops early, like `head` or `grep -m 1`. When the reader goes away, testingterm stops quietly with exit status 141 (128 + SIGPIPE, like other Unix tools). `run` closes the terminals its tests started (no new ones start) and waits for them to write their videos and profiles before it exits.
+
 ## Running scripts
 
 | Command | Description |
