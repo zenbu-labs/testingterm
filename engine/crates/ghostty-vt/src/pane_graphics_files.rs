@@ -77,7 +77,7 @@ struct Reservation {
 impl Reservation {
     fn acquire(budget: &Arc<Mutex<NativeBudget>>, len: usize) -> io::Result<Self> {
         let mut state = budget.lock().unwrap_or_else(|err| err.into_inner());
-        if state.objects >= 64 || len > 64 * 1024 * 1024 - state.bytes {
+        if state.objects >= NATIVE_BUDGET_OBJECTS || len > NATIVE_BUDGET_BYTES - state.bytes {
             return Err(io::Error::other("native snapshot budget exhausted"));
         }
         state.objects += 1;
@@ -98,6 +98,8 @@ impl Drop for Reservation {
 }
 
 const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
+const NATIVE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+const NATIVE_BUDGET_OBJECTS: usize = 64;
 
 #[derive(Debug)]
 struct Lease {
@@ -192,7 +194,8 @@ impl FileStore {
         if data.len() > MAX_EXPORT_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "decoded export exceeds 16 MiB",
+                // fixme: placeholder copy
+                "decoded export exceeds 256 MiB",
             ));
         }
         let reservation = self
@@ -636,17 +639,19 @@ mod tests {
         let other = FileStore::native_sources();
         let budget = store.native_budget.as_ref().unwrap();
         let mut holds = Vec::new();
-        for _ in 0..64 {
+        for _ in 0..NATIVE_BUDGET_OBJECTS {
             holds.push(Reservation::acquire(budget, 4).unwrap());
         }
         assert!(Reservation::acquire(budget, 4).is_err());
         assert!(Reservation::acquire(other.native_budget.as_ref().unwrap(), 4).is_ok());
         holds.clear();
         for _ in 0..4 {
-            holds.push(Reservation::acquire(budget, MAX_EXPORT_BYTES).unwrap());
+            holds.push(Reservation::acquire(budget, NATIVE_BUDGET_BYTES / 4).unwrap());
         }
         assert!(Reservation::acquire(budget, 4).is_err());
         holds.clear();
+        assert!(Reservation::acquire(budget, NATIVE_BUDGET_BYTES + 4).is_err());
+        assert_eq!(budget.lock().unwrap().bytes, 0);
         // Exercise the exact OwnedExport lifetime independently of FS reflink support.
         let export = store.export(&[1, 2, 3, 4]).unwrap();
         let first = Arc::new(export);
