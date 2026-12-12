@@ -1,11 +1,13 @@
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
 use crate::config::Config;
 use crate::events::{Event, Sender};
+use crate::usage::{self, Reading};
 
 pub type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
@@ -23,19 +25,49 @@ pub struct Pty {
 pub struct Program {
     pid: Option<u32>,
     reaped: Arc<AtomicBool>,
+    last: Arc<Mutex<Option<LastReading>>>,
+}
+
+// The program's usage read after it exited and before it was reaped, when its counters are final.
+#[derive(Clone, Copy)]
+pub struct LastReading {
+    pub at: Instant,
+    pub clock: u64,
+    pub reading: Reading,
 }
 
 impl Program {
     pub fn new(pid: Option<u32>) -> Program {
-        Program { pid, reaped: Arc::new(AtomicBool::new(false)) }
+        Program { pid, reaped: Arc::new(AtomicBool::new(false)), last: Arc::new(Mutex::new(None)) }
+    }
+
+    // Blocks until the program exits, leaving it unreaped so its usage can still be read.
+    pub(crate) fn read_at_exit(&self) {
+        let Some(pid) = self.pid else { return };
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) } == 0 {
+                break;
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return;
+            }
+        }
+        let reading = usage::read(pid, 0);
+        let clock = usage::clock();
+        *self.last.lock().unwrap() = reading.map(|reading| LastReading { at: Instant::now(), clock, reading });
+    }
+
+    pub fn last_reading(&self) -> Option<LastReading> {
+        *self.last.lock().unwrap()
     }
 
     pub fn live_pid(&self) -> Option<u32> {
         self.pid.filter(|_| !self.reaped.load(Ordering::SeqCst))
     }
 
-    pub fn has_pid(&self) -> bool {
-        self.pid.is_some()
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     pub fn set_reaped(&self) {
@@ -170,6 +202,7 @@ impl Pty {
         std::thread::Builder::new()
             .name("pty-wait".into())
             .spawn(move || {
+                reaped.read_at_exit();
                 let status = child.wait();
                 reaped.set_reaped();
                 let (code, signal) = match status {

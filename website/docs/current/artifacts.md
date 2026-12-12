@@ -77,7 +77,7 @@ A profile is a Chrome trace you can open at [ui.perfetto.dev](https://ui.perfett
 
 - every action and wait, with how long waits took
 - each chunk of program output and its size
-- the CPU and memory of the program's whole process tree (the process testingterm started and everything it started), read every 50ms and when the profile starts and stops, so the totals cover the whole profile
+- the CPU and memory of the program's whole process tree (the process testingterm started and everything it started), read every 50ms, when the profile starts and stops, and when the program exits, so the totals cover the whole profile
 - screenshot and video frame render times
 
 Useful for questions like "how long until the first frame?" or "does this keypress cause a burst of output?".

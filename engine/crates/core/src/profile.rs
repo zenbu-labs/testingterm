@@ -22,8 +22,21 @@ pub struct Profile {
     last_sample: Option<Instant>,
     measured: Option<u64>,
     tracker: Tracker,
+    tree_rss: u64,
+    program_rss: u64,
     stats: Stats,
     output_bytes: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Point {
+    // Capped at what the CPUs could do in the interval. The stop and the exit aren't, so a whole 10ms Linux CPU tick that
+    // lands in a short last interval still counts.
+    Sample,
+    Stop,
+    // Read after the program exited, when its memory is gone (Linux reads 0): the interval up to it held what the last
+    // reading saw.
+    Exit,
 }
 
 #[derive(Default)]
@@ -85,6 +98,8 @@ impl Profile {
             last_sample: None,
             measured: None,
             tracker: Tracker::default(),
+            tree_rss: 0,
+            program_rss: 0,
             stats: Stats::default(),
             output_bytes: 0,
         };
@@ -93,9 +108,9 @@ impl Profile {
         }
         profile.events.push(json!({ "ph": "M", "name": "process_name", "pid": 1, "args": { "name": "testingterm" } }));
         if exited {
-            profile.program_exited();
+            profile.mark_exited(None);
         } else {
-            profile.measure(Instant::now());
+            profile.measure(Instant::now(), Point::Sample);
         }
         profile
     }
@@ -123,36 +138,64 @@ impl Profile {
     }
 
     pub fn next_sample(&self) -> Option<Instant> {
-        if !self.program.has_pid() || self.exited_at.is_some() {
+        if self.program.pid().is_none() || self.exited_at.is_some() {
             return None;
         }
         Some(self.last_sample.map_or(self.started, |t| t + INTERVAL))
     }
 
-    // The time between the last reading and the exit isn't averaged in; from the exit on, the program uses nothing.
+    // From the exit on, the program uses nothing. Without an exit reading (unreadable, or the program exited before the
+    // profile's first reading), whatever it did after the last reading is left out.
     pub fn program_exited(&mut self) {
-        if !self.program.has_pid() || self.exited_at.is_some() {
+        if self.program.pid().is_none() || self.exited_at.is_some() {
             return;
         }
-        self.exited_at = Some(usage::clock());
-        let ts = self.us(Instant::now());
-        self.events.push(json!({ "ph": "C", "name": "program", "pid": 1, "tid": 4, "ts": ts, "args": { "rss_mb": 0.0, "cpu_percent": 0.0 } }));
+        // A reading at or before the last sample adds nothing; one from before the profile started isn't the profile's.
+        let last = self.program.last_reading().filter(|last| self.measured.is_some_and(|at| last.clock > at));
+        if let Some(last) = last {
+            self.record(last.at, last.clock, &[last.reading], Point::Exit);
+        }
+        self.mark_exited(last.map(|last| (last.at, last.clock)));
+    }
+
+    fn mark_exited(&mut self, at: Option<(Instant, u64)>) {
+        if self.program.pid().is_none() || self.exited_at.is_some() {
+            return;
+        }
+        let (at, clock) = at.unwrap_or_else(|| (Instant::now(), usage::clock()));
+        self.exited_at = Some(clock);
+        let ts = self.us(at);
+        let idle = json!({ "rss_mb": 0.0, "cpu_percent": 0.0 });
+        self.events.push(json!({ "ph": "C", "name": "program", "pid": 1, "tid": 4, "ts": ts, "args": idle.clone() }));
+        // No more readings come, so every process track ends idle too rather than holding its last value.
+        for name in self.tracks.values() {
+            self.events.push(json!({ "ph": "C", "name": name, "pid": 1, "tid": 4, "ts": ts, "args": idle.clone() }));
+        }
     }
 
     pub fn sample(&mut self, now: Instant) {
         if self.last_sample.is_none_or(|t| now.duration_since(t) >= INTERVAL) {
-            self.measure(now);
+            self.measure(now, Point::Sample);
         }
     }
 
-    fn measure(&mut self, now: Instant) {
-        let Some(pid) = self.program.live_pid() else { return };
+    fn measure(&mut self, now: Instant, point: Point) {
         if self.exited_at.is_some() {
             return;
         }
+        // Once the exit reading is taken, it is the program's last point, even before the engine handles the exit.
+        if self.program.last_reading().is_some() {
+            return self.program_exited();
+        }
+        let Some(pid) = self.program.live_pid() else { return };
         self.last_sample = Some(now);
         let clock = usage::clock();
         let readings: Vec<Reading> = usage::tree(pid).into_iter().filter_map(|(pid, parent)| usage::read(pid, parent)).collect();
+        self.record(now, clock, &readings, point);
+    }
+
+    fn record(&mut self, now: Instant, clock: u64, readings: &[Reading], point: Point) {
+        let Some(pid) = self.program.pid() else { return };
         // Nothing readable, or the pid was reused before the exit reached us: skip rather than record the gap as idle.
         let Some(root) = readings.first().filter(|r| r.pid == pid).map(|r| r.started) else { return };
         if *self.root_started.get_or_insert(root) != root {
@@ -160,14 +203,19 @@ impl Profile {
         }
         let wall = self.measured.map(|at| clock.saturating_sub(at) as f64 / 1e9).filter(|wall| *wall > 0.0);
         self.measured = Some(clock);
-        let usage = self.tracker.advance(clock, &readings, |r| usage::read(r.pid, r.parent).is_some_and(|now| now.started == r.started)).zip(wall);
+        let usage = self.tracker.advance(clock, readings, |r| usage::read(r.pid, r.parent).is_some_and(|now| now.started == r.started)).zip(wall);
         let possible = |wall: f64| (self.cpus * wall * 1e9) as u64;
         let clamp = |mut used: Totals, wall: f64| {
-            used.cpu_ns = used.cpu_ns.min(possible(wall));
+            if point == Point::Sample {
+                used.cpu_ns = used.cpu_ns.min(possible(wall));
+            }
             (used, wall)
         };
         let total = usage.as_ref().map(|(usage, wall)| clamp(usage.tree, *wall));
-        let rss: u64 = readings.iter().map(|r| r.rss).sum();
+        let (tree_rss, program_rss) = (self.tree_rss, self.program_rss);
+        let own_rss = |reading: &Reading| if point == Point::Exit { program_rss } else { reading.rss };
+        let rss: u64 = if point == Point::Exit { tree_rss } else { readings.iter().map(|r| r.rss).sum() };
+        (self.tree_rss, self.program_rss) = (rss, own_rss(&readings[0]));
         self.stats.samples += 1;
         self.stats.rss_sum += rss;
         self.stats.rss_max = self.stats.rss_max.max(rss);
@@ -178,7 +226,10 @@ impl Profile {
         }
         let ts = self.us(now);
         self.events.push(json!({ "ph": "C", "name": "program", "pid": 1, "tid": 4, "ts": ts, "args": counter_args(rss, total) }));
-        self.tracks.retain(|(pid, started), _| readings.iter().any(|r| r.pid == *pid && r.started == *started));
+        // The exit reading has only the program; the other tracks stay so the exit can end them.
+        if point != Point::Exit {
+            self.tracks.retain(|(pid, started), _| readings.iter().any(|r| r.pid == *pid && r.started == *started));
+        }
         // Processes that already have a track keep it before new ones get one, so the set doesn't flicker at the cap.
         let mut shown: Vec<usize> = (0..readings.len()).filter(|i| self.tracks.contains_key(&(readings[*i].pid, readings[*i].started))).collect();
         for (index, reading) in readings.iter().enumerate() {
@@ -195,7 +246,7 @@ impl Profile {
         for index in shown {
             let reading = &readings[index];
             let name = self.tracks[&(reading.pid, reading.started)].clone();
-            let args = counter_args(reading.rss, usage.as_ref().map(|(usage, wall)| clamp(usage.own[index], *wall)));
+            let args = counter_args(own_rss(reading), usage.as_ref().map(|(usage, wall)| clamp(usage.own[index], *wall)));
             self.events.push(json!({ "ph": "C", "name": name, "pid": 1, "tid": 4, "ts": ts, "args": args }));
         }
     }
@@ -219,7 +270,7 @@ impl Profile {
 
     pub fn finish(mut self, mut summary: Value) -> Result<(String, Value), String> {
         // Without a reading at the stop, whatever ran since the last periodic sample would be missing from the totals.
-        self.measure(Instant::now());
+        self.measure(Instant::now(), Point::Stop);
         if let Some(exited) = self.exited_at {
             self.stats.wall += usage::clock().saturating_sub(exited) as f64 / 1e9;
         }
@@ -240,7 +291,7 @@ impl Profile {
                     "actions": "Input sent to the program (keys, typing, mouse) and waits, with how long each wait took.",
                     "program output": "Each chunk of bytes the program wrote to the terminal.",
                     "rendering": "Screenshots and video frames testingterm rendered, with render time.",
-                    "process": "The program track sums the program's whole process tree (the process testingterm started and all its descendants), read every 50ms and when the profile starts and stops: cpu_percent, rss_mb, including children reaped between samples, and on macOS interrupt_wakeups_per_s, pkg_idle_wakeups_per_s and, on Apple silicon, energy_mw (milliwatts). Tracks named like \"node (pid 123)\" show each process's own usage, without the children it reaped, for up to 32 processes."
+                    "process": "The program track sums the program's whole process tree (the process testingterm started and all its descendants), read every 50ms, when the profile starts and stops, and when the program exits: cpu_percent, rss_mb, including children reaped between samples, and on macOS interrupt_wakeups_per_s, pkg_idle_wakeups_per_s and, on Apple silicon, energy_mw (milliwatts). Tracks named like \"node (pid 123)\" show each process's own usage, without the children it reaped, for up to 32 processes."
                 }
             }
         });
@@ -295,6 +346,93 @@ mod tests {
         let program = &summary["program"];
         assert_eq!(program["samples"], 2);
         assert!(program["cpu_percent"].as_f64().unwrap() > 10.0, "{program}");
+    }
+
+    // A shell that spins its CPU, the CPU it used before the profile started, and a profile of it.
+    fn spinner() -> (u32, u64, Program, Profile) {
+        let child = std::process::Command::new("sh").args(["-c", "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done"]).spawn().unwrap();
+        // Started once the shell has loaded, so the first reading shows its memory.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while usage::read(child.id(), 0).is_none_or(|r| r.rss < 256 * 1024) && Instant::now() < deadline {}
+        let program = Program::new(Some(child.id()));
+        let before = usage::read(child.id(), 0).unwrap().own.cpu_ns;
+        let profile = Profile::start("/dev/null", program.clone(), false);
+        (child.id(), before, program, profile)
+    }
+
+    #[test]
+    fn a_program_that_exits_between_samples_is_counted_up_to_its_exit() {
+        let (pid, before, program, mut profile) = spinner();
+        program.read_at_exit();
+        profile.program_exited();
+        let mut status = 0;
+        let mut rusage: libc::rusage = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::wait4(pid as i32, &mut status, 0, &mut rusage) }, pid as i32);
+        let nanos = |t: libc::timeval| t.tv_sec as u64 * 1_000_000_000 + t.tv_usec as u64 * 1_000;
+        let truth = nanos(rusage.ru_utime) + nanos(rusage.ru_stime) - before;
+        let counted = profile.stats.used.cpu_ns;
+        // Linux counts CPU in 10ms ticks; wait4 doesn't.
+        let slack = if cfg!(target_os = "linux") { 12_000_000 } else { 2_000_000 };
+        assert!(truth > 20_000_000, "the child only used {truth}ns");
+        assert!(counted + slack >= truth && counted <= truth + slack, "counted {counted}ns, wait4 says {truth}ns");
+        assert_eq!(profile.stats.samples, 2);
+        let program = program_events(&profile);
+        assert!(program[0]["rss_mb"].as_f64().unwrap() > 0.0);
+        assert_eq!(program[1]["rss_mb"], program[0]["rss_mb"], "the interval up to the exit holds the last sample's memory");
+        assert_eq!(program[2]["rss_mb"], 0.0);
+    }
+
+    #[test]
+    fn a_profile_stopped_before_the_exit_is_handled_ends_at_the_exit_reading() {
+        let (pid, _, program, profile) = spinner();
+        program.read_at_exit();
+        let (_, summary) = profile.finish(json!({})).unwrap();
+        unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), 0) };
+        let program = &summary["program"];
+        assert_eq!(program["samples"], 2);
+        assert!(program["cpu_percent"].as_f64().unwrap() > 10.0 && program["rss_mb"].as_f64().unwrap() > 0.0, "{program}");
+    }
+
+    #[test]
+    fn a_sample_after_the_exit_reading_ends_the_program_there() {
+        let (pid, _, program, mut profile) = spinner();
+        program.read_at_exit();
+        // Not reaped yet, so the program could still be read, but the exit reading is final.
+        profile.sample(Instant::now() + Duration::from_millis(60));
+        unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), 0) };
+        assert_eq!((profile.stats.samples, profile.next_sample()), (2, None));
+        let tracks: Vec<&Value> = profile.events.iter().filter(|e| e["ph"] == "C" && e["name"] != "program").collect();
+        assert_eq!(tracks.last().unwrap()["args"], json!({ "rss_mb": 0.0, "cpu_percent": 0.0 }));
+    }
+
+    #[test]
+    fn the_exit_ends_every_process_track() {
+        let pid = i32::MAX as u32;
+        let process = |pid: u32, parent: u32| Reading { pid, parent, started: 1, rss: 1 << 20, ..Reading::default() };
+        let mut profile = Profile::start("/dev/null", Program::new(Some(pid)), false);
+        profile.record(Instant::now(), 1_000_000_000, &[process(pid, 0), process(pid - 1, pid)], Point::Sample);
+        profile.record(Instant::now(), 1_010_000_000, &[process(pid, 0)], Point::Exit);
+        profile.mark_exited(None);
+        let last = |name: &str| profile.events.iter().rfind(|e| e["ph"] == "C" && e["name"].as_str().is_some_and(|n| n.ends_with(name))).unwrap()["args"].clone();
+        for name in [format!("(pid {pid})"), format!("(pid {})", pid - 1)] {
+            assert_eq!(last(&name), json!({ "rss_mb": 0.0, "cpu_percent": 0.0 }), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_periodic_samples_cap_cpu_at_what_the_cpus_could_do() {
+        let pid = i32::MAX as u32;
+        let root = |cpu_ns: u64| Reading { pid, started: 1, rss: 1 << 20, own: Totals { cpu_ns, ..Totals::default() }, ..Reading::default() };
+        let at = Instant::now();
+        let ms = |n: u64| n * 1_000_000;
+        for (point, counted) in [(Point::Sample, ms(4)), (Point::Stop, ms(10)), (Point::Exit, ms(10))] {
+            let mut profile = Profile::start("/dev/null", Program::new(Some(pid)), false);
+            profile.cpus = 1.0;
+            profile.record(at, ms(1_000), &[root(0)], Point::Sample);
+            // Linux counts CPU in 10ms ticks, so a reading 4ms after the last can show a whole tick.
+            profile.record(at + Duration::from_millis(4), ms(1_004), &[root(ms(10))], point);
+            assert_eq!(profile.stats.used.cpu_ns, counted);
+        }
     }
 
     #[test]
