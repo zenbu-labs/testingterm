@@ -7,6 +7,7 @@ use crate::pty::Program;
 use crate::usage::{self, Reading, Totals, Tracker};
 
 const MAX_PROCESS_SERIES: usize = 32;
+const INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 pub struct Profile {
     pub path: String,
@@ -70,7 +71,7 @@ fn now_epoch_ms() -> f64 {
 }
 
 impl Profile {
-    pub fn start(path: &str, program: Program) -> Profile {
+    pub fn start(path: &str, program: Program, exited: bool) -> Profile {
         let mut profile = Profile {
             path: path.to_string(),
             started: Instant::now(),
@@ -91,6 +92,11 @@ impl Profile {
             profile.events.push(json!({ "ph": "M", "name": "thread_name", "pid": 1, "tid": tid, "args": { "name": name } }));
         }
         profile.events.push(json!({ "ph": "M", "name": "process_name", "pid": 1, "args": { "name": "testingterm" } }));
+        if exited {
+            profile.program_exited();
+        } else {
+            profile.measure(Instant::now());
+        }
         profile
     }
 
@@ -120,7 +126,7 @@ impl Profile {
         if !self.program.has_pid() || self.exited_at.is_some() {
             return None;
         }
-        Some(self.last_sample.map_or(self.started, |t| t + std::time::Duration::from_millis(50)))
+        Some(self.last_sample.map_or(self.started, |t| t + INTERVAL))
     }
 
     // The time between the last reading and the exit isn't averaged in; from the exit on, the program uses nothing.
@@ -134,8 +140,14 @@ impl Profile {
     }
 
     pub fn sample(&mut self, now: Instant) {
+        if self.last_sample.is_none_or(|t| now.duration_since(t) >= INTERVAL) {
+            self.measure(now);
+        }
+    }
+
+    fn measure(&mut self, now: Instant) {
         let Some(pid) = self.program.live_pid() else { return };
-        if self.exited_at.is_some() || self.last_sample.is_some_and(|t| now.duration_since(t).as_millis() < 50) {
+        if self.exited_at.is_some() {
             return;
         }
         self.last_sample = Some(now);
@@ -206,6 +218,8 @@ impl Profile {
     }
 
     pub fn finish(mut self, mut summary: Value) -> Result<(String, Value), String> {
+        // Without a reading at the stop, whatever ran since the last periodic sample would be missing from the totals.
+        self.measure(Instant::now());
         if let Some(exited) = self.exited_at {
             self.stats.wall += usage::clock().saturating_sub(exited) as f64 / 1e9;
         }
@@ -226,7 +240,7 @@ impl Profile {
                     "actions": "Input sent to the program (keys, typing, mouse) and waits, with how long each wait took.",
                     "program output": "Each chunk of bytes the program wrote to the terminal.",
                     "rendering": "Screenshots and video frames testingterm rendered, with render time.",
-                    "process": "The program track sums the program's whole process tree (the process testingterm started and all its descendants), sampled every 50ms: cpu_percent, rss_mb, including children reaped between samples, and on macOS interrupt_wakeups_per_s, pkg_idle_wakeups_per_s and, on Apple silicon, energy_mw (milliwatts). Tracks named like \"node (pid 123)\" show each process's own usage, without the children it reaped, for up to 32 processes."
+                    "process": "The program track sums the program's whole process tree (the process testingterm started and all its descendants), read every 50ms and when the profile starts and stops: cpu_percent, rss_mb, including children reaped between samples, and on macOS interrupt_wakeups_per_s, pkg_idle_wakeups_per_s and, on Apple silicon, energy_mw (milliwatts). Tracks named like \"node (pid 123)\" show each process's own usage, without the children it reaped, for up to 32 processes."
                 }
             }
         });
@@ -250,9 +264,8 @@ mod tests {
 
     #[test]
     fn after_the_exit_one_zero_sample_is_written_and_the_time_counts_as_idle() {
-        let mut profile = Profile::start("/dev/null", Program::new(Some(std::process::id())));
+        let mut profile = Profile::start("/dev/null", Program::new(Some(std::process::id())), false);
         let start = Instant::now();
-        profile.sample(start);
         std::thread::sleep(Duration::from_millis(60));
         profile.sample(start + Duration::from_millis(60));
         let busy = profile.stats.wall;
@@ -272,10 +285,23 @@ mod tests {
     }
 
     #[test]
+    fn the_profile_reads_the_tree_when_it_starts_and_when_it_stops() {
+        let profile = Profile::start("/dev/null", Program::new(Some(std::process::id())), false);
+        assert_eq!(profile.stats.samples, 1);
+        let cpu = || usage::read(std::process::id(), 0).unwrap().own.cpu_ns;
+        let begin = cpu();
+        while cpu() - begin < 40_000_000 {}
+        let (_, summary) = profile.finish(json!({})).unwrap();
+        let program = &summary["program"];
+        assert_eq!(program["samples"], 2);
+        assert!(program["cpu_percent"].as_f64().unwrap() > 10.0, "{program}");
+    }
+
+    #[test]
     fn a_reaped_program_is_never_sampled_even_before_its_exit_is_handled() {
         let program = Program::new(Some(std::process::id()));
-        let mut profile = Profile::start("/dev/null", program.clone());
         program.set_reaped();
+        let mut profile = Profile::start("/dev/null", program.clone(), false);
         assert_eq!(program.live_pid(), None);
         profile.sample(Instant::now());
         assert_eq!((profile.stats.samples, profile.measured), (0, None));
@@ -283,14 +309,15 @@ mod tests {
 
     #[test]
     fn unreadable_or_reused_program_pids_skip_the_sample() {
-        let mut profile = Profile::start("/dev/null", Program::new(Some(i32::MAX as u32)));
+        let mut profile = Profile::start("/dev/null", Program::new(Some(i32::MAX as u32)), false);
         profile.sample(Instant::now());
         assert_eq!((profile.stats.samples, profile.measured), (0, None));
 
-        let mut profile = Profile::start("/dev/null", Program::new(Some(std::process::id())));
+        let mut profile = Profile::start("/dev/null", Program::new(Some(std::process::id())), false);
+        let measured = profile.measured;
         profile.root_started = Some(1);
-        profile.sample(Instant::now());
-        assert_eq!((profile.stats.samples, profile.measured), (0, None));
-        assert!(program_events(&profile).is_empty());
+        profile.sample(Instant::now() + Duration::from_millis(60));
+        assert_eq!((profile.stats.samples, profile.measured), (1, measured));
+        assert_eq!(program_events(&profile).len(), 1);
     }
 }

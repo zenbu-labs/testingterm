@@ -337,7 +337,7 @@ impl Engine {
             .map_err(|e| e.to_string())?;
         mark("terminal");
         let now = Instant::now();
-        let profile = config.profile.as_deref().map(|path| Profile::start(path, pty.program.clone()));
+        let profile = config.profile.as_deref().map(|path| Profile::start(path, pty.program.clone(), false));
         let mut engine = Engine {
             theme,
             terminal,
@@ -1947,11 +1947,7 @@ impl Engine {
                 }
                 // fixme: placeholder copy
                 let path = text_param(request, "path").ok_or("profile start needs a path")?;
-                let mut profile = Profile::start(&path, self.pty.program.clone());
-                if self.exited_at.is_some() {
-                    profile.program_exited();
-                }
-                self.profile = Some(profile);
+                self.profile = Some(Profile::start(&path, self.pty.program.clone(), self.exited_at.is_some()));
                 Ok(json!({ "path": path }))
             }
             Some("stop") => {
@@ -1986,6 +1982,12 @@ impl Engine {
             .and_then(Resume::record)
             .map(|record| record.pid)
             .filter(|pid| self.pty.pid.is_some_and(|leader| session(leader as i32) > 0 && session(leader as i32) == session(*pid)));
+        // Finished first, so its last reading doesn't take in the program's time while the videos flush.
+        if let Some(profile) = self.profile.take() {
+            if let Ok((path, _)) = profile.finish(json!({})) {
+                summary["profile"] = json!(path);
+            }
+        }
         let mut clips = Vec::new();
         let recordings = std::mem::take(&mut self.recordings);
         let launched: Vec<bool> = recordings.iter().map(|r| r.launch).collect();
@@ -2000,11 +2002,6 @@ impl Engine {
         }
         if !clips.is_empty() {
             summary["recordings"] = json!(clips);
-        }
-        if let Some(profile) = self.profile.take() {
-            if let Ok((path, _)) = profile.finish(json!({})) {
-                summary["profile"] = json!(path);
-            }
         }
         self.pty.kill();
         // A program may save its state on SIGHUP; whatever resumes it must not start until it is done.
