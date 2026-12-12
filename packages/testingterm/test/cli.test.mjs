@@ -101,22 +101,25 @@ test("record start and stop take a file, and several recordings run at once", ()
   const ticker = path.join(import.meta.dirname, "fixtures", "ticker.mjs");
   const id = tt("new", "--record", "--size", "20x3", "--", "node", ticker).split("\n")[0].trim();
   const [fast, slow, open] = ["fast.mp4", "slow.mp4", "open.mp4"].map((name) => path.join(state, name));
+  let closed;
   try {
     tt("wait", "--text", "tick");
     assert.match(tt("record", "start", fast, "--fps", "60"), new RegExp(`recording to ${fast}`));
     tt("record", "start", slow, "--fps", "24");
     assert.match(ttStatus("record", "start", fast).stderr, /already recording to .*fast\.mp4/);
-    assert.match(tt("record", "stop", fast), new RegExp(`^${fast}  \\(\\d+\\.\\ds\\)`));
+    // An encoder that falls behind on a loaded machine drops frames, which stop reports after the duration.
+    assert.match(tt("record", "stop", fast), new RegExp(`^${fast}  \\(\\d+\\.\\ds(, \\d+ frames dropped)?\\)\n$`));
     assert.match(tt("record", "stop"), new RegExp(`^${slow}  `));
     const launchVideo = ttStatus("record", "stop");
     assert.equal(launchVideo.status, 1);
     assert.match(launchVideo.stderr, /the video recorded from launch stops when the terminal closes/);
     tt("record", "start", open);
   } finally {
-    const closed = tt("close", "--id", id);
-    assert.match(closed, new RegExp(`${id}\\.mp4\n${open}\n`));
+    closed = tt("close", "--id", id);
   }
+  assert.match(closed, new RegExp(`${id}\\.mp4\n${open}\n`));
   assert.deepEqual([fast, slow, open].map((file) => mp4(file).timescale), [60, 24, 30]);
+  assert.ok([fast, slow, open].every((file) => mp4(file).samples > 0));
 });
 
 test("--xtversion sets the XTVERSION answer, and an empty one means no answer", () => {
