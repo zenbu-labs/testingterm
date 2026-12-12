@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.36
+
+- Releases ride out a slow npm CDN and brief GitHub or R2 outages without a re-run. The wait for every engine tarball to download before `testingterm` is published is now 30 minutes instead of 15. Uploads to R2 and the `gh release view`/`create`/`upload`/`edit` calls are retried with the same backoff as `npm publish` (up to 8 tries over about 5 minutes) when they fail with a 5xx, a 429 or a dropped connection, and fail at once on anything else. A `gh release view` that fails that way no longer falls through to creating the release, and a GitHub release that is already published but is missing a tarball (or has one half uploaded) gets it uploaded. Provenance, permissions and credentials are unchanged.
+
 ## 0.0.35
 
 - `testingterm run file -- args` gives the file its arguments the way `node file args` does: inside the file, `process.argv` is `[node, <the file's absolute path>, ...args]`. `run` used to leave the CLI's own `process.argv` in place (`[node, <testingterm's main.js>, "run", "file", "--", ...args]`), so a script that read `process.argv.slice(2)` got `"run"` and its own path, and could write over itself. Every file run gets the same arguments; testingterm's options never appear in them. When several files run at once, each sees its own path in `process.argv[1]` while its own code runs, tests and callbacks included, and in its own `import { argv } from "node:process"`. A file given through a symlink sees the symlink's path, as with `node`. With `-e`, `process.argv[1]` is the temporary file holding the code.

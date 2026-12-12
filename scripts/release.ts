@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
+import { realRetryDeps } from "./retry.ts";
 import { dirStore, r2Store, type Store } from "./store.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -39,6 +40,7 @@ const { values } = parseArgs({
     targets: { type: "string" },
     build: { type: "boolean", default: true },
     force: { type: "boolean", default: false },
+    "delay-scale": { type: "string", default: "1" },
   },
   allowNegative: true,
 });
@@ -163,7 +165,7 @@ export async function release() {
   const manifest = JSON.parse(fs.readFileSync(path.join(PACKAGE, "package.json"), "utf8")) as { version: string };
   const version = manifest.version;
   const channel = values.channel ?? (version.includes("-") ? "alpha" : "stable");
-  const store = values.to === "r2" ? r2Store() : dirStore(path.resolve(values.to!));
+  const store = values.to === "r2" ? r2Store(realRetryDeps("release", Number(values["delay-scale"]))) : dirStore(path.resolve(values.to!));
   const base = (values.base ?? (values.to === "r2" ? "https://testingterm.com/install" : "http://127.0.0.1:4790")).replace(/\/$/, "");
   const record = `v1/builds/${version}.json`;
   const done = !values.force && (await store.get(record));
