@@ -164,9 +164,10 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 - Profiles: `{ profile: true }`, `--profile`, or `testingterm profile
   start|stop` record output timing, CPU and memory, frames and every action.
   CPU and memory cover the program's whole process tree, with a track per
-  process; on macOS they add wakeups/s (and energy in mW on Apple silicon),
-  the numbers to watch for idle energy use. `metadata.summary.program` has
-  the averages. Open them at https://ui.perfetto.dev.
+  process, read every 50ms and when the profile starts and stops; on macOS
+  they add wakeups/s (and energy in mW on Apple silicon), the numbers to
+  watch for idle energy use. `metadata.summary.program` has the averages.
+  Open them at https://ui.perfetto.dev.
 - Your own profiler (`sample`, `perf`): take the pid from
   `(await term.info()).programPid` or `await term.processes()` (`testingterm
   processes`), never `ps`/`pgrep` by name, which can pick another test's process.

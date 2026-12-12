@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.37
+
+- A profile reads the program's process tree when it stops, so its CPU, wakeups and energy run right up to the stop. Before, `stopProfile()`, `testingterm profile stop` and the profile written on close left out whatever ran after the last 50ms sample: a burst shorter than one sample right before the stop counted as no CPU at all. The reading at the stop is the last point on the `program` track and on each process's track. A profile started at launch (`profile: true`, `--profile`) also takes its first reading as the program starts instead of after the engine's first pass over its output, so the program's startup counts.
+
 ## 0.0.36
 
 - Releases ride out a slow npm CDN and brief GitHub or R2 outages without a re-run. The wait for every engine tarball to download before `testingterm` is published is now 30 minutes instead of 15. Uploads to R2 and the `gh release view`/`create`/`upload`/`edit` calls are retried with the same backoff as `npm publish` (up to 8 tries over about 5 minutes) when they fail with a 5xx, a 429 or a dropped connection, and fail at once on anything else. A `gh release view` that fails that way no longer falls through to creating the release, and a GitHub release that is already published but is missing a tarball (or has one half uploaded) gets it uploaded. Provenance, permissions and credentials are unchanged.

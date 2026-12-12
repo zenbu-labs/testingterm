@@ -402,8 +402,6 @@ test("a profile counts short-lived children that were reaped between samples", a
   await term.startProfile();
   await term.press("Enter");
   await term.waitForText("reaped", { timeout: 60000 });
-  // Lets a sample land after the last child was reaped; the tree is idle meanwhile, so the wait adds no CPU.
-  await new Promise((resolve) => setTimeout(resolve, 500));
   const trace = JSON.parse(fs.readFileSync(await term.stopProfile(), "utf8"));
   const screen = await term.text();
   await term.close();
@@ -416,6 +414,28 @@ test("a profile counts short-lived children that were reaped between samples", a
   const program = trace.traceEvents.filter((e) => e.ph === "C" && e.name === "program");
   const measured = sum(program.slice(1).map((e, i) => ((e.args.cpu_percent ?? 0) / 100) * ((e.ts - program[i].ts) / 1e6)));
   assert.ok(truth > 0.05 && Math.abs(measured - truth) <= truth * 0.1 + 0.03, `measured ${measured}s, the shell's times say ${truth}s`);
+});
+
+test("a profile counts work that ends just before stopProfile()", async () => {
+  const term = launch(["node", path.join(fixtures, "spin.mjs"), "30"], { artifacts: out });
+  await term.waitForText("ready");
+  await term.startProfile();
+  await term.press("Enter");
+  await term.waitForText(/used \d+us/);
+  const trace = JSON.parse(fs.readFileSync(await term.stopProfile(), "utf8"));
+  const truth = Number((await term.text()).match(/used (\d+)us/)[1]) / 1e6;
+  await term.close();
+  const used = (name) => {
+    const samples = trace.traceEvents.filter((e) => e.ph === "C" && e.name === name);
+    return samples.slice(1).reduce((sum, e, i) => sum + ((e.args.cpu_percent ?? 0) / 100) * ((e.ts - samples[i].ts) / 1e6), 0);
+  };
+  const node = trace.traceEvents.find((e) => e.ph === "C" && e.name.startsWith("node (pid")).name;
+  const measured = used("program");
+  // The spin is shorter than one 50ms sampling interval, so it only counts if the profile reads the tree when it stops.
+  // Linux counts CPU in 10ms ticks, and the profile also sees node reading the key and printing.
+  const tick = process.platform === "linux" ? 0.012 : 0.002;
+  assert.ok(measured >= truth * 0.95 - tick && measured <= truth * 1.1 + 0.02, `measured ${measured}s, the program's cpuUsage says ${truth}s`);
+  assert.ok(Math.abs(used(node) - measured) < 0.001, `${node} used ${used(node)}s, the program ${measured}s`);
 });
 
 test("a profile counts the time after the program exited as idle", async () => {
