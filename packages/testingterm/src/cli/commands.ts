@@ -1,11 +1,12 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { connectSocket, engineFailure, readEngineLog, type Connection, type EngineConfig, type Reply } from "../engine.ts";
-import { DESCRIBE_HEADER, connectInstance, describe, findInstance, listInstances, logPath, newId, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
+import { DESCRIBE_HEADER, connectInstance, describe, findInstance, listInstances, forgetInstance, logPath, newId, pruneLogs, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
 import { LOGS_DIR, engineBinary } from "../paths.ts";
 import { resolveCapabilities } from "../capabilities.ts";
 import { lastReport, resumeTarget, type ResumeState } from "../resume.ts";
@@ -25,7 +26,7 @@ async function open(args: Args): Promise<{ record: InstanceRecord; connection: C
   try {
     return { record, connection: await connectInstance(record) };
   } catch {
-    removeInstance(record.id);
+    forgetInstance(record);
     // fixme: placeholder copy
     throw new Error(`terminal ${record.id} is not responding; it was removed from the list`);
   }
@@ -161,6 +162,8 @@ async function newCommand(args: Args): Promise<number> {
   return start(id, name ?? label, config, json);
 }
 
+const START_TIMEOUT_MS = 5000;
+
 async function start(id: string, name: string, config: EngineConfig, json: boolean, extra: Record<string, unknown> = {}): Promise<number> {
   const socket = config.listen!;
   fs.mkdirSync(LOGS_DIR, { recursive: true });
@@ -169,29 +172,34 @@ async function start(id: string, name: string, config: EngineConfig, json: boole
   const child = spawn(engineBinary(config.headed), ["--config", JSON.stringify(config)], { detached: true, stdio: ["ignore", "pipe", log] });
   child.unref();
   fs.closeSync(log);
-  const deadline = Date.now() + 5000;
-  const notStarted = () => {
+  // Pruning overlaps the engine's startup; the start timeout counts from after it.
+  pruneLogs();
+  const deadline = Date.now() + START_TIMEOUT_MS;
+  // The engine runs detached, so one that never came up would outlive this command; stop it before saying why.
+  const notStarted = async (timedOut: boolean) => {
+    await stopEngine(child);
+    removeInstance(id);
     const detail = engineFailure(readEngineLog(logFile), true);
     // fixme: placeholder copy
-    return new Error(`the terminal did not start${detail ? `: ${detail}` : ""}`);
+    return new Error(`the terminal did not start${timedOut ? ` within ${START_TIMEOUT_MS / 1000} seconds` : ""}${detail ? `: ${detail}` : ""}`);
   };
   // The engine writes one line to stdout once its socket is listening, and closes stdout without one if it fails.
   const stdout = child.stdout!;
-  const listening = await Promise.race([
-    new Promise<boolean>((resolve) => {
-      stdout.once("data", () => resolve(true));
-      stdout.once("end", () => resolve(false));
+  const started = await Promise.race([
+    new Promise<"listening" | "closed">((resolve) => {
+      stdout.once("data", () => resolve("listening"));
+      stdout.once("end", () => resolve("closed"));
     }),
-    sleep(5000, false, { ref: false }),
+    sleep(START_TIMEOUT_MS, "timeout" as const, { ref: false }),
   ]);
   stdout.destroy();
-  if (!listening) throw notStarted();
+  if (started !== "listening") throw await notStarted(started === "timeout");
   let programPid: number | null = null;
   let connection: Connection;
   try {
     connection = await connectSocket(socket, logFile);
   } catch {
-    throw notStarted();
+    throw await notStarted(false);
   }
   try {
     // A slow answer only costs the program pid in the instance record, never the start.
@@ -637,6 +645,32 @@ async function scrollCommand(args: Args): Promise<number> {
   return 0;
 }
 
+// The engine leads its own process group (it is spawned detached), so the group signal also reaches helpers it started;
+// the program runs in its own session and gets SIGHUP when the engine's pty closes, as on close.
+async function stopEngine(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.ref();
+  const exited = once(child, "exit").then(() => true, () => false);
+  const signal = (name: NodeJS.Signals) => {
+    try {
+      process.kill(-child.pid!, name);
+    } catch {
+      child.kill(name);
+    }
+  };
+  const within = async (ms: number) => {
+    const timer = new AbortController();
+    const done = await Promise.race([exited, sleep(ms, false, { signal: timer.signal })]);
+    timer.abort();
+    return done;
+  };
+  signal("SIGTERM");
+  if (await within(1000)) return;
+  signal("SIGKILL");
+  await within(1000);
+  child.unref();
+}
+
 async function closeEngine(record: InstanceRecord): Promise<Reply | null> {
   let connection: Connection;
   try {
@@ -645,15 +679,23 @@ async function closeEngine(record: InstanceRecord): Promise<Reply | null> {
     try {
       process.kill(record.pid, "SIGTERM");
     } catch {}
-    removeInstance(record.id);
+    forgetInstance(record);
     return null;
   }
   // A failed close usually means the engine already exited, and its pid may belong to another process by now.
+  let reply: Reply | null = null;
   try {
-    return await connection.request("close").catch(() => null);
+    reply = await connection.request("close").catch(() => null);
+    return reply;
   } finally {
     connection.close();
-    removeInstance(record.id);
+    // A terminal that didn't answer may have crashed, so its log is kept to say why.
+    if (reply) {
+      removeInstance(record.id);
+      fs.rmSync(logPath(record.id), { force: true });
+    } else {
+      forgetInstance(record);
+    }
   }
 }
 
