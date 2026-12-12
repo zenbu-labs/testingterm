@@ -2,10 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { r2 } from "./r2.ts";
+import { realRetryDeps, retry, Transient, type RetryDeps } from "./retry.ts";
 
 export interface Store {
   name: string;
-  has(key: string): Promise<boolean>;
   get(key: string): Promise<Uint8Array | null>;
   put(key: string, body: Uint8Array, options: { contentType: string; cacheControl: string }): Promise<void>;
 }
@@ -13,9 +13,6 @@ export interface Store {
 export function dirStore(dir: string): Store {
   return {
     name: dir,
-    async has(key) {
-      return fs.existsSync(path.join(dir, key));
-    },
     async get(key) {
       const file = path.join(dir, key);
       return fs.existsSync(file) ? fs.readFileSync(file) : null;
@@ -29,21 +26,35 @@ export function dirStore(dir: string): Store {
   };
 }
 
-export function r2Store(): Store {
+export type Send = typeof r2;
+
+async function failure(method: string, key: string, response: Response): Promise<Error> {
+  // fixme: placeholder copy
+  const text = `${method} ${key}: ${response.status} ${await response.text()}`;
+  return response.status >= 500 || response.status === 429 ? new Transient(text) : new Error(text);
+}
+
+export function r2Store(deps: RetryDeps = realRetryDeps("release"), send: Send = r2): Store {
+  const request: Send = (method, key, ...rest) =>
+    send(method, key, ...rest).catch((error: Error) => {
+      // fixme: placeholder copy
+      throw new Error(`${method} ${key}: ${error.message}`, { cause: error.cause ?? error });
+    });
   return {
     name: `r2://${process.env.R2_BUCKET ?? "testingterm-releases"}`,
-    async has(key) {
-      return (await r2("HEAD", key)).ok;
+    get(key) {
+      return retry("R2", async () => {
+        const response = await request("GET", key);
+        if (response.status === 404) return null;
+        if (!response.ok) throw await failure("GET", key, response);
+        return new Uint8Array(await response.arrayBuffer());
+      }, deps);
     },
-    async get(key) {
-      const response = await r2("GET", key);
-      if (response.status === 404) return null;
-      if (!response.ok) throw new Error(`GET ${key}: ${response.status} ${await response.text()}`);
-      return new Uint8Array(await response.arrayBuffer());
-    },
-    async put(key, body, options) {
-      const response = await r2("PUT", key, body, options);
-      if (!response.ok) throw new Error(`PUT ${key}: ${response.status} ${await response.text()}`);
+    put(key, body, options) {
+      return retry("R2", async () => {
+        const response = await request("PUT", key, body, options);
+        if (!response.ok) throw await failure("PUT", key, response);
+      }, deps);
     },
   };
 }

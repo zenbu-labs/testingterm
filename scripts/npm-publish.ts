@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
+import { isTransientText, realRetryDeps, retry, Transient, type RetryDeps } from "./retry.ts";
+
 export type Outcome = "published" | "already-published" | "transient" | "fatal";
 
 export interface Package {
@@ -16,57 +18,47 @@ export interface Registry {
   hasTarball(name: string, version: string): Promise<boolean>;
 }
 
-export interface PublishDeps {
+export interface PublishDeps extends RetryDeps {
   registry: Registry;
   publish(dir: string): Promise<{ code: number; output: string }>;
-  sleep(ms: number): Promise<void>;
-  log(text: string): void;
   now(): number;
 }
 
-export const RETRY_DELAYS_MS = [10_000, 20_000, 40_000, 60_000, 60_000, 60_000, 60_000];
-export const TARBALL_WAIT_MS = 15 * 60_000;
+export const TARBALL_WAIT_MS = 30 * 60_000;
 export const TARBALL_POLL_MS = 15_000;
 
 const ALREADY = /cannot publish over (the )?previously (staged |published )?versions?/i;
-const TRANSIENT = [
-  /TLOG_CREATE_ENTRY_ERROR|CA_CREATE_SIGNING_CERTIFICATE_ERROR/,
-  /^npm error .*\(5\d\d\)/m,
-  /\bE5\d\d\b/,
-  /\b5\d\d (Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out)\b/i,
-  /\b(ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|EPIPE|ENETUNREACH|ESOCKETTIMEDOUT|UND_ERR_[A-Z_]+)\b/,
-  /socket hang up/i,
-];
 
 export function classify(code: number, output: string): Outcome {
   if (code === 0) return "published";
   if (ALREADY.test(output)) return "already-published";
-  if (TRANSIENT.some((pattern) => pattern.test(output))) return "transient";
+  if (isTransientText(output)) return "transient";
   return "fatal";
 }
 
-export async function publishWithRetry(pkg: Package, deps: PublishDeps): Promise<"published" | "already-published"> {
+export function publishWithRetry(pkg: Package, deps: PublishDeps): Promise<"published" | "already-published"> {
   const id = `${pkg.name}@${pkg.version}`;
-  for (let attempt = 0; ; attempt++) {
-    if (await deps.registry.hasVersion(pkg.name, pkg.version)) {
-      deps.log(`${id} is already on the registry; skipping`);
-      return "already-published";
-    }
-    const { code, output } = await deps.publish(pkg.dir);
-    const outcome = classify(code, output);
-    if (outcome === "published") return outcome;
-    if (outcome === "already-published") {
-      deps.log(`${id} was already published or staged by an earlier run (npm answered 409); treating it as published`);
-      return outcome;
-    }
-    // fixme: placeholder copy
-    if (outcome === "fatal") throw new Error(`npm publish ${id} failed with an error that is not transient (exit ${code}); not retrying`);
-    const delay = RETRY_DELAYS_MS[attempt];
-    // fixme: placeholder copy
-    if (delay === undefined) throw new Error(`npm publish ${id} still failed with a transient error after ${attempt + 1} attempts`);
-    deps.log(`${id}: transient publish failure (attempt ${attempt + 1} of ${RETRY_DELAYS_MS.length + 1}); retrying in ${delay / 1000}s`);
-    await deps.sleep(delay);
-  }
+  return retry(
+    `npm publish ${id}`,
+    async () => {
+      if (await deps.registry.hasVersion(pkg.name, pkg.version)) {
+        deps.log(`${id} is already on the registry; skipping`);
+        return "already-published";
+      }
+      const { code, output } = await deps.publish(pkg.dir);
+      const outcome = classify(code, output);
+      if (outcome === "published") return outcome;
+      if (outcome === "already-published") {
+        deps.log(`${id} was already published or staged by an earlier run (npm answered 409); treating it as published`);
+        return outcome;
+      }
+      // fixme: placeholder copy
+      if (outcome === "fatal") throw new Error(`npm publish ${id} failed with an error that is not transient (exit ${code}); not retrying`);
+      // fixme: placeholder copy
+      throw new Transient(`npm publish exited ${code}`);
+    },
+    deps,
+  );
 }
 
 export async function waitForTarballs(packages: Package[], deps: PublishDeps) {
@@ -152,8 +144,7 @@ if (import.meta.main) {
   const deps: PublishDeps = {
     registry: httpRegistry(values.registry!),
     publish: npmPublish,
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms * scale)),
-    log: (text) => process.stderr.write(`npm-publish: ${text}\n`),
+    ...realRetryDeps("npm-publish", scale),
     now: () => Date.now() / scale,
   };
   try {

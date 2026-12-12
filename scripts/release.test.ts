@@ -6,7 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { classify, publishAll, publishWithRetry, RETRY_DELAYS_MS, TARBALL_WAIT_MS, type Package, type PublishDeps } from "./npm-publish.ts";
+import { publishRelease, type GhResult } from "./github-release.ts";
+import { classify, publishAll, publishWithRetry, TARBALL_WAIT_MS, type Package, type PublishDeps } from "./npm-publish.ts";
+import { RETRY_DELAYS_MS, type RetryDeps } from "./retry.ts";
+import { r2Store, type Send } from "./store.ts";
 
 const TLOG = "npm error code TLOG_CREATE_ENTRY_ERROR\nnpm error error creating tlog entry - (500) unexpected result from transparency log\n";
 const STAGED = 'npm error code E409\nnpm error 409 Conflict - PUT https://registry.npmjs.org/@zenbu-labs%2ftestingterm-darwin-arm64 - Cannot publish over previously staged version "0.0.22".\n';
@@ -140,4 +143,121 @@ test("release.ts reuses a version already on the store instead of failing", () =
     else fs.rmSync(packed, { force: true });
     fs.rmSync(store, { recursive: true, force: true });
   }
+});
+
+function clock() {
+  const events: string[] = [];
+  const deps: RetryDeps = {
+    async sleep(ms) {
+      events.push(`sleep ${ms}`);
+    },
+    log() {},
+  };
+  return { deps, events };
+}
+
+function fakeR2(script: Array<number | Error>) {
+  const { deps, events } = clock();
+  const objects = new Map<string, Uint8Array>();
+  const send: Send = async (method, key, body) => {
+    events.push(`${method} ${key}`);
+    const next = script.shift() ?? 200;
+    if (next instanceof Error) throw next;
+    if (next !== 200) return new Response(`<Error>${next}</Error>`, { status: next });
+    if (method === "PUT") objects.set(key, body!);
+    const stored = objects.get(key);
+    if (method !== "PUT" && !stored) return new Response(null, { status: 404 });
+    return new Response(method === "GET" ? (stored as BodyInit) : null, { status: 200 });
+  };
+  return { store: r2Store(deps, send), events, objects };
+}
+
+const OPTIONS = { contentType: "application/json", cacheControl: "no-cache" };
+
+test("an R2 PUT that gets a 5xx or a dropped connection is retried with backoff", async () => {
+  const reset = new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) });
+  const { store, events, objects } = fakeR2([503, reset]);
+  await store.put("v1/stable/latest.json", new Uint8Array([1]), OPTIONS);
+  assert.deepEqual(events, ["PUT v1/stable/latest.json", `sleep ${RETRY_DELAYS_MS[0]}`, "PUT v1/stable/latest.json", `sleep ${RETRY_DELAYS_MS[1]}`, "PUT v1/stable/latest.json"]);
+  assert.deepEqual(objects.get("v1/stable/latest.json"), new Uint8Array([1]));
+});
+
+test("an R2 GET that gets a 5xx is retried instead of failing", async () => {
+  const { store, events } = fakeR2([200, 502]);
+  await store.put("a", new Uint8Array([7]), OPTIONS);
+  assert.deepEqual(await store.get("a"), new Uint8Array([7]));
+  assert.deepEqual(events, ["PUT a", "GET a", `sleep ${RETRY_DELAYS_MS[0]}`, "GET a"]);
+  assert.equal(await store.get("missing"), null);
+});
+
+test("an R2 error that is not transient fails at once", async () => {
+  const { store, events } = fakeR2([403]);
+  await assert.rejects(store.put("a", new Uint8Array([1]), OPTIONS), /PUT a: 403/);
+  assert.deepEqual(events, ["PUT a"]);
+});
+
+test("R2 retries stop after the last backoff step", async () => {
+  const { store, events } = fakeR2(Array.from({ length: 20 }, () => 503));
+  await assert.rejects(store.put("a", new Uint8Array([1]), OPTIONS), new RegExp(`after ${RETRY_DELAYS_MS.length + 1} attempts`));
+  assert.equal(events.filter((e) => e === "PUT a").length, RETRY_DELAYS_MS.length + 1);
+});
+
+const BAD_GATEWAY: GhResult = { code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway (https://api.github.com/repos/zenbu-labs/testingterm/releases/tags/v1.2.3)\n" };
+const NOT_FOUND: GhResult = { code: 1, stdout: "", stderr: "release not found\n" };
+const ok = (stdout = ""): GhResult => ({ code: 0, stdout, stderr: "" });
+const view = (isDraft: boolean, assets: string[] = []) => ok(JSON.stringify({ isDraft, assets: assets.map((name) => ({ name, state: "uploaded" })) }));
+
+function fakeGh(script: GhResult[]) {
+  const { deps, events } = clock();
+  const gh = async (args: string[]) => {
+    events.push(`gh ${args.slice(0, 2).join(" ")}`);
+    return script.shift() ?? ok();
+  };
+  return { deps: { ...deps, gh }, events };
+}
+
+test("a gh release view that fails with a 5xx is retried instead of falling through to create", async () => {
+  const { deps, events } = fakeGh([BAD_GATEWAY, view(true)]);
+  assert.equal(await publishRelease("v1.2.3", ["app.tar.gz"], deps), "published-draft");
+  assert.deepEqual(events, ["gh release view", `sleep ${RETRY_DELAYS_MS[0]}`, "gh release view", "gh release upload", "gh release edit"]);
+});
+
+test("a gh release create that fails with a 5xx after the release landed is not created twice", async () => {
+  const { deps, events } = fakeGh([NOT_FOUND, BAD_GATEWAY, view(false, ["app.tar.gz"])]);
+  assert.equal(await publishRelease("v1.2.3", ["app.tar.gz"], deps), "already-published");
+  assert.deepEqual(events, ["gh release view", "gh release create", `sleep ${RETRY_DELAYS_MS[0]}`, "gh release view"]);
+});
+
+test("a gh call whose connection drops is retried", async () => {
+  const dropped: GhResult = { code: 1, stdout: "", stderr: 'Post "https://api.github.com/graphql": EOF\n' };
+  const refused: GhResult = { code: 1, stdout: "", stderr: 'Post "https://uploads.github.com/repos/zenbu-labs/testingterm/releases/1/assets": dial tcp 140.82.112.6:443: connect: connection refused\n' };
+  const { deps, events } = fakeGh([dropped, NOT_FOUND, refused, view(true)]);
+  assert.equal(await publishRelease("v1.2.3", ["app.tar.gz"], deps), "published-draft");
+  assert.deepEqual(events, ["gh release view", `sleep ${RETRY_DELAYS_MS[0]}`, "gh release view", "gh release create", `sleep ${RETRY_DELAYS_MS[1]}`, "gh release view", "gh release upload", "gh release edit"]);
+});
+
+test("a missing release is created and a published one is left alone", async () => {
+  const created = fakeGh([NOT_FOUND, ok()]);
+  assert.equal(await publishRelease("v1.2.3", ["app.tar.gz"], created.deps), "created");
+  assert.deepEqual(created.events, ["gh release view", "gh release create"]);
+  const published = fakeGh([view(false, ["app.tar.gz"])]);
+  assert.equal(await publishRelease("v1.2.3", ["app.tar.gz"], published.deps), "already-published");
+  assert.deepEqual(published.events, ["gh release view"]);
+});
+
+test("a published release missing an asset, or with one half uploaded, gets it uploaded", async () => {
+  const partial = ok(JSON.stringify({ isDraft: false, assets: [{ name: "a.tar.gz", state: "uploaded" }, { name: "b.tar.gz", state: "starter" }] }));
+  const uploads: string[][] = [];
+  const { deps, events } = fakeGh([partial]);
+  const gh = deps.gh;
+  deps.gh = async (args) => (args[1] === "upload" && uploads.push(args), gh(args));
+  assert.equal(await publishRelease("v1.2.3", ["out/pack/a.tar.gz", "out/pack/b.tar.gz", "out/pack/c.tar.gz"], deps), "already-published");
+  assert.deepEqual(events, ["gh release view", "gh release upload"]);
+  assert.deepEqual(uploads, [["release", "upload", "v1.2.3", "out/pack/b.tar.gz", "out/pack/c.tar.gz", "--clobber"]]);
+});
+
+test("a gh failure that is not transient fails at once", async () => {
+  const { deps, events } = fakeGh([{ code: 1, stdout: "", stderr: "HTTP 403: Resource not accessible by integration\n" }]);
+  await assert.rejects(publishRelease("v1.2.3", ["app.tar.gz"], deps), /gh release view failed \(exit 1\): HTTP 403/);
+  assert.deepEqual(events, ["gh release view"]);
 });
