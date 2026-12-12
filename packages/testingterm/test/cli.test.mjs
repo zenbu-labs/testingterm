@@ -548,6 +548,50 @@ test("a command waiting on an engine that crashes fails with the engine's own er
   }
 });
 
+test("a closed terminal leaves no log, and new deletes day-old logs of terminals that are gone", () => {
+  const own = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-logs-"));
+  const ownEnv = { ...env, TESTINGTERM_STATE_DIR: own };
+  const logs = path.join(own, "logs");
+  fs.mkdirSync(logs);
+  fs.mkdirSync(path.join(own, "instances"));
+  const dayOld = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  for (let i = 0; i < 20; i++) {
+    fs.writeFileSync(path.join(logs, `old${i}.log`), "");
+    fs.utimesSync(path.join(logs, `old${i}.log`), dayOld, dayOld);
+  }
+  fs.writeFileSync(path.join(logs, "fresh.log"), "testingterm-engine: crashed a minute ago\n");
+  fs.writeFileSync(path.join(logs, "live.log"), "");
+  fs.utimesSync(path.join(logs, "live.log"), dayOld, dayOld);
+  fs.writeFileSync(path.join(own, "instances", "live.json"), JSON.stringify({ id: "live", pid: process.pid, owner: "cli" }));
+  fs.writeFileSync(path.join(logs, "dead.log"), "testingterm-engine: crashed after a quiet day\n");
+  fs.utimesSync(path.join(logs, "dead.log"), dayOld, dayOld);
+  fs.writeFileSync(path.join(own, "instances", "dead.json"), JSON.stringify({ id: "dead", pid: 2 ** 31 - 1, owner: "cli" }));
+  const run = (...args) => execFileSync(process.execPath, [cli, ...args], { env: ownEnv, encoding: "utf8" });
+  const id = run("new", "--", "sh", "-c", "echo hi; sleep 100").split("\n")[0].trim();
+  try {
+    assert.ok(fs.existsSync(path.join(logs, `${id}.log`)));
+  } finally {
+    run("close", "--id", id);
+  }
+  // A terminal found gone keeps its log for a day from then, however long ago the log was last written.
+  assert.deepEqual(fs.readdirSync(logs).sort(), ["dead.log", "fresh.log", "live.log"]);
+  assert.ok(Date.now() - fs.statSync(path.join(logs, "dead.log")).mtimeMs < 60_000);
+  assert.deepEqual(fs.readdirSync(path.join(own, "instances")), ["live.json"]);
+  fs.rmSync(own, { recursive: true, force: true });
+});
+
+test("new stops an engine that never says it is listening, and says why it did not start", () => {
+  const pidFile = path.join(state, "silent.pid");
+  const sockets = fs.mkdtempSync(path.join(os.tmpdir(), "tt-sock-"));
+  const silent = { ...env, TESTINGTERM_ENGINE: path.join(import.meta.dirname, "fixtures", "silent-engine.mjs"), TESTINGTERM_SOCKETS_DIR: sockets, PID_OUT: pidFile };
+  const started = spawnSync(process.execPath, [cli, "new", "--", "true"], { env: silent, encoding: "utf8" });
+  assert.equal(started.status, 1);
+  assert.equal(started.stderr, "testingterm new: the terminal did not start within 5 seconds: testingterm-engine: stuck before listening\n");
+  assert.throws(() => process.kill(Number(fs.readFileSync(pidFile, "utf8")), 0), { code: "ESRCH" });
+  assert.deepEqual(fs.readdirSync(sockets), []);
+  fs.rmSync(sockets, { recursive: true, force: true });
+});
+
 test("type --delay holds later input only between its characters, and not at all once stopped", async () => {
   const fixture = path.join(import.meta.dirname, "fixtures", "keytimes.mjs");
   const id = tt("new", "--", "node", fixture).split("\n")[0].trim();

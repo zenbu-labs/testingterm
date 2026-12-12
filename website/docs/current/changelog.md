@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.38
+
+- `testingterm close` deletes the terminal's engine log (`<state dir>/logs/<id>.log`). Before, every `testingterm new` left a log behind for good, so agents that start and close terminals in a loop filled the state folder. A terminal that crashed, was killed, or didn't answer `close` keeps its log so you can still see why it stopped; `testingterm new` deletes such a log a day after the terminal was found gone, once the folder holds more than 16 logs.
+- `testingterm new` stops the engine when it gives up on it. An engine that didn't say it was listening within 5 seconds was left running with nobody to close it, and could still open its socket later. `new` now sends it SIGTERM, then SIGKILL after a second, removes its socket, and fails with `the terminal did not start within 5 seconds: <the engine's last error>`.
+
 ## 0.0.37
 
 - A profile reads the program's process tree when it stops, so its CPU, wakeups and energy run right up to the stop. Before, `stopProfile()`, `testingterm profile stop` and the profile written on close left out whatever ran after the last 50ms sample: a burst shorter than one sample right before the stop counted as no CPU at all. The reading at the stop is the last point on the `program` track and on each process's track. A profile started at launch (`profile: true`, `--profile`) also takes its first reading as the program starts instead of after the engine's first pass over its output, so the program's startup counts.
