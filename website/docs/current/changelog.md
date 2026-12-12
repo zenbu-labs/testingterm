@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.41
+
+- On Linux, a profile of a program that keeps every CPU busy now counts all of its CPU. Linux counts CPU in 10ms ticks, so a 50ms sample can read more than the CPUs could do in 50ms; the profile caps each sample at that, and the part over the cap used to be dropped, about 1% of the CPU on a 2-CPU machine. That part now counts in the next reading, so the profile's total matches what the kernel reports (`times`, `wait4`) within a tick, and the `program` track and each process's own track stay consistent.
+
 ## 0.0.40
 
 - A profile counts the program's CPU, wakeups and energy right up to its exit. Before, whatever the program did after the last 50ms sample was lost once it exited, because the process was gone by the time the profile looked again: a CLI that ran for less than 50ms under `launch([...], { profile: true })` could show no CPU at all. The engine now reads the program once more after it exits and before it reaps it, and that reading is the last point on the `program` track and on the program's own track, at the exit time. A `stopProfile()` that lands after the exit but before the engine handled it ends at the same reading.

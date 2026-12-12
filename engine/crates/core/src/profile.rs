@@ -18,20 +18,48 @@ pub struct Profile {
     exited_at: Option<u64>,
     root_started: Option<u64>,
     cpus: f64,
-    tracks: HashMap<(u32, u64), String>,
+    tracks: HashMap<(u32, u64), Track>,
     last_sample: Option<Instant>,
     measured: Option<u64>,
     tracker: Tracker,
+    // CPU a periodic sample read beyond what the CPUs could do in its interval, counted in the next reading instead.
+    carried: u64,
     tree_rss: u64,
     program_rss: u64,
     stats: Stats,
     output_bytes: u64,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+struct Track {
+    name: String,
+    carried: u64,
+}
+
+// What a reading read (the CPU used since the last reading plus what was carried), how much of it counts now, and how
+// much is carried into the next reading.
+#[derive(Clone, Copy)]
+struct Split {
+    read: u64,
+    counted: u64,
+    carried: u64,
+}
+
+impl Split {
+    // A process's own CPU is split in the same proportions as the tree's, so the process tracks never add up to more
+    // than the program track.
+    fn share(&self, read: u64) -> (u64, u64) {
+        if self.counted == self.read {
+            return (read, 0);
+        }
+        let part = |n: u64| (read as u128 * n as u128 / self.read as u128).min(n as u128) as u64;
+        (part(self.counted), part(self.carried))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Point {
-    // Capped at what the CPUs could do in the interval. The stop and the exit aren't, so a whole 10ms Linux CPU tick that
-    // lands in a short last interval still counts.
+    // Capped at what the CPUs could do in the interval, since Linux counts CPU in 10ms ticks; the rest is carried into
+    // the next reading. The stop and the exit aren't capped, so they take everything still carried.
     Sample,
     Stop,
     // Read after the program exited, when its memory is gone (Linux reads 0): the interval up to it held what the last
@@ -98,6 +126,7 @@ impl Profile {
             last_sample: None,
             measured: None,
             tracker: Tracker::default(),
+            carried: 0,
             tree_rss: 0,
             program_rss: 0,
             stats: Stats::default(),
@@ -168,8 +197,8 @@ impl Profile {
         let idle = json!({ "rss_mb": 0.0, "cpu_percent": 0.0 });
         self.events.push(json!({ "ph": "C", "name": "program", "pid": 1, "tid": 4, "ts": ts, "args": idle.clone() }));
         // No more readings come, so every process track ends idle too rather than holding its last value.
-        for name in self.tracks.values() {
-            self.events.push(json!({ "ph": "C", "name": name, "pid": 1, "tid": 4, "ts": ts, "args": idle.clone() }));
+        for track in self.tracks.values() {
+            self.events.push(json!({ "ph": "C", "name": track.name, "pid": 1, "tid": 4, "ts": ts, "args": idle.clone() }));
         }
     }
 
@@ -204,14 +233,16 @@ impl Profile {
         let wall = self.measured.map(|at| clock.saturating_sub(at) as f64 / 1e9).filter(|wall| *wall > 0.0);
         self.measured = Some(clock);
         let usage = self.tracker.advance(clock, readings, |r| usage::read(r.pid, r.parent).is_some_and(|now| now.started == r.started)).zip(wall);
-        let possible = |wall: f64| (self.cpus * wall * 1e9) as u64;
-        let clamp = |mut used: Totals, wall: f64| {
-            if point == Point::Sample {
-                used.cpu_ns = used.cpu_ns.min(possible(wall));
-            }
-            (used, wall)
-        };
-        let total = usage.as_ref().map(|(usage, wall)| clamp(usage.tree, *wall));
+        let possible = |seconds: f64| (self.cpus * seconds * 1e9) as u64;
+        let split = usage.as_ref().map(|(usage, wall)| {
+            let read = usage.tree.cpu_ns + self.carried;
+            let counted = if point == Point::Sample { read.min(possible(*wall)) } else { read };
+            // Ticks overshoot by far less than this. More only builds up when the program can use more CPUs than `cpus`
+            // says, and carrying all of that would pile it into one huge last reading.
+            Split { read, counted, carried: (read - counted).min(possible(INTERVAL.as_secs_f64())) }
+        });
+        self.carried = split.map_or(self.carried, |split| split.carried);
+        let total = usage.as_ref().zip(split).map(|((usage, wall), split)| (Totals { cpu_ns: split.counted, ..usage.tree }, *wall));
         let (tree_rss, program_rss) = (self.tree_rss, self.program_rss);
         let own_rss = |reading: &Reading| if point == Point::Exit { program_rss } else { reading.rss };
         let rss: u64 = if point == Point::Exit { tree_rss } else { readings.iter().map(|r| r.rss).sum() };
@@ -238,16 +269,21 @@ impl Profile {
             }
             if let std::collections::hash_map::Entry::Vacant(slot) = self.tracks.entry((reading.pid, reading.started)) {
                 // Named once per process, so one that execs keeps its track.
-                slot.insert(format!("{} (pid {})", usage::name(reading.pid), reading.pid));
+                slot.insert(Track { name: format!("{} (pid {})", usage::name(reading.pid), reading.pid), carried: 0 });
                 shown.push(index);
             }
         }
         shown.sort_unstable();
         for index in shown {
             let reading = &readings[index];
-            let name = self.tracks[&(reading.pid, reading.started)].clone();
-            let args = counter_args(own_rss(reading), usage.as_ref().map(|(usage, wall)| clamp(usage.own[index], *wall)));
-            self.events.push(json!({ "ph": "C", "name": name, "pid": 1, "tid": 4, "ts": ts, "args": args }));
+            let track = self.tracks.get_mut(&(reading.pid, reading.started)).unwrap();
+            let used = usage.as_ref().zip(split).map(|((usage, wall), split)| {
+                let (counted, carried) = split.share(usage.own[index].cpu_ns + track.carried);
+                track.carried = carried;
+                (Totals { cpu_ns: counted, ..usage.own[index] }, *wall)
+            });
+            let args = counter_args(own_rss(reading), used);
+            self.events.push(json!({ "ph": "C", "name": track.name, "pid": 1, "tid": 4, "ts": ts, "args": args }));
         }
     }
 
@@ -420,19 +456,49 @@ mod tests {
     }
 
     #[test]
-    fn only_periodic_samples_cap_cpu_at_what_the_cpus_could_do() {
+    fn cpu_a_sample_could_not_have_used_counts_in_the_next_reading() {
         let pid = i32::MAX as u32;
-        let root = |cpu_ns: u64| Reading { pid, started: 1, rss: 1 << 20, own: Totals { cpu_ns, ..Totals::default() }, ..Reading::default() };
-        let at = Instant::now();
         let ms = |n: u64| n * 1_000_000;
-        for (point, counted) in [(Point::Sample, ms(4)), (Point::Stop, ms(10)), (Point::Exit, ms(10))] {
+        let process = |pid: u32, cpu: u64| Reading { pid, started: 1, rss: 1 << 20, own: Totals { cpu_ns: ms(cpu), ..Totals::default() }, ..Reading::default() };
+        // Two busy workers on two CPUs, read as Linux does in 10ms ticks: each reads up to 60ms in 50ms, so together they
+        // cross what the CPUs could do while neither does alone.
+        let tree = |cpu: u64| [process(pid, cpu), Reading { parent: pid, ..process(pid - 1, cpu) }];
+        for last in [Point::Sample, Point::Stop, Point::Exit] {
             let mut profile = Profile::start("/dev/null", Program::new(Some(pid)), false);
-            profile.cpus = 1.0;
-            profile.record(at, ms(1_000), &[root(0)], Point::Sample);
-            // Linux counts CPU in 10ms ticks, so a reading 4ms after the last can show a whole tick.
-            profile.record(at + Duration::from_millis(4), ms(1_004), &[root(ms(10))], point);
-            assert_eq!(profile.stats.used.cpu_ns, counted);
+            profile.cpus = 2.0;
+            let at = Instant::now();
+            for (step, cpu) in [0, 60, 120, 170, 230].into_iter().enumerate() {
+                let step = step as u64;
+                profile.record(at + Duration::from_millis(50 * step), ms(1_000 + 50 * step), &tree(cpu), Point::Sample);
+            }
+            // At the exit the child is gone and the program has reaped it.
+            let exit = [Reading { reaped: Totals { cpu_ns: ms(250), ..Totals::default() }, ..process(pid, 250) }];
+            let before_exit = tree(250);
+            profile.record(at + Duration::from_millis(220), ms(1_220), if last == Point::Exit { &exit } else { &before_exit }, last);
+            let percents = |name: &str| profile.events.iter().filter(|e| e["name"] == name).filter_map(|e| e["args"]["cpu_percent"].as_f64()).collect::<Vec<f64>>();
+            let (program, worker) = (percents("program"), percents(&format!("? (pid {pid})")));
+            assert_eq!((&program[..4], &worker[..4]), (&[200.0; 4][..], &[100.0; 4][..]));
+            // The last 20ms read 40ms and takes the 60ms carried, unless it is a periodic sample too.
+            let expected = if last == Point::Sample { (200.0, 100.0, ms(440)) } else { (500.0, 250.0, ms(500)) };
+            assert_eq!((program[4], worker[4], profile.stats.used.cpu_ns), expected, "{last:?}");
         }
+    }
+
+    #[test]
+    fn at_most_one_interval_of_every_cpu_is_carried() {
+        let pid = i32::MAX as u32;
+        let ms = |n: u64| n * 1_000_000;
+        let root = |cpu: u64| [Reading { pid, started: 1, rss: 1 << 20, own: Totals { cpu_ns: ms(cpu), ..Totals::default() }, ..Reading::default() }];
+        let mut profile = Profile::start("/dev/null", Program::new(Some(pid)), false);
+        // The program uses two CPUs where the profile thinks there is one, so every sample reads twice what it can count.
+        profile.cpus = 1.0;
+        let at = Instant::now();
+        for step in 0..=10 {
+            profile.record(at + Duration::from_millis(50 * step), ms(1_000 + 50 * step), &root(100 * step), Point::Sample);
+        }
+        assert_eq!((profile.stats.used.cpu_ns, profile.carried), (ms(500), ms(50)));
+        profile.record(at + Duration::from_millis(510), ms(1_510), &root(1_020), Point::Stop);
+        assert_eq!(profile.stats.used.cpu_ns, ms(570));
     }
 
     #[test]
