@@ -118,6 +118,7 @@ pub const ClipboardWrite = extern struct {
     /// Terminal-owned reply state; opaque to the embedder.
     ctx: *const anyopaque,
     reply: ClipboardWriteReplyFn,
+    kitty: bool = false,
 };
 
 /// The reply to a clipboard write request.
@@ -163,6 +164,7 @@ pub const ClipboardRead = extern struct {
     /// Terminal-owned reply state; opaque to the embedder.
     ctx: *const anyopaque,
     reply: ClipboardReadReplyFn,
+    kitty: bool = false,
 };
 
 /// C function pointer type for replying to a clipboard read.
@@ -410,6 +412,7 @@ const Effects = struct {
             .can_remember = write.can_remember,
             .ctx = &ctx,
             .reply = &clipboardWriteReplyTrampoline,
+            .kitty = write.kitty,
         };
         func(@ptrCast(wrapper), wrapper.effects.userdata, &request);
     }
@@ -441,8 +444,8 @@ const Effects = struct {
         const func = wrapper.effects.clipboard_read orelse return;
 
         // Requests carry a handful of MIME types, so keep the common case
-        // allocation-free. On OOM the request goes unanswered and the
-        // handler replies with an empty clipboard.
+        // allocation-free. On OOM the request goes unanswered: no reply
+        // for OSC 52 (testingterm patch), EPERM for OSC 5522.
         var sfa = std.heap.stackFallback(128, wrapper.terminal.gpa());
         const alloc = sfa.get();
         const mimes = alloc.alloc(lib.String, read.mimes.len) catch {
@@ -464,6 +467,7 @@ const Effects = struct {
             .can_remember = read.can_remember,
             .ctx = &ctx,
             .reply = &clipboardReadReplyTrampoline,
+            .kitty = read.kitty,
         };
         func(@ptrCast(wrapper), wrapper.effects.userdata, &request);
     }

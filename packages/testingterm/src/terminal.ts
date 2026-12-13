@@ -318,15 +318,34 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** What the program last copied with OSC 52 (or what {@link setClipboard} put there), or null if nothing was copied. */
+  /**
+   * The clipboard's text/plain: what the program last copied with OSC 52 or OSC 5522 (or what {@link setClipboard} put
+   * there), or null if nothing was copied. Empty when the clipboard holds no text, like an image alone.
+   */
   async clipboard(): Promise<string | null> {
     return (await this.connection.request<{ text: string | null } & Reply>("clipboard")).text;
   }
 
   // fixme: placeholder copy
-  /** Put text on the terminal's in-memory clipboard, for programs that read it with an OSC 52 query (needs `capabilities: { clipboardRead: true }`). */
-  async setClipboard(text: string): Promise<void> {
-    await this.act("clipboard", { text }, `set clipboard to ${text.length} chars`);
+  /** Every representation on the clipboard by MIME type, including what the program wrote with OSC 5522. Empty if nothing was copied. */
+  async clipboardData(): Promise<Record<string, Uint8Array>> {
+    const { data } = await this.connection.request<{ data: { mime: string; data: string }[] } & Reply>("clipboard", { data: true });
+    return Object.fromEntries(data.map((entry) => [entry.mime, new Uint8Array(Buffer.from(entry.data, "base64"))]));
+  }
+
+  // fixme: placeholder copy
+  /**
+   * Replace the terminal's in-memory clipboard. A string is text/plain; an object holds one representation per MIME
+   * type, like `{ "image/png": png, "text/plain": "shot.png" }`. Programs read it with OSC 52 (text only, needs
+   * `clipboardRead`) or OSC 5522, and {@link paste} with no text pastes it.
+   */
+  async setClipboard(contents: string | Record<string, string | Uint8Array>): Promise<void> {
+    if (typeof contents === "string") {
+      await this.act("clipboard", { text: contents }, `set clipboard to ${contents.length} chars`);
+      return;
+    }
+    const data = Object.entries(contents).map(([mime, value]) => ({ mime, data: Buffer.from(value).toString("base64") }));
+    await this.act("clipboard", { data }, `set clipboard to ${data.map((d) => d.mime).join(", ") || "nothing"}`);
   }
 
   private needResume() {
@@ -422,9 +441,14 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** Paste text, wrapped in bracketed paste when the program asked for it. */
-  async paste(text: string): Promise<void> {
-    await this.act("paste", { text }, `paste ${text.length} chars`);
+  /**
+   * Paste text, wrapped in bracketed paste when the program asked for it. Without text, press the terminal's paste
+   * shortcut: a program that turned on kitty paste events (mode 5522) gets a paste event listing the clipboard's MIME
+   * types, anything else gets the clipboard's text (nothing when it has none).
+   */
+  async paste(text?: string): Promise<void> {
+    if (text === undefined) await this.act("paste", {}, "paste the clipboard");
+    else await this.act("paste", { text }, `paste ${text.length} chars`);
   }
 
   private point(point: Point): Record<string, unknown> {

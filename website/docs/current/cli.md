@@ -30,7 +30,7 @@ Every command can be piped into a reader that stops early, like `head` or `grep 
 | --- | --- |
 | `screen [--styles] [--json]` | Screen text with cursor, title and modes |
 | `scrollback` | Everything printed |
-| `clipboard [text]` | Print what the program copied with OSC 52 (exit 1 if nothing), or set the clipboard |
+| `clipboard [text]` | Print the clipboard's text, what the program copied with OSC 52 or OSC 5522 (exit 1 if nothing), or set it. `--mime <type> --file <path>` (repeatable) puts files on it by MIME type, `--mime <type> --out <path>` saves one, `--list` prints the types and sizes |
 | `resume-record [--reports] [--json]` | The program's OSC 7577 resume record (exit 1 if none), or every report with its verdict |
 | `find <text> [--regex]` | Positions in cells and pixels |
 | `info` | JSON with the engine's `pid`, the program's `programPid` (`null` once it exited), sizes and recording state |
@@ -42,7 +42,7 @@ Every command can be piped into a reader that stops early, like `head` or `grep 
 | --- | --- |
 | `type <text> [--delay ms]` | Type text; `\n` presses Enter; `--delay` goes between characters, not after the last |
 | `press <keys...> [--count n]` | Press keys |
-| `paste <text>` | Paste text |
+| `paste [text]` | Paste text. Without text, press the paste shortcut: a kitty paste event when the program turned on mode 5522, else the clipboard's text |
 | `click <x> <y>`, `click --cell <col> <row>`, `click --text <text>` | Click; `--right`, `--middle`, `--double`, `--nth` |
 | `move`, `drag`, `wheel` | Mouse movement; `drag --steps <n> --duration <ms>` spreads the moves evenly over that time (5ms apart without it); Ctrl-C stops it and releases the button |
 | `resize <cols> <rows>` | Resize |

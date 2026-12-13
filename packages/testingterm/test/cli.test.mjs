@@ -66,6 +66,36 @@ test("clipboard command reads and sets the in-memory clipboard", () => {
   }
 });
 
+test("clipboard --mime --file puts an image on the clipboard, paste sends the paste event, --out saves what the program wrote", () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "kitty-clipboard.mjs");
+  const id = tt("new", "--", "node", fixture, "--enable").split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "mode 5522: 1");
+    assert.match(tt("screen"), /paste events/);
+    const png = path.join(state, "paste.png");
+    fs.writeFileSync(png, Buffer.alloc(9000, 3));
+    const name = path.join(state, "paste.txt");
+    fs.writeFileSync(name, "paste.png");
+    tt("clipboard", "--mime", "image/png", "--file", png, "--mime", "text/plain", "--file", name);
+    assert.equal(tt("clipboard", "--list"), "image/png 9000\ntext/plain 9\n");
+    assert.equal(tt("clipboard").trim(), "paste.png");
+    tt("paste");
+    tt("wait", "--text", "image/png=9000");
+    tt("press", "w");
+    tt("wait", "--text", "write DONE");
+    const saved = path.join(state, "saved.png");
+    tt("clipboard", "--mime", "image/png", "--out", saved);
+    assert.deepEqual(fs.readFileSync(saved), Buffer.alloc(10000, 7));
+    const missing = ttStatus("clipboard", "--mime", "image/gif", "--out", saved);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /the clipboard has no image\/gif \(it has image\/png, text\/plain\)/);
+    assert.match(ttStatus("clipboard", "--mime", "image/png").stderr, /--mime needs --file/);
+    assert.match(ttStatus("clipboard", "--list", "--mime", "image/png", "--out", saved).stderr, /--list takes no text/);
+  } finally {
+    tt("close", "--id", id);
+  }
+});
+
 test("run --video on records the whole test and a startRecording clip next to it", () => {
   const artifacts = path.join(state, "clip-run");
   const clip = path.join(state, "clip-60.mp4");

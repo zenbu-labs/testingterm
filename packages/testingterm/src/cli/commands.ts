@@ -72,6 +72,7 @@ const FEATURES: Record<string, keyof Capabilities> = {
   "kitty-graphics": "kittyGraphics",
   clipboard: "clipboard",
   "clipboard-read": "clipboardRead",
+  "kitty-clipboard": "kittyClipboard",
   "program-resume": "programResume",
   hyperlinks: "hyperlinks",
   title: "title",
@@ -252,6 +253,8 @@ function header(screen: Reply): string {
   if (screen.altScreen) parts.push("alt screen");
   if (screen.mouseTracking) parts.push("mouse on");
   if (screen.kittyKeyboard) parts.push(`kitty keys ${screen.kittyKeyboard}`);
+  // fixme: placeholder copy
+  if (screen.pasteEvents) parts.push("paste events");
   if (screen.exited) parts.push(`exited ${screen.exitCode ?? screen.signal ?? ""}`.trim());
   return `[${parts.join(" · ")}]`;
 }
@@ -287,7 +290,42 @@ async function screenCommand(args: Args): Promise<number> {
 
 async function clipboardCommand(args: Args): Promise<number> {
   const json = args.flag("--json");
+  const list = args.flag("--list");
+  const mimes = args.values("--mime");
+  const files = args.values("--file");
+  const out = args.value("--out");
   const values = args.positional();
+  // fixme: placeholder copy
+  if (list && (values.length || mimes.length || files.length || out !== undefined)) throw new UsageError("--list takes no text, --mime, --file or --out");
+  if (files.length || out !== undefined) {
+    // fixme: placeholder copy
+    if (values.length) throw new UsageError("give either text or --mime with --file/--out, not both");
+    // fixme: placeholder copy
+    if (out !== undefined && (files.length || mimes.length !== 1)) throw new UsageError("--out needs exactly one --mime and no --file");
+    // fixme: placeholder copy
+    if (files.length && files.length !== mimes.length) throw new UsageError("give one --mime for each --file");
+  // fixme: placeholder copy
+  } else if (mimes.length) throw new UsageError("--mime needs --file (to set) or --out (to save)");
+  if (files.length) {
+    const data = mimes.map((mime, i) => ({ mime, data: fs.readFileSync(files[i]).toString("base64") }));
+    await call(args, "clipboard", { data });
+    return 0;
+  }
+  if (out !== undefined || list) {
+    const reply = await call(args, "clipboard", { data: true });
+    const data = reply.data as { mime: string; data: string }[];
+    if (list) {
+      const sizes = data.map(({ mime, data }) => ({ mime, bytes: Buffer.from(data, "base64").length }));
+      if (json) print(JSON.stringify(sizes));
+      else sizes.forEach(({ mime, bytes }) => print(`${escapeControls(mime)} ${bytes}`));
+      return reply.text === null ? 1 : 0;
+    }
+    const found = data.find((entry) => entry.mime === mimes[0]);
+    // fixme: placeholder copy
+    if (!found) throw new Error(`the clipboard has no ${escapeControls(mimes[0])}${data.length ? ` (it has ${data.map((d) => escapeControls(d.mime)).join(", ")})` : ""}`);
+    fs.writeFileSync(out!, Buffer.from(found.data, "base64"));
+    return 0;
+  }
   const set = values.length > 0;
   const reply = await call(args, "clipboard", set ? { text: unescape(values.join(" ")) } : {});
   const text = reply.text as string | null;
@@ -409,8 +447,8 @@ async function pressCommand(args: Args): Promise<number> {
 }
 
 async function pasteCommand(args: Args): Promise<number> {
-  const text = args.positional().join(" ");
-  await call(args, "paste", { text: unescape(text) });
+  const values = args.positional();
+  await call(args, "paste", values.length ? { text: unescape(values.join(" ")) } : {});
   return 0;
 }
 

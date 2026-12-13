@@ -81,6 +81,8 @@ enum Input {
     Text(String),
     Key(input::Key),
     Paste(String),
+    // The user pressed the paste shortcut: a kitty paste event under mode 5522, otherwise the clipboard's text.
+    PasteClipboard,
     Mouse(Value, Option<Along>),
 }
 
@@ -273,6 +275,25 @@ fn bounded(request: &Value, key: &str, default: i64, min: i64, max: i64, name: &
     }
 }
 
+// `[{ mime, data }]` with base64 data, in the order the caller listed them.
+fn clipboard_entries(value: &Value) -> Result<ghostty_vt::ClipboardEntries, String> {
+    use base64::Engine as _;
+    // fixme: placeholder copy
+    let bad = || "clipboard data must be a list of { mime, data } with base64 data".to_string();
+    let mut entries: ghostty_vt::ClipboardEntries = Vec::new();
+    for entry in value.as_array().ok_or_else(bad)? {
+        let mime = entry.get("mime").and_then(Value::as_str).ok_or_else(bad)?;
+        // fixme: placeholder copy
+        if !ghostty_vt::valid_clipboard_mime(mime) {
+            return Err(format!("clipboard MIME type {mime:?} can't be empty or contain spaces or control characters"));
+        }
+        let data = entry.get("data").and_then(Value::as_str).ok_or_else(bad)?;
+        let data = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| bad())?;
+        ghostty_vt::upsert_clipboard_entry(&mut entries, mime.to_string(), data);
+    }
+    Ok(entries)
+}
+
 fn unknown_mouse_action(action: &str) -> String {
     // fixme: placeholder copy
     format!("unknown mouse action \"{action}\" (move, down, up, click, dblclick, wheel)")
@@ -309,9 +330,9 @@ impl Engine {
         let mut terminal = Terminal::new(config.cols, config.rows, config.scrollback).map_err(|e| e.to_string())?;
         terminal.resize(config.cols, config.rows, cell.0, cell.1).map_err(|e| e.to_string())?;
         apply_theme(&mut terminal, &theme);
-        if config.capabilities.clipboard_read() {
-            terminal.enable_clipboard_reads().map_err(|e| e.to_string())?;
-        }
+        let caps = &config.capabilities;
+        let policy = ghostty_vt::ClipboardPolicy { read: caps.clipboard_read(), write: caps.clipboard(), kitty: caps.kitty_clipboard() };
+        terminal.set_clipboard_policy(policy).map_err(|e| e.to_string())?;
         if let Some(reply) = config.capabilities.xtversion() {
             terminal.set_xtversion(&reply).map_err(|e| e.to_string())?;
         }
@@ -329,10 +350,7 @@ impl Engine {
             .set_write_pty_callback(move |bytes| {
                 // libghostty answers mode 2033 and CSI ? 998 n as always visible; swap in the state set_visible keeps.
                 let bytes = if bytes == VISIBLE_REPORT { visibility_report(reported.load(Ordering::Relaxed)) } else { bytes };
-                if let Ok(mut w) = writer.lock() {
-                    let _ = w.write_all(bytes);
-                    let _ = w.flush();
-                }
+                writer.write(bytes);
             })
             .map_err(|e| e.to_string())?;
         mark("terminal");
@@ -593,8 +611,15 @@ impl Engine {
 
     // Every read answers with the state version it saw. With `after`, it is answered once the version has moved past that (or at `timeout`), so a test can check each new state instead of polling.
     fn start_read(&mut self, client: ClientId, id: Value, op: String, request: Value, started: Instant) {
-        if let Some(text) = text_param(&request, "text").filter(|_| op == "clipboard") {
-            self.terminal.set_clipboard(Some(text.into_bytes()));
+        if op == "clipboard" {
+            if let Some(text) = text_param(&request, "text") {
+                self.terminal.set_clipboard(Some(text.into_bytes()));
+            } else if let Some(entries) = param(&request, "data").filter(|v| v.is_array()) {
+                match clipboard_entries(entries) {
+                    Ok(entries) => self.terminal.set_clipboard_data(Some(entries)),
+                    Err(error) => return self.reply(client, id, Err(error)),
+                }
+            }
         }
         if let Some(after) = param(&request, "after").and_then(|v| v.as_u64()) {
             if self.state_version() == after {
@@ -618,7 +643,7 @@ impl Engine {
             "find" => self.find(request),
             "pixels" => self.pixels(request),
             "resume" => self.resume_json(),
-            "clipboard" => Ok(json!({ "text": self.terminal.clipboard().map(|bytes| String::from_utf8_lossy(bytes).into_owned()) })),
+            "clipboard" => Ok(self.clipboard_json(request)),
             // fixme: placeholder copy
             other => Err(format!("{other} is not a read")),
         }?;
@@ -633,7 +658,7 @@ impl Engine {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.presented.version.hash(&mut hasher);
         self.terminal.title().hash(&mut hasher);
-        self.terminal.clipboard().hash(&mut hasher);
+        self.terminal.clipboard_generation().hash(&mut hasher);
         self.finished().hash(&mut hasher);
         self.resume.as_ref().and_then(Resume::record).hash(&mut hasher);
         let hash = hasher.finish();
@@ -735,6 +760,7 @@ impl Engine {
         let title = self.terminal.title();
         let mouse = self.terminal.mouse_tracking_enabled().unwrap_or(false);
         let paste = self.terminal.mode_get(2004).unwrap_or(false);
+        let paste_events = self.config.capabilities.kitty_clipboard() && self.terminal.mode_get(5522).unwrap_or(false);
         let kitty = self.terminal.kitty_keyboard_flags().unwrap_or(0);
         let visibility = self.terminal.mode_get(2033).unwrap_or(false);
         let finished = self.finished();
@@ -750,6 +776,7 @@ impl Engine {
             "altScreen": alt,
             "mouseTracking": mouse,
             "bracketedPaste": paste,
+            "pasteEvents": paste_events,
             "kittyKeyboard": kitty,
             "visibilityReports": visibility,
             "exited": finished,
@@ -912,13 +939,16 @@ impl Engine {
             Input::Text(text) => Ok((self.encode_text(&text)?, None)),
             Input::Key(key) => Ok((input::encode(&self.terminal, &mut self.keys, &key)?, None)),
             Input::Paste(text) => {
-                let bracketed = self.terminal.mode_get(2004).unwrap_or(false);
-                let bytes = if bracketed {
-                    [b"\x1b[200~".as_slice(), text.replace("\x1b[201~", "").as_bytes(), b"\x1b[201~"].concat()
-                } else {
-                    text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
-                };
+                let (bytes, bracketed) = self.encode_paste(&text);
                 Ok((bytes, Some(json!({ "bracketed": bracketed }))))
+            }
+            Input::PasteClipboard => {
+                if let Some(event) = self.terminal.paste_event().map_err(|e| e.to_string())? {
+                    return Ok((event, Some(json!({ "bracketed": false, "event": true }))));
+                }
+                let text = self.terminal.clipboard().map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
+                let (bytes, bracketed) = if text.is_empty() { (Vec::new(), false) } else { self.encode_paste(&text) };
+                Ok((bytes, Some(json!({ "bracketed": bracketed, "event": false }))))
             }
             Input::Mouse(request, along) => {
                 let (bytes, value) = self.perform_mouse(&request, along.as_ref())?;
@@ -1087,10 +1117,42 @@ impl Engine {
         Ok((chunks, json!({})))
     }
 
+    fn encode_paste(&self, text: &str) -> (Vec<u8>, bool) {
+        let bracketed = self.terminal.mode_get(2004).unwrap_or(false);
+        let bytes = if bracketed {
+            [b"\x1b[200~".as_slice(), text.replace("\x1b[201~", "").as_bytes(), b"\x1b[201~"].concat()
+        } else {
+            text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+        };
+        (bytes, bracketed)
+    }
+
     fn paste(&mut self, request: &Value) -> Result<(Vec<Chunk>, Value), String> {
-        let text = text_param(request, "text").unwrap_or_default();
+        let Some(text) = text_param(request, "text") else {
+            let mimes: Vec<&str> = self.terminal.clipboard_data().unwrap_or_default().iter().map(|(mime, _)| mime.as_str()).collect();
+            let label = if mimes.is_empty() { "paste (empty clipboard)".to_string() } else { format!("paste {}", mimes.join(", ")) };
+            let caption = Some(Caption::new("", &label));
+            return Ok((vec![Chunk { input: Input::PasteClipboard, gap: KEY_GAP, caption }], json!({})));
+        };
         let caption = Some(Caption::new("", &format!("paste {} chars", text.chars().count())));
         Ok((vec![Chunk { input: Input::Paste(text), gap: KEY_GAP, caption }], json!({})))
+    }
+
+    fn clipboard_json(&self, request: &Value) -> Value {
+        use base64::Engine as _;
+        let text = self.terminal.clipboard().map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+        let mut value = json!({ "text": text });
+        if param(request, "data").and_then(|v| v.as_bool()) == Some(true) {
+            let entries: Vec<Value> = self
+                .terminal
+                .clipboard_data()
+                .unwrap_or_default()
+                .iter()
+                .map(|(mime, data)| json!({ "mime": mime, "data": base64::engine::general_purpose::STANDARD.encode(data) }))
+                .collect();
+            value["data"] = json!(entries);
+        }
+        value
     }
 
     fn spot(request: &Value, name: &str) -> Result<Spot, String> {
@@ -2735,7 +2797,7 @@ mod tests {
     impl Sent {
         fn to_program(engine: &Engine) -> Sent {
             let sent = Sent::default();
-            *engine.pty.writer.lock().unwrap() = Box::new(sent.clone());
+            engine.pty.writer.capture(Box::new(sent.clone()));
             sent
         }
 

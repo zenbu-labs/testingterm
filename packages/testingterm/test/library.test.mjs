@@ -679,6 +679,107 @@ test("clipboardRead answers OSC 52 queries with the clipboard", async () => {
   await noWrites.close();
 });
 
+const kittyClipboard = (args = [], options = {}) => launch(["node", path.join(fixtures, "kitty-clipboard.mjs"), ...args], { artifacts: out, ...options });
+const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 12);
+
+test("kitty clipboard: a paste event replaces bracketed paste, and its one-time password reads the image", async () => {
+  const term = kittyClipboard(["--enable"]);
+  await term.waitForText("mode 5522: 1");
+  assert.match(await term.text(), /mode 5522: 2\nmode 5522: 1/);
+  assert.equal((await term.screen()).pasteEvents, true);
+  const png = crypto.randomBytes(20000);
+  await term.setClipboard({ "image/png": png, "text/plain": "shot.png" });
+  await term.paste();
+  await term.waitForText(`read OK image/png=20000:${sha(png)} packets=7`);
+  assert.match(await term.text(), /read OK event list="image\/png text\/plain\\n" packets=3/);
+  assert.doesNotMatch(await term.text(), /bracketed paste/);
+  await term.press("r");
+  await term.waitForText("read EPERM  packets=1");
+  await term.press("l");
+  await term.waitForText('read OK list="image/png text/plain\\n" packets=3');
+  await term.press("t");
+  await term.press("i");
+  await term.waitForText("read EPERM id=req-7  packets=1");
+  await term.press("p");
+  await term.waitForText("read ENOSYS  packets=1");
+  await term.paste("typed text");
+  await term.waitForText('bracketed paste: "typed text"');
+  await term.close();
+});
+
+test("kitty clipboard: clipboardRead answers data reads, text aliases and ids, and paste() sends nothing for a clipboard without text", async () => {
+  const term = kittyClipboard([], { capabilities: { clipboardRead: true } });
+  await term.waitForText("mode 5522: 2");
+  assert.equal((await term.screen()).pasteEvents, false);
+  await term.setClipboard("hello");
+  await term.press("i");
+  await term.waitForText('read OK id=req-7 list="text/plain\\n" text/plain=5:2cf24dba5fb0 packets=4');
+  await term.setClipboard({ "image/png": new Uint8Array([1, 2, 3]) });
+  await term.paste();
+  await term.press("b");
+  await term.waitForText('read OK list="image/png\\n" image/png=3:039058c6f2c0 packets=4');
+  await term.close();
+});
+
+test("kitty clipboard: a multi-chunk write replaces the clipboard and wakes a waiting read", async () => {
+  const term = kittyClipboard();
+  await term.waitForText("mode 5522: 2");
+  await term.setClipboard("before");
+  const written = expect(term).toHaveClipboard("written by the program");
+  await term.press("w");
+  await written;
+  await term.waitForText("write DONE id=w1");
+  const data = await term.clipboardData();
+  assert.deepEqual(Object.keys(data), ["image/png", "text/plain"]);
+  assert.deepEqual(data["image/png"], new Uint8Array(10000).fill(7));
+  await term.press("x");
+  await term.waitForText("write EINVAL");
+  assert.equal(await term.clipboard(), "written by the program");
+  await term.close();
+
+  const denied = kittyClipboard([], { capabilities: { clipboard: false } });
+  await denied.waitForText("mode 5522: 2");
+  await denied.press("w");
+  await denied.waitForText("write EPERM");
+  assert.deepEqual(await denied.clipboardData(), {});
+  assert.equal(await denied.clipboard(), null);
+  await denied.close();
+});
+
+test("kitty clipboard: presets without it ignore OSC 5522 and mode 5522", async () => {
+  const term = kittyClipboard(["--enable"], { capabilities: "xterm" });
+  await term.waitForText("mode 5522: 0");
+  await term.setClipboard({ "text/plain": "plain", "image/png": new Uint8Array([1]) });
+  await term.press("l");
+  await term.paste();
+  await term.waitForText('bracketed paste: "plain"');
+  assert.doesNotMatch(await term.text(), /read/);
+  assert.equal((await term.screen()).pasteEvents, false);
+  await term.setClipboard({ "image/png": new Uint8Array([1]) });
+  await term.paste();
+  await term.paste("after");
+  await term.waitForText('bracketed paste: "after"');
+  assert.equal((await term.text()).match(/bracketed paste/g).length, 2);
+  await term.close();
+});
+
+test("kitty clipboard: replies, small or 5MB, reach a program that stops reading without stalling the terminal", async () => {
+  for (const size of [12_000, 5_000_000]) {
+    const term = kittyClipboard([], { capabilities: { clipboardRead: true } });
+    await term.waitForText("mode 5522: 2");
+    const png = crypto.randomBytes(size);
+    await term.setClipboard({ "image/png": png });
+    const started = Date.now();
+    await term.press("s");
+    await term.waitForText("not reading");
+    await term.screen();
+    await term.screenshot();
+    assert.ok(Date.now() - started < 1500, `with ${size} bytes the terminal took ${Date.now() - started}ms to answer while the program wasn't reading`);
+    await term.waitForText(`read OK image/png=${size}:${sha(png)}`, { timeout: 20000 });
+    await term.close();
+  }
+});
+
 test("XTVERSION answers like the imitated terminal, or as set", async () => {
   const zon = fs.readFileSync(path.join(import.meta.dirname, "..", "..", "..", "engine", "vendor", "libghostty-vt", "build.zig.zon"), "utf8");
   const version = /\.version = "([^"]+)"/.exec(zon)[1];

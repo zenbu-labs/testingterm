@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
@@ -11,9 +12,130 @@ use crate::usage::{self, Reading};
 
 pub type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
+#[derive(Default)]
+struct Queue {
+    chunks: VecDeque<Vec<u8>>,
+    // The writer thread holds a chunk it hasn't finished writing.
+    busy: bool,
+    started: bool,
+}
+
+// Writes what the pty takes at once without blocking; a writer thread writes the rest (a clipboard reply can be
+// megabytes), so a program that reads its input slowly never stalls the engine. Bytes keep their order either way.
+#[derive(Clone)]
+pub struct Writer {
+    pub sink: SharedWriter,
+    // The pty's fd for the non-blocking first attempt, or -1 to write everything to `sink` (tests capture it).
+    fd: Arc<AtomicI32>,
+    queue: Arc<(Mutex<Queue>, Condvar)>,
+}
+
+// The fd is shared with the pty reader, which only reads after poll says it can, so O_NONBLOCK is set just for this call.
+fn write_nonblocking(fd: i32, bytes: &[u8]) -> usize {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return 0;
+    }
+    let mut done = 0;
+    while done < bytes.len() {
+        let n = unsafe { libc::write(fd, bytes[done..].as_ptr().cast(), bytes.len() - done) };
+        if n > 0 {
+            done += n as usize;
+        } else if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        } else {
+            break;
+        }
+    }
+    unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+    done
+}
+
+impl Writer {
+    pub fn new(sink: Box<dyn Write + Send>, fd: Option<i32>) -> Writer {
+        Writer {
+            sink: Arc::new(Mutex::new(sink)),
+            fd: Arc::new(AtomicI32::new(fd.unwrap_or(-1))),
+            queue: Arc::new((Mutex::new(Queue::default()), Condvar::new())),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn capture(&self, sink: Box<dyn Write + Send>) {
+        self.fd.store(-1, Ordering::Relaxed);
+        *self.sink.lock().unwrap() = sink;
+    }
+
+    pub fn write(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let (lock, ready) = &*self.queue;
+        let Ok(mut queue) = lock.lock() else { return };
+        let mut rest = bytes;
+        if !queue.busy && queue.chunks.is_empty() {
+            let fd = self.fd.load(Ordering::Relaxed);
+            if fd < 0 {
+                if let Ok(mut sink) = self.sink.lock() {
+                    let _ = sink.write_all(bytes);
+                    let _ = sink.flush();
+                }
+                return;
+            }
+            rest = &bytes[write_nonblocking(fd, bytes)..];
+            if rest.is_empty() {
+                return;
+            }
+        }
+        queue.chunks.push_back(rest.to_vec());
+        if !queue.started {
+            queue.started = true;
+            let writer = self.clone();
+            if std::thread::Builder::new().name("pty-writer".into()).spawn(move || writer.drain()).is_err() {
+                queue.started = false;
+                queue.chunks.clear();
+                return;
+            }
+        }
+        ready.notify_one();
+    }
+
+    fn drain(self) {
+        let (lock, ready) = &*self.queue;
+        loop {
+            let chunk = {
+                let Ok(mut queue) = lock.lock() else { return };
+                while queue.chunks.is_empty() {
+                    queue.busy = false;
+                    // Every other copy of the writer is gone (the engine dropped the pty): nothing more can come.
+                    if Arc::strong_count(&self.queue) == 1 {
+                        return;
+                    }
+                    queue = match ready.wait_timeout(queue, std::time::Duration::from_secs(1)) {
+                        Ok((queue, _)) => queue,
+                        Err(_) => return,
+                    };
+                }
+                queue.busy = true;
+                queue.chunks.pop_front().unwrap()
+            };
+            let failed = match self.sink.lock() {
+                Ok(mut sink) => sink.write_all(&chunk).and_then(|_| sink.flush()).is_err(),
+                Err(_) => true,
+            };
+            // The pty is gone (the program exited): nothing queued can reach it.
+            if failed {
+                if let Ok(mut queue) = lock.lock() {
+                    queue.chunks.clear();
+                }
+            }
+        }
+    }
+}
+
 pub struct Pty {
     master: Box<dyn MasterPty + Send>,
-    pub writer: SharedWriter,
+    pub writer: Writer,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pub pid: Option<u32>,
     pub program: Program,
@@ -175,6 +297,7 @@ impl Pty {
                     }
                     if fds[0].revents != 0 {
                         match reader.read(&mut buffer) {
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                             Ok(0) | Err(_) => break,
                             Ok(n) => output.send(Event::Output(buffer[..n].to_vec())),
                         }
@@ -217,17 +340,11 @@ impl Pty {
             })
             .map_err(|e| e.to_string())?;
 
-        Ok(Pty { master: pair.master, writer: Arc::new(Mutex::new(writer)), killer, pid, program })
+        Ok(Pty { master: pair.master, writer: Writer::new(writer, Some(master_fd)), killer, pid, program })
     }
 
     pub fn write(&self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        if let Ok(mut writer) = self.writer.lock() {
-            let _ = writer.write_all(bytes);
-            let _ = writer.flush();
-        }
+        self.writer.write(bytes);
     }
 
     pub fn resize(&self, cols: u16, rows: u16, cell: (u32, u32)) {

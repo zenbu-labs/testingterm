@@ -80,7 +80,8 @@ Options:
   --disable <features>  Turn features off, comma separated: mouse,
                         bracketed-paste, focus-events, synchronized-output,
                         alternate-screen, kitty-keyboard, kitty-graphics,
-                        clipboard, hyperlinks, title, graphemes
+                        clipboard, kitty-clipboard, hyperlinks, title,
+                        graphemes
   --enable <features>   Turn features back on after a preset, or turn on
                         clipboard-read (answer OSC 52 read queries) or
                         program-resume (act as an OSC 7577 terminal: give
@@ -131,14 +132,27 @@ Options:
     body: "",
   },
   clipboard: {
-    summary: "Print what the program copied with OSC 52, or set the clipboard",
-    usage: "testingterm clipboard [--id <id>] [text] [--json]",
+    summary: "Print or set the terminal's clipboard: text, or any MIME type",
+    usage: "testingterm clipboard [--id <id>] [text] [--json]\n       testingterm clipboard [--id <id>] --mime <type> --file <path> [--mime <type> --file <path>...]\n       testingterm clipboard [--id <id>] --mime <type> --out <path>\n       testingterm clipboard [--id <id>] --list [--json]",
     body: `
-Without text, prints the terminal's in-memory clipboard: the last OSC 52 copy,
-with control characters shown as \\xNN (--json prints the exact value).
+Without arguments, prints the clipboard's text: the last OSC 52 or OSC 5522
+copy, with control characters shown as \\xNN (--json prints the exact value).
 Exits 1 when nothing was copied. With text, puts it on the clipboard for
 programs that read it with an OSC 52 query (start them with
---enable clipboard-read). The system clipboard is never touched.
+--enable clipboard-read) or OSC 5522. The system clipboard is never touched.
+
+  --mime <type> --file <path>
+                        Replace the clipboard with these files, one per MIME
+                        type (repeat the pair), like an image next to text
+  --mime <type> --out <path>
+                        Save what the clipboard holds for one MIME type, like
+                        an image the program copied with OSC 5522
+  --list                Print each MIME type on the clipboard and its size
+
+Examples:
+  testingterm clipboard --mime image/png --file shot.png --mime text/plain --file name.txt
+  testingterm paste
+  testingterm clipboard --mime image/png --out copied.png
 `,
   },
   "resume-record": {
@@ -216,9 +230,15 @@ Examples:
 `,
   },
   paste: {
-    summary: "Paste text (bracketed paste when the program supports it)",
-    usage: "testingterm paste [--id <id>] <text>",
-    body: "",
+    summary: "Paste text, or press the paste shortcut to paste the clipboard",
+    usage: "testingterm paste [--id <id>] [text]",
+    body: `
+With text, pastes it (bracketed paste when the program turned it on). Without
+text, does what the terminal's paste shortcut does with the clipboard: a
+program that turned on kitty paste events (mode 5522) gets a paste event
+listing the clipboard's MIME types and reads what it wants with OSC 5522;
+anything else gets the clipboard's text, or nothing when it has none.
+`,
   },
   click: {
     summary: "Click at a pixel, a cell, or on text",

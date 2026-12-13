@@ -16,6 +16,8 @@ Paths are relative to `packages/testingterm/`. Public exports: `src/index.ts`. E
 | `src/context.ts` | settings, scopes and the test registry, kept on `globalThis[Symbol.for("testingterm")]` so every copy of testingterm in a process (one a test file imports by path) shares them with the runner; `callSite()`, the one place that reads a stack to find the user's file and line (the outermost file `run` was given, else the nearest frame outside testingterm's `src/` and `dist/`), used for test ownership and `verify`'s excerpt |
 | `src/types.ts` | `LaunchOptions`, `Screen`, `Box`, `VerifyOptions` and the other public types |
 | `src/capabilities.ts` | capability presets, including each preset's XTVERSION answer; `../../engine/crates/core/src/filter.rs` enforces them on program output and resolves the default `ghostty <vendored libghostty-vt version>` answer |
+| `../../engine/crates/ghostty-vt/src/lib.rs` | the binding to libghostty-vt; the in-memory clipboard (MIME → bytes) and the clipboard read/write callbacks that answer OSC 52 and OSC 5522 under `ClipboardPolicy`; libghostty-vt itself parses OSC 5522, chunks replies and keeps paste-event passwords (local patch 0008 tells the callbacks which protocol asked) |
+| `../../engine/crates/core/src/pty.rs` | the pty; `Writer` writes small input straight to it and queues big writes (clipboard replies) on a `pty-writer` thread, in order, so a program that doesn't read never stalls the engine |
 | `src/sync.ts` | `theme: "ghostty"` and `theme: "rex"`: reading Ghostty config files and Rex settings |
 | `src/ai.ts` | experimental `verify`: runs Claude Code or Codex over ACP against a terminal |
 | `src/engine.ts` | the JSON-lines protocol to the Rust engine (stdio for scripts, a unix socket for the CLI) |
@@ -43,10 +45,10 @@ Every terminal also listens on a unix socket and is listed by `testingterm ls`, 
 ```ts
 launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Terminal
 
-terminal.screen() / text() / scrollback() / styles() / info() / clipboard()
+terminal.screen() / text() / scrollback() / styles() / info() / clipboard() / clipboardData()
 terminal.info() -> { pid, programPid, cols, rows, cellWidth, cellHeight, fontSize, width, height, exited, exitCode, visible, ... }   (pid is the engine; programPid is the program, null once it exited)
 terminal.processes() -> [{ pid, ppid, name }]   (the program and its live descendants, program first; [] once it exited; use these instead of ps/pgrep)
-terminal.type(text, { delay }) / press(keys, { count }) / paste(text)
+terminal.type(text, { delay }) / press(keys, { count }) / paste(text?)   (no text = the paste shortcut: a kitty paste event (OSC 5522) when the program turned on mode 5522, else the clipboard's text/plain, bracketed per mode 2004, or nothing)
 terminal.click(point, { button, count, modifiers }) / dblclick / move / down / up / drag(from, to, { steps = 5, duration = 0, button, modifiers }) / wheel(lines, at?)
 terminal.getByText(text | RegExp, { exact }) -> Locator: first() last() nth(i) all() count() box() waitFor() click() hover()
 terminal.find(text | RegExp) -> Box[]
@@ -59,7 +61,7 @@ terminal.startProfile({ path }) / stopProfile()   ("program" counters sum the pr
 terminal.resize(cols, rows) / signal(name) / focus(bool) / scroll(lines)
 terminal.setVisible(bool)   (visibility reports, mode 2033: hidden sends CSI ? 999 ; 2 n, shown CSI ? 999 ; 1 n, only on a change while the mode is on; CSI ? 998 n answers with it; launch({ visible: false }) starts hidden; rendering, screenshots and focus unchanged)
 terminal.setFontSize(points) -> { cols, rows, cellWidth, cellHeight }   (zoom like cmd+plus/minus: window keeps its pixel size, cells resize, grid recomputed, SIGWINCH; 4 to 96; the launch font size is 13 unless set)
-terminal.setClipboard(text)   (OSC 52 reads need capabilities: { clipboardRead: true })
+terminal.setClipboard(text | { [mime]: string | Uint8Array })   (one in-memory clipboard of MIME types; OSC 52 sees text/plain; clipboard() is the text/plain, clipboardData() -> { [mime]: Uint8Array } includes OSC 5522 writes; OSC 52 reads and OSC 5522 data reads without a paste event's one-time password need capabilities: { clipboardRead: true }, an OSC 5522 request for just the type list is always answered (one that also asks for data is refused whole, like kitty); kittyClipboard is on in full, off in other presets; primary selection reads/writes get ENOSYS)
 terminal.resumeRecord() -> { pid, time, argv, cwd } | null / resumeReports() -> [{ verdict, reason?, pid?, time?, argv?, cwd? }]
 terminal.resume(options?) -> Terminal   (OSC 7577: needs capabilities: { programResume: true }; quits like a terminal, keeps the record, starts its argv in its cwd, same isolated HOME)
 terminal.setTheme("Dracula" | { base, background, foreground, cursor, cursorText, palette })

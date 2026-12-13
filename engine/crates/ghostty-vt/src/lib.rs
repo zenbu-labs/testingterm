@@ -513,13 +513,42 @@ type WritePtyCallback = dyn FnMut(&[u8]) + Send;
 
 const MAX_CLIPBOARD_BYTES: usize = 192 * 1024;
 
+pub type ClipboardEntries = Vec<(String, Vec<u8>)>;
+
+// MIME types are listed space separated, so one with spaces or controls would read as others.
+pub fn valid_clipboard_mime(mime: &str) -> bool {
+    !mime.is_empty() && !mime.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+// A MIME type given twice keeps its first place and its last data.
+pub fn upsert_clipboard_entry(entries: &mut ClipboardEntries, mime: String, data: Vec<u8>) {
+    match entries.iter_mut().find(|(m, _)| *m == mime) {
+        Some(entry) => entry.1 = data,
+        None => entries.push((mime, data)),
+    }
+}
+
+// fixme: placeholder copy
+/// Who may use the in-memory clipboard: OSC 52 queries and kitty clipboard (OSC 5522) data reads without a paste password (`read`), kitty clipboard writes (`write`), and the kitty clipboard protocol at all (`kitty`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClipboardPolicy {
+    pub read: bool,
+    pub write: bool,
+    pub kitty: bool,
+}
+
 #[derive(Default)]
 struct TerminalCallbackState {
     write_pty: Option<Box<WritePtyCallback>>,
+    // While Some, pty writes land here instead of the callback.
+    captured: Option<Vec<u8>>,
     bell_count: u16,
     pwd_changes: Vec<Vec<u8>>,
+    #[cfg(test)]
     clipboard_writes: Vec<Vec<u8>>,
-    clipboard: Option<Vec<u8>>,
+    clipboard: Option<ClipboardEntries>,
+    clipboard_generation: u64,
+    clipboard_policy: ClipboardPolicy,
     xtversion: String,
     size_report: ffi::GhosttySizeReportSize,
     color_scheme: Option<ColorScheme>,
@@ -581,15 +610,36 @@ unsafe extern "C" fn write_pty_trampoline(
         return;
     }
     let state = unsafe { &mut *(userdata.cast::<TerminalCallbackState>()) };
-    let Some(callback) = state.write_pty.as_mut() else {
-        return;
-    };
     let bytes = if len == 0 {
         &[]
     } else {
         unsafe { slice::from_raw_parts(data, len) }
     };
+    if let Some(captured) = state.captured.as_mut() {
+        captured.extend_from_slice(bytes);
+        return;
+    }
+    let Some(callback) = state.write_pty.as_mut() else {
+        return;
+    };
     callback(bytes);
+}
+
+impl TerminalCallbackState {
+    fn store_clipboard(&mut self, entries: Option<ClipboardEntries>) {
+        self.clipboard_generation += 1;
+        self.clipboard = entries;
+    }
+
+    fn clipboard_text(&self) -> Option<&[u8]> {
+        let entries = self.clipboard.as_ref()?;
+        let text = entries.iter().find(|(mime, _)| mime == "text/plain").or_else(|| entries.iter().find(|(mime, _)| is_text_mime(mime.as_bytes())));
+        Some(text.map_or(&[][..], |(_, data)| data.as_slice()))
+    }
+}
+
+fn is_text_mime(mime: &[u8]) -> bool {
+    matches!(mime, b"text/plain" | b"text/plain;charset=utf-8" | b"UTF8_STRING" | b"TEXT" | b"STRING")
 }
 
 unsafe extern "C" fn clipboard_write_trampoline(
@@ -636,8 +686,14 @@ unsafe fn capture_clipboard_write(
 
     // SAFETY: userdata is the TerminalCallbackState installed with this terminal.
     let state = unsafe { &mut *userdata.cast::<TerminalCallbackState>() };
+    if request.kitty {
+        if !state.clipboard_policy.kitty {
+            return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_DENIED;
+        }
+        return unsafe { capture_kitty_clipboard_write(state, request) };
+    }
     if request.contents_len == 0 {
-        state.clipboard = Some(Vec::new());
+        state.store_clipboard(Some(Vec::new()));
         return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS;
     }
     if request.contents_len != 1 {
@@ -671,8 +727,44 @@ unsafe fn capture_clipboard_write(
     if bytes.len() > MAX_CLIPBOARD_BYTES {
         return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA;
     }
+    #[cfg(test)]
     state.clipboard_writes.push(bytes.to_vec());
-    state.clipboard = Some(bytes.to_vec());
+    state.store_clipboard(Some(vec![("text/plain".to_string(), bytes.to_vec())]));
+    ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS
+}
+
+// A kitty clipboard write replaces the whole clipboard with every representation it carried, in the order they came.
+unsafe fn capture_kitty_clipboard_write(
+    state: &mut TerminalCallbackState,
+    request: &ffi::GhosttyClipboardWrite,
+) -> ffi::GhosttyClipboardWriteResult {
+    if !state.clipboard_policy.write {
+        return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_DENIED;
+    }
+    if request.location != ffi::GhosttyClipboardLocation_GHOSTTY_CLIPBOARD_LOCATION_STANDARD {
+        return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED;
+    }
+    if request.contents_len > 0 && request.contents.is_null() {
+        return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA;
+    }
+    let contents = if request.contents_len == 0 {
+        &[][..]
+    } else {
+        // SAFETY: libghostty-vt keeps the contents and their strings alive for the callback.
+        unsafe { slice::from_raw_parts(request.contents, request.contents_len) }
+    };
+    let mut entries: ClipboardEntries = Vec::with_capacity(contents.len());
+    for content in contents {
+        // SAFETY: the strings are borrowed from the live callback request.
+        let (Some(mime), Some(data)) = (unsafe { borrowed_bytes(content.mime) }, unsafe { borrowed_bytes(content.data) }) else {
+            return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA;
+        };
+        let Some(mime) = std::str::from_utf8(mime).ok().filter(|m| valid_clipboard_mime(m)) else {
+            return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA;
+        };
+        upsert_clipboard_entry(&mut entries, mime.to_string(), data.to_vec());
+    }
+    state.store_clipboard(Some(entries));
     ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS
 }
 
@@ -681,38 +773,75 @@ unsafe extern "C" fn clipboard_read_trampoline(
     userdata: *mut c_void,
     read: *const ffi::GhosttyClipboardRead,
 ) {
-    let required_size = std::mem::offset_of!(ffi::GhosttyClipboardRead, reply)
-        + std::mem::size_of::<ffi::GhosttyClipboardReadReplyFn>();
     // SAFETY: size is the leading field of the live request.
-    if userdata.is_null() || read.is_null() || unsafe { (*read).size } < required_size {
+    if userdata.is_null() || read.is_null() || unsafe { (*read).size } < mem::size_of::<ffi::GhosttyClipboardRead>() {
         return;
     }
     // SAFETY: userdata is the TerminalCallbackState installed with this terminal.
     let state = unsafe { &*userdata.cast::<TerminalCallbackState>() };
     // SAFETY: the size check covers `reply`, and the request lives for this call.
-    let Some(reply) = (unsafe { (*read).reply }) else {
+    let request = unsafe { &*read };
+    let Some(reply) = request.reply else {
         return;
     };
-    // Without contents, returning without a reply answers OSC 52 with an empty clipboard.
-    let Some(text) = state.clipboard.as_deref() else {
+    let answer = |result, contents: &[ffi::GhosttyClipboardContent], available: &[ffi::GhosttyString]| {
+        let answer = ffi::GhosttyClipboardReadReply {
+            size: mem::size_of::<ffi::GhosttyClipboardReadReply>(),
+            result,
+            contents: contents.as_ptr(),
+            contents_len: contents.len(),
+            available: available.as_ptr(),
+            available_len: available.len(),
+            remember: false,
+        };
+        // SAFETY: reply is the terminal's answer function for this live request; the arrays outlive the call.
+        unsafe { reply(read, &answer) };
+    };
+    let success = ffi::GhosttyClipboardReadResult_GHOSTTY_CLIPBOARD_READ_RESULT_SUCCESS;
+    let string = |bytes: &[u8]| ffi::GhosttyString { ptr: bytes.as_ptr(), len: bytes.len() };
+    if !request.kitty {
+        // An OSC 52 query left unanswered gets no reply, like a terminal that refuses clipboard reads.
+        if !state.clipboard_policy.read {
+            return;
+        }
+        let contents: Vec<ffi::GhosttyClipboardContent> = state
+            .clipboard_text()
+            .map(|text| ffi::GhosttyClipboardContent { mime: string(b"text/plain"), data: string(text) })
+            .into_iter()
+            .collect();
+        return answer(success, &contents, &[]);
+    }
+    if !state.clipboard_policy.kitty {
         return;
+    }
+    if request.location != ffi::GhosttyClipboardLocation_GHOSTTY_CLIPBOARD_LOCATION_STANDARD {
+        return answer(ffi::GhosttyClipboardReadResult_GHOSTTY_CLIPBOARD_READ_RESULT_UNSUPPORTED, &[], &[]);
+    }
+    // Listing the types is always allowed; data needs a paste password (granted) or permission to read.
+    if request.mimes_len > 0 && !request.granted && !state.clipboard_policy.read {
+        return;
+    }
+    let entries = state.clipboard.as_deref().unwrap_or_default();
+    let mimes = if request.mimes_len == 0 || request.mimes.is_null() {
+        &[][..]
+    } else {
+        // SAFETY: libghostty-vt keeps the requested MIME strings alive for the callback.
+        unsafe { slice::from_raw_parts(request.mimes, request.mimes_len) }
     };
-    let mime = b"text/plain";
-    let content = ffi::GhosttyClipboardContent {
-        mime: ffi::GhosttyString { ptr: mime.as_ptr(), len: mime.len() },
-        data: ffi::GhosttyString { ptr: text.as_ptr(), len: text.len() },
-    };
-    let answer = ffi::GhosttyClipboardReadReply {
-        size: mem::size_of::<ffi::GhosttyClipboardReadReply>(),
-        result: ffi::GhosttyClipboardReadResult_GHOSTTY_CLIPBOARD_READ_RESULT_SUCCESS,
-        contents: &content,
-        contents_len: 1,
-        available: ptr::null(),
-        available_len: 0,
-        remember: false,
-    };
-    // SAFETY: reply is the terminal's answer function for this live request; content outlives the call.
-    unsafe { reply(read, &answer) };
+    let mut contents = Vec::new();
+    for mime in mimes {
+        // SAFETY: borrowed from the live request.
+        let Some(wanted) = (unsafe { borrowed_bytes(*mime) }) else { continue };
+        let found = entries
+            .iter()
+            .find(|(m, _)| m.as_bytes() == wanted)
+            .or_else(|| is_text_mime(wanted).then(|| entries.iter().find(|(m, _)| is_text_mime(m.as_bytes()))).flatten());
+        if let Some((_, data)) = found {
+            contents.push(ffi::GhosttyClipboardContent { mime: *mime, data: string(data) });
+        }
+    }
+    let available: Vec<ffi::GhosttyString> = entries.iter().map(|(m, _)| string(m.as_bytes())).collect();
+    answer(success, &contents, &available);
 }
 
 unsafe extern "C" fn xtversion_trampoline(_terminal: ffi::GhosttyTerminal, userdata: *mut c_void) -> ffi::GhosttyString {
@@ -1234,24 +1363,77 @@ impl Terminal {
         mem::take(&mut self.callback_state.pwd_changes)
     }
 
+    #[cfg(test)]
     pub fn take_clipboard_writes(&mut self) -> Vec<Vec<u8>> {
         mem::take(&mut self.callback_state.clipboard_writes)
     }
 
     // fixme: placeholder copy
-    /// The in-memory clipboard: the last OSC 52 write, or what `set_clipboard` put there.
+    /// The in-memory clipboard's text/plain: None until something is copied or set, empty when the clipboard holds no text.
     pub fn clipboard(&self) -> Option<&[u8]> {
-        self.callback_state.clipboard.as_deref()
-    }
-
-    pub fn set_clipboard(&mut self, contents: Option<Vec<u8>>) {
-        self.callback_state.clipboard = contents;
+        self.callback_state.clipboard_text()
     }
 
     // fixme: placeholder copy
-    /// Answer OSC 52 read queries with the in-memory clipboard. Off by default: queries get no reply.
-    pub fn enable_clipboard_reads(&mut self) -> Result<(), Error> {
-        let callback: ffi::GhosttyTerminalClipboardReadFn = Some(clipboard_read_trampoline);
+    /// Every representation on the in-memory clipboard, by MIME type, in the order they were put there.
+    pub fn clipboard_data(&self) -> Option<&[(String, Vec<u8>)]> {
+        self.callback_state.clipboard.as_deref()
+    }
+
+    // fixme: placeholder copy
+    /// Goes up every time something puts contents on the clipboard.
+    pub fn clipboard_generation(&self) -> u64 {
+        self.callback_state.clipboard_generation
+    }
+
+    pub fn set_clipboard(&mut self, contents: Option<Vec<u8>>) {
+        self.set_clipboard_data(contents.map(|text| vec![("text/plain".to_string(), text)]));
+    }
+
+    pub fn set_clipboard_data(&mut self, entries: Option<ClipboardEntries>) {
+        self.callback_state.store_clipboard(entries);
+    }
+
+    // fixme: placeholder copy
+    /// Send a kitty clipboard paste event (mode 5522) listing the clipboard's MIME types with a fresh one-time password, and return its bytes instead of writing them. None when mode 5522 is off.
+    pub fn paste_event(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        if !self.callback_state.clipboard_policy.kitty || !self.mode_get(5522)? {
+            return Ok(None);
+        }
+        unsafe extern "C" fn no_data(_: *mut c_void, _: ffi::GhosttyString, _: ffi::GhosttyWriter) -> bool {
+            false
+        }
+        let mimes: Vec<ffi::GhosttyString> = self
+            .callback_state
+            .clipboard
+            .iter()
+            .flatten()
+            .map(|(mime, _)| ffi::GhosttyString { ptr: mime.as_ptr(), len: mime.len() })
+            .collect();
+        let paste = ffi::GhosttyPaste {
+            size: mem::size_of::<ffi::GhosttyPaste>(),
+            location: ffi::GhosttyClipboardLocation_GHOSTTY_CLIPBOARD_LOCATION_STANDARD,
+            source: ffi::GhosttyPasteSource_GHOSTTY_PASTE_SOURCE_CLIPBOARD,
+            mimes: if mimes.is_empty() { ptr::null() } else { mimes.as_ptr() },
+            mimes_len: mimes.len(),
+            reader: ffi::GhosttyMimeReader { read: Some(no_data), userdata: ptr::null_mut() },
+            allow_unsafe: true,
+        };
+        self.callback_state.captured = Some(Vec::new());
+        let mut written = false;
+        // SAFETY: self.raw is live; paste and mimes outlive the call, and pty writes go to `captured`.
+        let result = unsafe { ffi::ghostty_terminal_paste(self.raw, &paste, &mut written) };
+        let captured = self.callback_state.captured.take().unwrap_or_default();
+        result.into_result()?;
+        Ok(Some(captured))
+    }
+
+    // fixme: placeholder copy
+    /// Answer clipboard reads and kitty clipboard (OSC 5522) requests from the in-memory clipboard under `policy`. Without this, OSC 52 queries get no reply and OSC 5522 reads are refused.
+    pub fn set_clipboard_policy(&mut self, policy: ClipboardPolicy) -> Result<(), Error> {
+        self.callback_state.clipboard_policy = policy;
+        let installed = policy.read || policy.kitty;
+        let callback: ffi::GhosttyTerminalClipboardReadFn = installed.then_some(clipboard_read_trampoline as _);
         unsafe {
             ffi::ghostty_terminal_set(
                 self.raw,
@@ -5285,7 +5467,7 @@ mod tests {
         terminal
             .set_write_pty_callback(move |bytes| captured.lock().unwrap().extend_from_slice(bytes))
             .unwrap();
-        terminal.enable_clipboard_reads().unwrap();
+        terminal.set_clipboard_policy(ClipboardPolicy { read: true, write: true, kitty: false }).unwrap();
         terminal.write(b"\x1b]52;c;?\x07");
         let empty = std::mem::take(&mut *replies.lock().unwrap());
         terminal.write(b"\x1b]52;c;aGVsbG8=\x07\x1b]52;c;?\x1b\\");
@@ -5299,6 +5481,103 @@ mod tests {
         assert_eq!(terminal.clipboard(), Some(b"".as_slice()));
         assert_eq!(String::from_utf8_lossy(&replies.lock().unwrap()), "\x1b]52;c;\x07");
         assert_eq!(String::from_utf8_lossy(&empty), "\x1b]52;c;\x07");
+    }
+
+    fn kitty_terminal(policy: ClipboardPolicy) -> (Terminal, Arc<Mutex<Vec<u8>>>) {
+        let mut terminal = Terminal::new(10, 3, 0).unwrap();
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&replies);
+        terminal
+            .set_write_pty_callback(move |bytes| captured.lock().unwrap().extend_from_slice(bytes))
+            .unwrap();
+        terminal.set_clipboard_policy(policy).unwrap();
+        (terminal, replies)
+    }
+
+    fn take(replies: &Arc<Mutex<Vec<u8>>>) -> String {
+        String::from_utf8(std::mem::take(&mut *replies.lock().unwrap())).unwrap()
+    }
+
+    fn b64(text: &str) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(text)
+    }
+
+    #[test]
+    fn kitty_clipboard_reads_list_freely_and_need_permission_for_data() {
+        let (mut terminal, replies) = kitty_terminal(ClipboardPolicy { read: false, write: true, kitty: true });
+        terminal.set_clipboard_data(Some(vec![("image/png".into(), b"PNG".to_vec()), ("text/plain".into(), b"hi".to_vec())]));
+        let listing = format!("\x1b]5522;type=read:status=DATA:mime={};{}\x1b\\", b64("."), b64("image/png text/plain\n"));
+        terminal.write(format!("\x1b]5522;type=read;{}\x1b\\", b64(".")).as_bytes());
+        assert_eq!(take(&replies), format!("\x1b]5522;type=read:status=OK\x1b\\{listing}\x1b]5522;type=read:status=DONE\x1b\\"));
+        terminal.write(format!("\x1b]5522;type=read:id=a1;{}\x1b\\", b64("text/plain")).as_bytes());
+        assert_eq!(take(&replies), "\x1b]5522;type=read:status=EPERM:id=a1\x1b\\");
+        terminal.write(format!("\x1b]5522;type=read:loc=primary;{}\x1b\\", b64(".")).as_bytes());
+        assert_eq!(take(&replies), "\x1b]5522;type=read:status=ENOSYS\x1b\\");
+        terminal.write(b"\x1b]5522;type=read;!!not base64!!\x1b\\");
+        assert_eq!(take(&replies), "", "an undecodable MIME list is dropped, like kitty");
+        terminal.write(b"\x1b]52;c;?\x07");
+        assert_eq!(take(&replies), "", "OSC 52 queries still get no reply without clipboardRead");
+
+        let (mut terminal, replies) = kitty_terminal(ClipboardPolicy { read: true, write: true, kitty: true });
+        terminal.set_clipboard_data(Some(vec![("image/png".into(), vec![9; 5000]), ("text/plain".into(), b"hi".to_vec())]));
+        let request = format!("\x1b]5522;type=read:id=x9:future=1;{}\x07", b64("UTF8_STRING image/png missing/type"));
+        let (first, second) = request.as_bytes().split_at(17);
+        terminal.write(first);
+        terminal.write(second);
+        let reply = take(&replies);
+        let packets: Vec<&str> = reply.split('\x07').filter(|p| !p.is_empty()).collect();
+        assert_eq!(packets.len(), 5, "OK, the text, two image chunks of at most 4096 bytes, DONE: {reply:?}");
+        assert!(packets.iter().all(|p| p.contains(":id=x9")), "every packet echoes the id");
+        assert_eq!(packets[1], format!("\x1b]5522;type=read:status=DATA:id=x9:mime={};{}", b64("UTF8_STRING"), b64("hi")));
+        use base64::Engine as _;
+        let chunk = |p: &str| base64::engine::general_purpose::STANDARD.decode(p.rsplit(';').next().unwrap()).unwrap().len();
+        assert_eq!((chunk(packets[2]), chunk(packets[3])), (4096, 904));
+    }
+
+    #[test]
+    fn kitty_paste_events_grant_one_data_read() {
+        let (mut terminal, replies) = kitty_terminal(ClipboardPolicy { read: false, write: true, kitty: true });
+        terminal.set_clipboard_data(Some(vec![("image/png".into(), b"PNG".to_vec())]));
+        assert_eq!(terminal.paste_event().unwrap(), None, "no event while mode 5522 is off");
+        terminal.write(b"\x1b[?2004h\x1b[?5522h");
+        let event = String::from_utf8(terminal.paste_event().unwrap().unwrap()).unwrap();
+        assert!(take(&replies).is_empty(), "the event is returned, not written");
+        let pw = event.split(":pw=").nth(1).unwrap().split(|c| c == '\x1b' || c == ';' || c == ':').next().unwrap().to_string();
+        assert!(event.starts_with(&format!("\x1b]5522;type=read:status=OK:pw={pw}\x1b\\")), "{event:?}");
+        assert!(event.contains(&format!(":mime={}:pw={pw};{}", b64("."), b64("image/png\n"))), "{event:?}");
+        let read = format!("\x1b]5522;type=read:pw={pw}:name={};{}\x1b\\", b64("Paste event"), b64("image/png"));
+        terminal.write(read.as_bytes());
+        assert!(take(&replies).contains(&format!(";{}\x1b\\", b64("PNG"))));
+        terminal.write(read.as_bytes());
+        assert_eq!(take(&replies), "\x1b]5522;type=read:status=EPERM\x1b\\", "the password works once");
+    }
+
+    #[test]
+    fn kitty_clipboard_writes_replace_the_clipboard() {
+        let (mut terminal, replies) = kitty_terminal(ClipboardPolicy { read: false, write: true, kitty: true });
+        terminal.set_clipboard(Some(b"old".to_vec()));
+        let before = terminal.clipboard_generation();
+        let png = b64("PNGDATA");
+        terminal.write(format!("\x1b]5522;type=write:id=w\x1b\\\x1b]5522;type=wdata:mime={m};{}\x1b\\", &png[..4], m = b64("image/png")).as_bytes());
+        terminal.write(format!("\x1b]5522;type=wdata:mime={m};{}\x1b\\\x1b]5522;type=wdata:mime={t};{}\x1b\\\x1b]5522;type=wdata\x1b\\", &png[4..], b64("hi"), m = b64("image/png"), t = b64("text/plain")).as_bytes());
+        assert_eq!(take(&replies), "\x1b]5522;type=write:status=DONE:id=w\x1b\\");
+        assert_eq!(terminal.clipboard_data().unwrap(), &[("image/png".to_string(), b"PNGDATA".to_vec()), ("text/plain".to_string(), b"hi".to_vec())]);
+        assert_eq!(terminal.clipboard(), Some(b"hi".as_slice()));
+        assert_ne!(terminal.clipboard_generation(), before);
+        terminal.set_clipboard_data(Some(vec![("image/png".into(), b"P".to_vec()), ("UTF8_STRING".into(), b"alias".to_vec())]));
+        assert_eq!(terminal.clipboard(), Some(b"alias".as_slice()), "text under another text MIME name is the clipboard's text");
+        terminal.write(b"\x1b]52;p;Yw==\x07");
+        assert_eq!(terminal.clipboard_data().unwrap(), &[("text/plain".to_string(), b"c".to_vec())], "OSC 52 copies replace every representation");
+        terminal.write(b"\x1b]5522;type=write:loc=primary\x1b\\\x1b]5522;type=wdata\x1b\\");
+        assert_eq!(take(&replies), "\x1b]5522;type=write:status=ENOSYS\x1b\\");
+        terminal.write(format!("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime={};{}\x1b\\\x1b]5522;type=wdata\x1b\\", b64("a b"), b64("x")).as_bytes());
+        assert_eq!(take(&replies), "\x1b]5522;type=write:status=EINVAL\x1b\\", "a MIME type with a space would break the listing");
+
+        let (mut terminal, replies) = kitty_terminal(ClipboardPolicy { read: true, write: false, kitty: true });
+        terminal.write(format!("\x1b]5522;type=write\x1b\\\x1b]5522;type=wdata:mime={};{}\x1b\\\x1b]5522;type=wdata\x1b\\", b64("text/plain"), b64("x")).as_bytes());
+        assert_eq!(take(&replies), "\x1b]5522;type=write:status=EPERM\x1b\\");
+        assert_eq!(terminal.clipboard(), None);
     }
 
     #[test]

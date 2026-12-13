@@ -4,6 +4,14 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.42
+
+- The kitty clipboard protocol (OSC 5522), so image paste can be tested. A program that asks `CSI ? 5522 $ p` learns the terminal supports it, and can list the clipboard's MIME types, read their bytes and write any MIME type. New `kittyClipboard` capability (`--disable kitty-clipboard` / `--enable kitty-clipboard`), on in `full` like Ghostty 1.4, off in the other presets.
+- The clipboard holds any MIME type: `term.setClipboard({ "image/png": png, "text/plain": "shot.png" })` (a string is still text/plain), `term.clipboardData()` returns every type including what the program wrote with OSC 5522, and `term.clipboard()` / `toHaveClipboard` keep reading the text. CLI: `testingterm clipboard --mime image/png --file shot.png` (repeatable), `--mime <type> --out <path>` and `--list`.
+- `term.paste()` with no text (CLI: `testingterm paste`) presses the paste shortcut: a program that turned on kitty paste events (mode 5522) gets a paste event listing the clipboard's types with a one-time password it reads them with; any other program gets the clipboard's text, bracketed when it asked, or nothing. `screen().pasteEvents` says whether mode 5522 is on. `term.paste(text)` is unchanged: it pastes the text, as kitty and Ghostty do for text that doesn't come from the clipboard. Under `full`, a program that turns on mode 5522 now gets a paste event from `paste()` instead of bracketed paste, like it would in Ghostty.
+- A request for just the list of types, and a read after a paste event, are always answered; other OSC 5522 data reads are answered with `clipboardRead: true` and get `EPERM` without it. Writes follow the `clipboard` capability (`EPERM` when off). The primary selection gets `ENOSYS`. OSC 52 is unchanged: a query without `clipboardRead` still gets no reply.
+- Big writes to the program no longer hold up the terminal. Replies over 16 KB (a 5 MB image is about 1,700 OSC 5522 packets) are written by a separate thread, in order with input, so reads, screenshots and other requests keep being answered while a program that isn't reading has a reply waiting.
+
 ## 0.0.41
 
 - On Linux, a profile of a program that keeps every CPU busy now counts all of its CPU. Linux counts CPU in 10ms ticks, so a 50ms sample can read more than the CPUs could do in 50ms; the profile caps each sample at that, and the part over the cap used to be dropped, about 1% of the CPU on a 2-CPU machine. That part now counts in the next reading, so the profile's total matches what the kernel reports (`times`, `wait4`) within a tick, and the `program` track and each process's own track stay consistent.

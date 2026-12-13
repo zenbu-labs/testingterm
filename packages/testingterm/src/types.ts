@@ -32,7 +32,7 @@ export type Theme = ThemeName | ThemeColors;
 /**
  * Terminals to imitate:
  * - full: everything testingterm supports (default)
- * - xterm: no kitty keyboard or graphics, no synchronized output, XTVERSION answers XTerm(414)
+ * - xterm: no kitty keyboard, graphics or clipboard, no synchronized output, XTVERSION answers XTerm(414)
  * - apple-terminal: 256 colors, no kitty protocols, clipboard, hyperlinks, synchronized output or XTVERSION
  * - tmux: TERM=tmux-256color, no kitty protocols, XTVERSION answers tmux 3.8
  * - basic: TERM=xterm, 16 colors, few extras
@@ -74,6 +74,14 @@ export interface Capabilities {
   // fixme: placeholder copy
   /** Answer OSC 52 read queries with the in-memory clipboard. Default: false, like terminals that refuse reads (queries get no reply). */
   clipboardRead?: boolean;
+  // fixme: placeholder copy
+  /**
+   * The kitty clipboard protocol (OSC 5522): programs list, read and write the clipboard by MIME type, and with mode
+   * 5522 on, {@link Terminal.paste} with no text sends a paste event instead of bracketed paste. A request for just the
+   * list of types and a read after a paste event are always answered; other reads need `clipboardRead` and are refused with EPERM
+   * without it. Default: on in full (Ghostty has it), off in the other presets.
+   */
+  kittyClipboard?: boolean;
   // fixme: placeholder copy
   /**
    * Act as an OSC 7577 (Program Resume Protocol) terminal: give the program a fresh `OSC7577_TOKEN`, check its
@@ -227,6 +235,9 @@ export interface Screen {
   /** Whether the program asked for mouse events. Clicks do nothing when it didn't. */
   mouseTracking: boolean;
   bracketedPaste: boolean;
+  // fixme: placeholder copy
+  /** Whether the program turned on kitty clipboard paste events (mode 5522). */
+  pasteEvents: boolean;
   // fixme: placeholder copy
   /** Kitty keyboard protocol flags the program enabled (0 when off). */
   kittyKeyboard: number;
