@@ -1,9 +1,9 @@
 import { isDeepStrictEqual, inspect } from "node:util";
 
 import { Locator, findParams, type TextQuery } from "./locator.ts";
-import { endedByExit, until, waitedFor, type Read } from "./observe.ts";
+import { endedByExit, lastReport, until, waitedFor, type Read } from "./observe.ts";
 import { Terminal } from "./terminal.ts";
-import type { Point, ResumeRecord, ResumeReport, Screen } from "./types.ts";
+import type { Point, ResumeRecord, ResumeReport, Screen, StatusRecord, StatusReport } from "./types.ts";
 
 export class AssertionError extends Error {
   readonly screen: string | undefined;
@@ -54,6 +54,13 @@ export interface TerminalAssertions {
    * arguments waits until there is no record; with `argv` or `cwd` it waits until the record is not that one.
    */
   toHaveResumeRecord(expected?: { argv?: string[]; cwd?: string | null }, options?: { timeout?: number }): Promise<void>;
+  // fixme: placeholder copy
+  /**
+   * Waits until the program has an OSC 7501 status record with these fields, like `{ state: "blocked", kind: "permission" }`.
+   * Fields left out match anything, except `id`: left out, it means the root record (`id: null`). `.not` waits until
+   * no record matches.
+   */
+  toHaveStatus(expected?: Partial<StatusRecord>, options?: { timeout?: number }): Promise<void>;
   // fixme: placeholder copy
   /** Waits until the pixel at `point` (screenshot pixels, or the center of a `{ col, row }` cell) is `color` ("#rrggbb"), each channel within `tolerance` (default 0). */
   toHaveColorAt(point: Point, color: string, options?: { tolerance?: number; timeout?: number }): Promise<void>;
@@ -169,12 +176,19 @@ function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAsser
       const { passed, reply } = await until(terminal, "resume", {}, (r) => fits(r.record as ResumeRecord | null) !== negated, timeout);
       if (passed) return;
       const last = reply.record as ResumeRecord | null;
-      const report = (reply.reports as ResumeReport[]).at(-1);
       const wanted = expected?.argv !== undefined || expected?.cwd !== undefined ? ` ${inspect(expected)}` : "";
       // fixme: placeholder copy
-      const lastReport = report ? `the last report was ${report.verdict}${report.reason ? `: ${report.reason}` : ""}` : "the program sent no reports";
+      fail(`expected ${negated ? "no " : "a "}resume record${wanted} within ${timeout}ms, but the record is ${last === null ? "empty" : inspect(last)}; ${lastReport((reply.reports as ResumeReport[]).at(-1))}`);
+    },
+    async toHaveStatus(expected = {}, options) {
+      const timeout = timeoutOf(options);
+      const wanted: Partial<StatusRecord> = { ...expected, id: expected.id ?? null };
+      const fits = (record: StatusRecord) => Object.entries(wanted).every(([key, value]) => value === undefined || record[key as keyof StatusRecord] === value);
+      const { passed, reply } = await until(terminal, "status", {}, (r) => (r.records as StatusRecord[]).some(fits) !== negated, timeout);
+      if (passed) return;
+      const records = reply.records as StatusRecord[];
       // fixme: placeholder copy
-      fail(`expected ${negated ? "no " : "a "}resume record${wanted} within ${timeout}ms, but the record is ${last === null ? "empty" : inspect(last)}; ${lastReport}`);
+      fail(`expected ${negated ? "no " : "a "}status record matching ${inspect(wanted, { breakLength: Infinity })} ${waitedFor(timeout, reply.exited === true)}, but the records are ${records.length ? inspect(records, { breakLength: Infinity }) : "empty"}; ${lastReport(reply.last as StatusReport | null)}`);
     },
     async toHaveCursorAt(cell, options) {
       const timeout = timeoutOf(options);

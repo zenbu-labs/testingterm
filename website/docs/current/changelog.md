@@ -4,6 +4,12 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.43
+
+- Program status (OSC 7501, the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)), so a test can check what a program tells the terminal it is doing: working, blocked on a permission prompt, done. Programs built on pixel send it with `root.setStatus`. Every terminal records the reports the way upstream libghostty-vt parses them and keeps one record per id: a report replaces its record, `state=clear` removes a record and everything beneath it, a record without `app` shows its nearest ancestor's, the program's exit or a new shell prompt drops `working` and `blocked` records, a full reset drops all, and past 256 records the least recently updated goes.
+- `expect(term).toHaveStatus({ state: "blocked", kind: "permission" })` waits until a record has those fields (`id` left out means the root record; `.not` works), and wakes on each report like the other assertions. `term.status()` returns the records as `{ id, state, kind, progress, app, title, msg }` with `title` and `msg` decoded, and `term.statusReports()` every report with when it arrived and whether it was accepted, cleared or ignored, and why (no state or an unknown one, a bad id, bad base64, a broken size limit). CLI: `testingterm status [--json] [--reports]`.
+- New `programStatus` capability (`--disable program-status`): answers the protocol's support query, `OSC 7501 ; ?`. On in `full`, off in the other presets.
+
 ## 0.0.42
 
 - The kitty clipboard protocol (OSC 5522), so image paste can be tested. A program that asks `CSI ? 5522 $ p` learns the terminal supports it, and can list the clipboard's MIME types, read their bytes and write any MIME type. New `kittyClipboard` capability (`--disable kitty-clipboard` / `--enable kitty-clipboard`), on in `full` like Ghostty 1.4, off in the other presets.

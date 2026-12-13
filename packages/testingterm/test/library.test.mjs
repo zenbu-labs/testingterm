@@ -656,6 +656,58 @@ test("the program's OSC 52 copies land on the terminal's own clipboard", async (
   await term.close();
 });
 
+test("OSC 7501 status reports become records that toHaveStatus waits on", async () => {
+  const term = launch(["node", path.join(fixtures, "status.mjs")], { artifacts: out });
+  await expect(term).toHaveStatus({ state: "working", progress: 40, title: "Fix the bug" });
+  await expect(term).toHaveStatus({ id: "agents/a1", state: "working", app: "demo" });
+  assert.deepEqual(await term.status(), [
+    { id: null, state: "working", kind: null, progress: 40, app: "demo", title: "Fix the bug", msg: null },
+    { id: "agents/a1", state: "working", kind: null, progress: null, app: "demo", title: null, msg: null },
+  ]);
+  await expect(term).not.toHaveStatus({ state: "done" });
+  await assert.rejects(
+    expect(term).toHaveStatus({ state: "done" }, { timeout: 100 }),
+    /expected a status record matching \{ state: 'done', id: null \} within 100ms, but the records are \[.*state: 'working'.*\]; the last report was accepted$/,
+  );
+
+  const pending = expect(term).toHaveStatus({ state: "blocked", kind: "permission" });
+  await term.press("n");
+  await pending;
+  await expect(term).toHaveStatus({ msg: "Run ls?" });
+  await expect(term).not.toHaveStatus({ progress: 40 });
+
+  await term.press("y");
+  await expect(term).toHaveStatus({ state: "done" });
+  await expect(term).not.toHaveStatus({ id: "agents/a1" });
+  assert.deepEqual((await term.status()).map((r) => r.id), [null]);
+
+  await term.press("x");
+  await term.waitForText("sent a bad report");
+  await term.press("q");
+  await term.waitForExit();
+  await expect(term).toHaveStatus({ state: "done", app: "demo" });
+  const reports = await term.statusReports();
+  assert.deepEqual(
+    reports.map((r) => [r.verdict, r.record?.state ?? r.reason]),
+    [["accepted", "working"], ["accepted", "working"], ["accepted", "blocked"], ["cleared", "clear"], ["accepted", "done"], ["ignored", "unknown state: busy"]],
+  );
+  assert.equal(reports[5].body, "state=busy");
+  assert.ok(reports.every((r, i) => r.at >= (reports[i - 1]?.at ?? 0) && Math.abs(r.at - Date.now()) < 60_000));
+  await assert.rejects(expect(term).toHaveStatus({ state: "working" }, { timeout: 1000 }), /before the program exited.*the last report was ignored: unknown state: busy/);
+  await term.close();
+});
+
+test("the OSC 7501 support query is answered under programStatus, on in full and off in xterm", async () => {
+  const ask = `process.stdin.setRawMode(true); process.stdout.write("\\x1b]7501;?\\x07"); const t = setTimeout(() => { console.log("no reply"); process.exit(0); }, 500); process.stdin.on("data", (d) => { clearTimeout(t); console.log(JSON.stringify(d.toString())); process.exit(0); });`;
+  const full = launch(["node", "-e", ask], { artifacts: out });
+  await expect(full).toHaveText('"\\u001b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\\u0007"');
+  await full.close();
+  const xterm = launch(["node", "-e", ask], { artifacts: out, capabilities: "xterm" });
+  await expect(xterm).toHaveText("no reply");
+  assert.equal(xterm.capabilities.programStatus, false);
+  await xterm.close();
+});
+
 test("clipboardRead answers OSC 52 queries with the clipboard", async () => {
   const term = launch(["node", path.join(fixtures, "clipboard.mjs")], { artifacts: out, capabilities: { clipboardRead: true } });
   await term.waitForText("ready");

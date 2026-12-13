@@ -90,6 +90,13 @@ export interface Capabilities {
    */
   programResume?: boolean;
   // fixme: placeholder copy
+  /**
+   * Answer the OSC 7501 (Program Status Protocol) support query, `OSC 7501 ; ?`, so a program that asks before
+   * reporting learns it can. Reports are recorded either way; see {@link Terminal.status}. Default: on in full, off in
+   * the other presets.
+   */
+  programStatus?: boolean;
+  // fixme: placeholder copy
   /** OSC 8 links. */
   hyperlinks?: boolean;
   // fixme: placeholder copy
@@ -209,6 +216,52 @@ export interface ResumeReport {
   time?: number;
   argv?: string[];
   cwd?: string;
+}
+
+// fixme: placeholder copy
+/** What the program last reported with OSC 7501 for one id: what it is doing, so a tab could show it. */
+export interface StatusRecord {
+  // fixme: placeholder copy
+  /** The record's id, like "agents/abc", or null for the program's root record. */
+  id: string | null;
+  state: "idle" | "working" | "done" | "blocked" | "error";
+  // fixme: placeholder copy
+  /** What a blocked program waits for. */
+  kind: "permission" | "question" | "auth" | null;
+  // fixme: placeholder copy
+  /** Percent done, 0 to 100, while working or blocked. */
+  progress: number | null;
+  app: string | null;
+  // fixme: placeholder copy
+  /** Decoded from the report's base64. */
+  title: string | null;
+  // fixme: placeholder copy
+  /** Decoded from the report's base64. */
+  msg: string | null;
+}
+
+// fixme: placeholder copy
+/**
+ * One OSC 7501 sequence the program sent, and what the terminal did with it:
+ * - accepted: it became the record for its id
+ * - cleared: a `state=clear` report removed the record for its id and every record beneath it (every record without an id)
+ * - ignored: it had no effect (no state or an unknown one, a bad id, bad base64 or text, a broken size limit, cut
+ *   off). Unknown keys and values a state doesn't take are skipped without ignoring the report.
+ */
+export interface StatusReport {
+  // fixme: placeholder copy
+  /** When the terminal read it, in milliseconds since the Unix epoch. */
+  at: number;
+  verdict: "accepted" | "cleared" | "ignored";
+  // fixme: placeholder copy
+  /** Why it was ignored. */
+  reason?: string;
+  // fixme: placeholder copy
+  /** The report as sent, between `ESC ] 7501 ;` and its terminator. */
+  body: string;
+  // fixme: placeholder copy
+  /** What an accepted or cleared report said, decoded. A clear has `state: "clear"`. */
+  record?: Omit<StatusRecord, "state"> & { state: StatusRecord["state"] | "clear" };
 }
 
 export interface Cursor {

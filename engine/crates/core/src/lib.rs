@@ -10,6 +10,7 @@ mod output;
 mod profile;
 mod pty;
 pub mod resume;
+mod status;
 pub mod raster;
 mod screen;
 pub mod themes;

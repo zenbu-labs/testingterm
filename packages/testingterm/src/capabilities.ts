@@ -15,6 +15,7 @@ const FULL: ResolvedCapabilities = {
   clipboardRead: false,
   kittyClipboard: true,
   programResume: false,
+  programStatus: true,
   hyperlinks: true,
   title: true,
   graphemes: true,
@@ -22,10 +23,10 @@ const FULL: ResolvedCapabilities = {
 
 const PRESETS: Record<CapabilityPreset, Partial<Capabilities>> = {
   full: {},
-  xterm: { xtversion: "XTerm(414)", kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, synchronizedOutput: false, graphemes: false },
-  "apple-terminal": { xtversion: "", colors: 256, kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, synchronizedOutput: false, clipboard: false, hyperlinks: false, graphemes: false },
-  tmux: { term: "tmux-256color", xtversion: "tmux 3.8", kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, graphemes: false },
-  basic: { term: "xterm", xtversion: "", colors: 16, kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, synchronizedOutput: false, bracketedPaste: false, focusEvents: false, clipboard: false, hyperlinks: false, graphemes: false },
+  xterm: { xtversion: "XTerm(414)", kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, programStatus: false, synchronizedOutput: false, graphemes: false },
+  "apple-terminal": { xtversion: "", colors: 256, kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, programStatus: false, synchronizedOutput: false, clipboard: false, hyperlinks: false, graphemes: false },
+  tmux: { term: "tmux-256color", xtversion: "tmux 3.8", kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, programStatus: false, graphemes: false },
+  basic: { term: "xterm", xtversion: "", colors: 16, kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, programStatus: false, synchronizedOutput: false, bracketedPaste: false, focusEvents: false, clipboard: false, hyperlinks: false, graphemes: false },
   dumb: {
     term: "dumb",
     xtversion: "",
@@ -38,6 +39,7 @@ const PRESETS: Record<CapabilityPreset, Partial<Capabilities>> = {
     kittyKeyboard: false,
     kittyGraphics: false,
     kittyClipboard: false,
+    programStatus: false,
     clipboard: false,
     hyperlinks: false,
     title: false,

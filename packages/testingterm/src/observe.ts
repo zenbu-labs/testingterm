@@ -37,6 +37,12 @@ export function endedByExit(error: unknown): boolean {
   return (error as { exited?: boolean }).exited === true;
 }
 
+// What the terminal did with a program's last OSC report (resume or status), for messages that say why nothing matched.
+export function lastReport(last: { verdict: string; reason?: string } | null | undefined): string {
+  // fixme: placeholder copy
+  return last ? `the last report was ${last.verdict}${last.reason ? `: ${last.reason}` : ""}` : "the program sent no reports";
+}
+
 // Waits stop early once the program has exited, so failure messages say which it was.
 export function waitedFor(timeout: number, exited: boolean): string {
   // fixme: placeholder copy

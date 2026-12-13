@@ -52,6 +52,7 @@ Presets are approximations of those terminals, good for catching programs that a
 | `clipboard` | `true` | OSC 52 clipboard writes, to the terminal's own in-memory clipboard (`term.clipboard()`) |
 | `clipboardRead` | `false` | Answer OSC 52 read queries with that clipboard. Off by default, as in terminals that refuse or ask before reads: queries get no reply |
 | `kittyClipboard` | `true` in `full` | The kitty clipboard protocol (OSC 5522): programs list, read and write the clipboard by MIME type, and with mode 5522 on, `term.paste()` sends a paste event instead of bracketed paste. See [kitty clipboard](#kitty-clipboard-osc-5522). Off in the other presets |
+| `programStatus` | `true` in `full` | Answers the OSC 7501 support query (`OSC 7501 ; ?`) with the states and kinds it accepts, so a program that asks before reporting its status learns it can. Reports are recorded in every terminal either way (`term.status()`). Off in the other presets |
 | `programResume` | `false` | Act as an OSC 7577 terminal: give the program a token and keep its resume record. See [program resume](#program-resume-osc-7577) |
 | `hyperlinks` | `true` | OSC 8 links |
 | `title` | `true` | Setting the window title |
@@ -120,4 +121,4 @@ $ testingterm new --disable mouse,kitty-keyboard --colors 16 -- ./my-tui
 $ testingterm run tests/*.mjs --capabilities basic
 ```
 
-`--enable` turns features back on after a preset, `--enable clipboard-read` answers clipboard reads, `--disable kitty-clipboard` turns off OSC 5522 (`--enable kitty-clipboard` turns it on in other presets), and `--enable program-resume` turns on OSC 7577 (`testingterm resume-record` and `testingterm resume`); `--term` sets `TERM`, and `--xtversion <reply>` sets the XTVERSION answer (`--xtversion ""` for none). `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.
+`--enable` turns features back on after a preset, `--enable clipboard-read` answers clipboard reads, `--disable kitty-clipboard` turns off OSC 5522 (`--enable kitty-clipboard` turns it on in other presets), `--enable program-resume` turns on OSC 7577 (`testingterm resume-record` and `testingterm resume`), and `--disable program-status` leaves the OSC 7501 support query unanswered; `--term` sets `TERM`, and `--xtversion <reply>` sets the XTVERSION answer (`--xtversion ""` for none). `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.

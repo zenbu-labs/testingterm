@@ -79,6 +79,7 @@ testingterm clipboard --mime image/png --file shot.png   # put an image on the c
 testingterm paste                               # press the paste shortcut (paste event or the clipboard's text)
 testingterm resume-record                       # OSC 7577 resume command (new --enable program-resume)
 testingterm resume                              # quit like a terminal, start that command again
+testingterm status                              # what the program reports it is doing (OSC 7501); --reports for each report
 testingterm press Down Down Enter
 testingterm type "hello\n"
 testingterm click --text "Save"                 # waits for the text, clicks its center
@@ -143,6 +144,15 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   (`kittyClipboard`, on in `full`) answers listings and reads after a paste
   event; other reads need `clipboardRead: true`, or get EPERM. CLI: `testingterm
   clipboard --mime <type> --file <path>`, `--mime <type> --out <path>`, `--list`.
+- Program status: what a program reports with OSC 7501, the Program Status
+  Protocol (pixel's `setStatus`: working, blocked on a permission prompt,
+  done...), is kept per id; the program's exit drops working and blocked ones.
+  `await expect(term).toHaveStatus({ state: "blocked", kind: "permission" })`
+  waits for the root record to match (pass `id` for another record, `.not`
+  works); `term.status()` lists the records, root first, with `title` and `msg`
+  decoded, and `term.statusReports()` every report with its time and whether it
+  was accepted, cleared or ignored (and why). CLI: `testingterm status [--json]
+  [--reports]`.
 - Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`,
   `Home`, `End`, `PageUp`, `PageDown`, `F1`-`F12`, `space`, characters, and
   modifiers: `ctrl+c`, `shift+Tab`, `alt+x`, `cmd+s`.

@@ -56,6 +56,8 @@ Reads return the screen as the terminal presents it: during a synchronized updat
 | `clipboardData()` | Every MIME type on the clipboard as `{ [mime]: Uint8Array }`, including what the program wrote with OSC 5522 |
 | `resumeRecord()` | The program's OSC 7577 resume record `{ pid, time, argv, cwd }`, or `null`. After `close()`, the record the terminal kept. Needs `capabilities: { programResume: true }`, see [program resume](capabilities#program-resume-osc-7577) |
 | `resumeReports()` | Every OSC 7577 report, oldest first: `{ verdict, reason?, pid?, time?, argv?, cwd? }` |
+| `status()` | What the program reports it is doing with OSC 7501, the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) (pixel's `setStatus`): one record per id, the root record (`id: null`) first, as `{ id, state, kind, progress, app, title, msg }` with `title` and `msg` decoded and `null` for anything not reported. A report replaces its id's record, a record without `app` shows its nearest ancestor's, `state=clear` removes a record and every record beneath it, the program's exit (or a new shell prompt) drops `working` and `blocked` records, and a full reset drops all. Recorded in every terminal; see [`programStatus`](capabilities#features) for the support query |
+| `statusReports()` | Every OSC 7501 report, oldest first (the last 1000): `{ at, verdict, reason?, body, record? }`. `at` is when it arrived (ms since the epoch), `verdict` is `accepted`, `cleared` or `ignored` (with the `reason`: no state or an unknown one, a bad id, bad base64 or text, a broken size limit), `body` is the report as sent and `record` what an accepted or cleared report said. Unknown keys and values a state doesn't take are skipped, as the spec says, without ignoring the report |
 | `find(text)` | Every match: `{ text, row, col, width, x, y, w, h, center }` |
 | `info()` | `{ pid, programPid, cols, rows, cellWidth, cellHeight, fontSize, width, height, padding, scale, title, exited, exitCode, recordings, profiling, uptimeMs, visible }`. `pid` is the engine's process id and `programPid` the program's, `null` once the program has exited. `recordings` lists the paths being recorded |
 | `processes()` | The program and all its live descendants as `{ pid, ppid, name }`, the program first, then breadth first (up to 1024); `[]` once the program has exited. Use it or `programPid` to attach a profiler (`sample`, `perf`) instead of finding the process by name with `ps` or `pgrep` |
@@ -117,7 +119,7 @@ Properties: `id`, `name`, `command`, `artifacts`, `timeout`, `capabilities`, `so
 
 | Target | Matchers |
 | --- | --- |
-| `expect(terminal)` | `toHaveText`, `toHaveScreen`, `toHaveTitle`, `toHaveClipboard`, `toHaveResumeRecord`, `toHaveColorAt`, `toHaveCursorAt`, `toHaveExited` |
+| `expect(terminal)` | `toHaveText`, `toHaveScreen`, `toHaveTitle`, `toHaveClipboard`, `toHaveResumeRecord`, `toHaveStatus`, `toHaveColorAt`, `toHaveCursorAt`, `toHaveExited` |
 | `expect(locator)` | `toBeVisible`, `toHaveCount` |
 | `expect(value)` | `toBe`, `toEqual`, `toBeTruthy`, `toContain`, `toMatch`, `toBeGreaterThan`, `toBeLessThan` |
 
