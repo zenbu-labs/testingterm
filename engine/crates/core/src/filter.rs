@@ -29,6 +29,7 @@ pub struct Capabilities {
     pub kitty_graphics: Option<bool>,
     pub clipboard: Option<bool>,
     pub clipboard_read: Option<bool>,
+    pub kitty_clipboard: Option<bool>,
     pub program_resume: Option<bool>,
     pub hyperlinks: Option<bool>,
     pub title: Option<bool>,
@@ -72,6 +73,7 @@ impl Capabilities {
                 self.kitty_keyboard,
                 self.kitty_graphics,
                 self.clipboard,
+                self.kitty_clipboard,
                 self.hyperlinks,
                 self.title,
                 self.graphemes,
@@ -88,6 +90,7 @@ impl Capabilities {
             2026 => Self::on(self.synchronized_output),
             47 | 1047 | 1049 => Self::on(self.alternate_screen),
             2027 => Self::on(self.graphemes),
+            5522 => Self::on(self.kitty_clipboard),
             _ => true,
         }
     }
@@ -102,6 +105,14 @@ impl Capabilities {
 
     pub fn clipboard_read(&self) -> bool {
         self.clipboard_read == Some(true)
+    }
+
+    pub fn clipboard(&self) -> bool {
+        Self::on(self.clipboard)
+    }
+
+    pub fn kitty_clipboard(&self) -> bool {
+        Self::on(self.kitty_clipboard)
     }
 
     pub fn program_resume(&self) -> bool {
@@ -152,6 +163,8 @@ enum State {
     Escape,
     Csi,
     Osc,
+    // The rest of an OSC too long to hold whose kind is turned off: dropped up to its end.
+    OscDiscard,
     String { keep: bool, decided: bool },
 }
 
@@ -297,8 +310,28 @@ impl Filter {
                     self.resume_overflow = true;
                     self.sequence.truncate(PREFIX.len());
                 } else if self.sequence.len() > 8 * 1024 * 1024 {
-                    out.append(&mut self.sequence);
+                    if self.osc_kind_allowed(&self.sequence[2..]) {
+                        self.after_escape = false;
+                        out.append(&mut self.sequence);
+                        self.state = State::Ground;
+                    } else {
+                        // after_escape carries over: the byte that crossed the limit may be the ESC of the terminator.
+                        self.sequence.clear();
+                        self.state = State::OscDiscard;
+                    }
+                }
+            }
+            State::OscDiscard => {
+                let escaped = self.after_escape;
+                self.after_escape = byte == 0x1b;
+                if byte == 0x07 || byte == 0x18 || byte == 0x1a || (escaped && byte == b'\\') {
+                    self.after_escape = false;
                     self.state = State::Ground;
+                } else if escaped && byte != 0x1b {
+                    self.after_escape = false;
+                    self.state = State::Ground;
+                    self.step(0x1b, out, replies);
+                    self.step(byte, out, replies);
                 }
             }
             State::String { keep, decided } => {
@@ -325,20 +358,29 @@ impl Filter {
         }
     }
 
-    fn osc_allowed(&self, sequence: &[u8]) -> bool {
-        let body = &sequence[2..];
+    // Whether OSCs of this number pass at all, from the start of the body (`52;c;...`).
+    fn osc_kind_allowed(&self, body: &[u8]) -> bool {
         let number: String = body.iter().take_while(|b| b.is_ascii_digit()).map(|b| *b as char).collect();
         match number.as_str() {
-            "52" => {
-                let end = sequence.len() - if sequence.ends_with(b"\x07") { 1 } else { 2 };
-                let payload = body[..end - 2].splitn(3, |b| *b == b';').nth(2).unwrap_or_default();
-                if payload == b"?" { self.caps.clipboard_read() } else { Capabilities::on(self.caps.clipboard) }
-            }
+            "52" => Capabilities::on(self.caps.clipboard),
+            "5522" => self.caps.kitty_clipboard(),
             "8" => Capabilities::on(self.caps.hyperlinks),
             "0" | "1" | "2" => Capabilities::on(self.caps.title),
             "7577" => false,
             _ => true,
         }
+    }
+
+    fn osc_allowed(&self, sequence: &[u8]) -> bool {
+        let body = &sequence[2..];
+        if body.starts_with(b"52;") {
+            let end = sequence.len() - if sequence.ends_with(b"\x07") { 1 } else { 2 };
+            let payload = body[..end - 2].splitn(3, |b| *b == b';').nth(2).unwrap_or_default();
+            if payload == b"?" {
+                return self.caps.clipboard_read();
+            }
+        }
+        self.osc_kind_allowed(body)
     }
 
     fn csi(&mut self, sequence: &[u8], out: &mut Vec<u8>, replies: &mut Vec<u8>) {
@@ -562,6 +604,28 @@ mod tests {
         let big = vec![b'a'; MAX_REPORT_BYTES + 10];
         assert_eq!(run(&mut filter, &[b"\x1b]7577;", &big, b"\x18x"]), b"x");
         assert_eq!(bodies(&mut filter), vec!["<too long>"]);
+    }
+
+    #[test]
+    fn without_kitty_clipboard_osc_5522_and_mode_5522_are_ignored() {
+        let mut filter = Filter::new(Capabilities { kitty_clipboard: Some(false), ..Default::default() }).unwrap();
+        let mut replies = Vec::new();
+        let mut out = Vec::new();
+        filter.process(b"a\x1b]5522;type=read;Lg==\x1b\\b\x1b[?2004;5522h\x1b[?5522$p", &mut out, &mut replies);
+        assert_eq!(out, b"ab\x1b[?2004h");
+        assert_eq!(replies, b"\x1b[?5522;0$y");
+    }
+
+    #[test]
+    fn an_oversized_osc_of_a_disabled_kind_is_dropped_to_its_end() {
+        let big = vec![b'A'; 8 * 1024 * 1024 + 10];
+        let mut filter = Filter::new(Capabilities { kitty_clipboard: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(run(&mut filter, &[b"a\x1b]5522;type=read;", &big, b"\x1b\\b"]), b"ab");
+        assert_eq!(run(&mut filter, &[b"\x1b]5522;", &big, b"\x07c\x1b]5522;", &big, b"\x1b[2Jd"]), b"c\x1b[2Jd");
+        let to_limit = vec![b'A'; 8 * 1024 * 1024 - b"\x1b]5522;".len()];
+        assert_eq!(run(&mut filter, &[b"\x1b]5522;", &to_limit, b"\x1b\\after"]), b"after", "the limit falls on the terminator's ESC");
+        let mut kept = Filter::new(Capabilities { mouse: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(run(&mut kept, &[b"\x1b]5522;", &big, b"\x07"]).len(), 7 + big.len() + 1);
     }
 
     #[test]

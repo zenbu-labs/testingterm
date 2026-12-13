@@ -35,6 +35,15 @@ await term.paste("multi\nline\ntext");
 
 Uses bracketed paste when the program enabled it, so editors and shells treat it as one paste.
 
+Without text, `paste()` presses the terminal's paste shortcut with whatever is on testingterm's clipboard. A program that turned on kitty paste events (mode 5522) gets a paste event and reads the types it wants, like an image; anything else gets the clipboard's text, or nothing when it holds none:
+
+```js
+await term.setClipboard({ "image/png": fs.readFileSync("shot.png"), "text/plain": "shot.png" });
+await term.paste();
+```
+
+See [kitty clipboard](capabilities#kitty-clipboard-osc-5522).
+
 ## Mouse
 
 Mouse positions are **pixels in screenshot space**: read a point off a screenshot and click it. Or address a cell with `{ col, row }`.

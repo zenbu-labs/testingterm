@@ -97,6 +97,10 @@ pub const Write = struct {
     /// Result.Success.remember. When false, remember is ignored.
     can_remember: bool,
 
+    /// True for a Kitty clipboard protocol (OSC 5522) write, false for
+    /// OSC 52 and OSC 1337 Copy.
+    kitty: bool = false,
+
     /// Terminal-owned reply state, only valid during the callback.
     reply_ctx: *anyopaque,
     reply_fn: *const fn (*anyopaque, Result) void,
@@ -184,6 +188,10 @@ pub const Read = struct {
     /// may offer to remember the user's decision via
     /// Result.Success.remember. When false, remember is ignored.
     can_remember: bool,
+
+    /// True for a Kitty clipboard protocol (OSC 5522) read, false for an
+    /// OSC 52 query.
+    kitty: bool = false,
 
     /// Terminal-owned reply state, only valid during the callback.
     ///

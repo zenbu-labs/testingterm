@@ -228,3 +228,43 @@ just test-one kitty_file_image_survives
 (cd vendor/libghostty-vt && zig build test-lib-vt -Dtest-filter='experimental PNG')
 just check
 ```
+
+## 0008 tell clipboard callbacks which protocol asked
+
+status: active
+
+patch: `vendor/patches/libghostty-vt/0008-kitty-clipboard-protocol-flag.patch`
+
+testingterm issue: https://github.com/zenbu-labs/testingterm/issues/90
+
+upstream discussion: not opened
+
+upstream pr: not opened
+
+vendored base: `44f2a44df7e8c4a0c6df3f7d872ef3d7ead88e51`
+
+local files:
+
+- `vendor/libghostty-vt/include/ghostty/vt/terminal.h`
+- `vendor/libghostty-vt/src/terminal/c/terminal.zig`
+- `vendor/libghostty-vt/src/terminal/clipboard.zig`
+- `vendor/libghostty-vt/src/terminal/stream_terminal.zig`
+- `crates/ghostty-vt/src/bindings.rs` (the `kitty` field and its layout checks)
+
+reason: testingterm answers OSC 52 and OSC 5522 from one clipboard callback but
+under different rules, like Ghostty: a refused OSC 52 query gets no reply, a
+refused OSC 5522 read gets EPERM, and the primary selection is ENOSYS for OSC
+5522 only. The C callbacks can't tell the protocols apart, so `GhosttyClipboardRead`
+and `GhosttyClipboardWrite` get a trailing `kitty` flag, and an OSC 52 query whose callback returns without a
+reply now gets no reply instead of an empty clipboard.
+
+remove when: upstream exposes the protocol of a clipboard request and lets an
+embedder leave an OSC 52 query unanswered.
+
+verification:
+
+```sh
+cargo test --release -p ghostty-vt clipboard
+cargo test --release -p ghostty-vt paste_events
+node --test --test-name-pattern="OSC 52|kitty clipboard" packages/testingterm/test/library.test.mjs
+```

@@ -1,0 +1,172 @@
+diff --git a/vendor/libghostty-vt/include/ghostty/vt/terminal.h b/vendor/libghostty-vt/include/ghostty/vt/terminal.h
+index 6404af5..f866985 100644
+--- a/vendor/libghostty-vt/include/ghostty/vt/terminal.h
++++ b/vendor/libghostty-vt/include/ghostty/vt/terminal.h
+@@ -623,6 +623,9 @@ struct GhosttyClipboardWrite {
+ 
+   /** Answer the write; see the struct documentation. */
+   GhosttyClipboardWriteReplyFn reply;
++
++  /** True for a Kitty clipboard protocol (OSC 5522) write. */
++  bool kitty;
+ };
+ 
+ /**
+@@ -752,8 +755,8 @@ typedef void (*GhosttyClipboardReadReplyFn)(
+  * The read is answered by calling `reply` with this request and a
+  * GhosttyClipboardReadReply. This must happen before the callback returns;
+  * the request is invalid afterwards. Calling `reply` more than once is
+- * ignored. Returning without replying answers the program with an empty
+- * clipboard (OSC 52) or EPERM (OSC 5522).
++ * ignored. Returning without replying leaves an OSC 52 query unanswered
++ * (testingterm patch) and answers OSC 5522 with EPERM.
+  *
+  * @ingroup terminal
+  */
+@@ -810,6 +813,12 @@ struct GhosttyClipboardRead {
+ 
+   /** Answer the read; see the struct documentation. */
+   GhosttyClipboardReadReplyFn reply;
++
++  /**
++   * True for a Kitty clipboard protocol (OSC 5522) read. An OSC 52 read
++   * that returns without a reply gets no answer at all (testingterm patch).
++   */
++  bool kitty;
+ };
+ 
+ /**
+diff --git a/vendor/libghostty-vt/src/terminal/c/terminal.zig b/vendor/libghostty-vt/src/terminal/c/terminal.zig
+index e825183..60db01b 100644
+--- a/vendor/libghostty-vt/src/terminal/c/terminal.zig
++++ b/vendor/libghostty-vt/src/terminal/c/terminal.zig
+@@ -118,6 +118,7 @@ pub const ClipboardWrite = extern struct {
+     /// Terminal-owned reply state; opaque to the embedder.
+     ctx: *const anyopaque,
+     reply: ClipboardWriteReplyFn,
++    kitty: bool = false,
+ };
+ 
+ /// The reply to a clipboard write request.
+@@ -163,6 +164,7 @@ pub const ClipboardRead = extern struct {
+     /// Terminal-owned reply state; opaque to the embedder.
+     ctx: *const anyopaque,
+     reply: ClipboardReadReplyFn,
++    kitty: bool = false,
+ };
+ 
+ /// C function pointer type for replying to a clipboard read.
+@@ -410,6 +412,7 @@ const Effects = struct {
+             .can_remember = write.can_remember,
+             .ctx = &ctx,
+             .reply = &clipboardWriteReplyTrampoline,
++            .kitty = write.kitty,
+         };
+         func(@ptrCast(wrapper), wrapper.effects.userdata, &request);
+     }
+@@ -441,8 +444,8 @@ const Effects = struct {
+         const func = wrapper.effects.clipboard_read orelse return;
+ 
+         // Requests carry a handful of MIME types, so keep the common case
+-        // allocation-free. On OOM the request goes unanswered and the
+-        // handler replies with an empty clipboard.
++        // allocation-free. On OOM the request goes unanswered: no reply
++        // for OSC 52 (testingterm patch), EPERM for OSC 5522.
+         var sfa = std.heap.stackFallback(128, wrapper.terminal.gpa());
+         const alloc = sfa.get();
+         const mimes = alloc.alloc(lib.String, read.mimes.len) catch {
+@@ -464,6 +467,7 @@ const Effects = struct {
+             .can_remember = read.can_remember,
+             .ctx = &ctx,
+             .reply = &clipboardReadReplyTrampoline,
++            .kitty = read.kitty,
+         };
+         func(@ptrCast(wrapper), wrapper.effects.userdata, &request);
+     }
+diff --git a/vendor/libghostty-vt/src/terminal/clipboard.zig b/vendor/libghostty-vt/src/terminal/clipboard.zig
+index 0a1c5a7..4ece452 100644
+--- a/vendor/libghostty-vt/src/terminal/clipboard.zig
++++ b/vendor/libghostty-vt/src/terminal/clipboard.zig
+@@ -97,6 +97,10 @@ pub const Write = struct {
+     /// Result.Success.remember. When false, remember is ignored.
+     can_remember: bool,
+ 
++    /// True for a Kitty clipboard protocol (OSC 5522) write, false for
++    /// OSC 52 and OSC 1337 Copy.
++    kitty: bool = false,
++
+     /// Terminal-owned reply state, only valid during the callback.
+     reply_ctx: *anyopaque,
+     reply_fn: *const fn (*anyopaque, Result) void,
+@@ -185,6 +189,10 @@ pub const Read = struct {
+     /// Result.Success.remember. When false, remember is ignored.
+     can_remember: bool,
+ 
++    /// True for a Kitty clipboard protocol (OSC 5522) read, false for an
++    /// OSC 52 query.
++    kitty: bool = false,
++
+     /// Terminal-owned reply state, only valid during the callback.
+     ///
+     /// The result is delivered through a call rather than returned so
+diff --git a/vendor/libghostty-vt/src/terminal/stream_terminal.zig b/vendor/libghostty-vt/src/terminal/stream_terminal.zig
+index 6117242..3ef5437 100644
+--- a/vendor/libghostty-vt/src/terminal/stream_terminal.zig
++++ b/vendor/libghostty-vt/src/terminal/stream_terminal.zig
+@@ -177,9 +177,10 @@ pub const Handler = struct {
+         /// Reads are synchronous: the callback must answer through
+         /// `read.reply` before it returns, so an embedder that needs to
+         /// ask the user must block (e.g. run a modal prompt) while the
+-        /// stream waits. Returning without a reply, or replying with any
+-        /// failure, answers the program with an empty clipboard (OSC 52)
+-        /// or the matching protocol status (OSC 5522) so it doesn't hang.
++        /// stream waits. Replying with a failure answers the program with
++        /// an empty clipboard (OSC 52) or the matching protocol status
++        /// (OSC 5522). Returning without a reply leaves an OSC 52 query
++        /// unanswered (testingterm patch) and answers OSC 5522 with EPERM.
+         /// If this is null, OSC 52 reads are ignored and OSC 5522 reads
+         /// are refused with EPERM.
+         ///
+@@ -719,12 +720,9 @@ pub const Handler = struct {
+             .reply_fn = &ClipboardReadState.reply,
+         });
+ 
+-        // The program is waiting on us, so a callback that returned
+-        // without a (successful) reply gets an empty clipboard rather
+-        // than silence.
+-        if (!state.replied) state.respond("") catch |err| {
+-            log.warn("error replying to clipboard read err={}", .{err});
+-        };
++        // testingterm patch: a callback that returned without a reply
++        // refused the read, and like Ghostty with clipboard-read = deny
++        // the program gets no reply at all.
+     }
+ 
+     /// Reply state for one synchronous clipboard read. This lives on the
+@@ -751,8 +749,8 @@ pub const Handler = struct {
+             };
+ 
+             self.respond(data) catch |err| {
+-                // Leave replied unset so clipboardRead falls back to the
+-                // empty reply.
++                // Leave replied unset: the program gets no reply
++                // (testingterm patch).
+                 log.warn("error replying to clipboard read err={}", .{err});
+                 return;
+             };
+@@ -898,6 +896,7 @@ pub const Handler = struct {
+             .name = meta.name,
+             .granted = granted,
+             .can_remember = pw.len > 0,
++            .kitty = true,
+             .reply_ctx = &state,
+             .reply_fn = &KittyClipboardReadState.reply,
+         });
+@@ -1176,6 +1175,7 @@ pub const Handler = struct {
+             .name = committed.name,
+             .granted = granted,
+             .can_remember = pw.len > 0,
++            .kitty = true,
+             .reply_ctx = &reply_state,
+             .reply_fn = &KittyClipboardWriteReplyState.reply,
+         });

@@ -2747,10 +2747,12 @@ pub struct GhosttyClipboardWrite {
     pub ctx: *const ::std::os::raw::c_void,
     #[doc = " Answer the write; see the struct documentation."]
     pub reply: GhosttyClipboardWriteReplyFn,
+    #[doc = " True for a Kitty clipboard protocol (OSC 5522) write."]
+    pub kitty: bool,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of GhosttyClipboardWrite"][::std::mem::size_of::<GhosttyClipboardWrite>() - 72usize];
+    ["Size of GhosttyClipboardWrite"][::std::mem::size_of::<GhosttyClipboardWrite>() - 80usize];
     ["Alignment of GhosttyClipboardWrite"]
         [::std::mem::align_of::<GhosttyClipboardWrite>() - 8usize];
     ["Offset of field: GhosttyClipboardWrite::size"]
@@ -2771,6 +2773,8 @@ const _: () = {
         [::std::mem::offset_of!(GhosttyClipboardWrite, ctx) - 56usize];
     ["Offset of field: GhosttyClipboardWrite::reply"]
         [::std::mem::offset_of!(GhosttyClipboardWrite, reply) - 64usize];
+    ["Offset of field: GhosttyClipboardWrite::kitty"]
+        [::std::mem::offset_of!(GhosttyClipboardWrite, kitty) - 72usize];
 };
 impl Default for GhosttyClipboardWrite {
     fn default() -> Self {
@@ -2889,10 +2893,12 @@ pub struct GhosttyClipboardRead {
     pub ctx: *const ::std::os::raw::c_void,
     #[doc = " Answer the read; see the struct documentation."]
     pub reply: GhosttyClipboardReadReplyFn,
+    #[doc = " True for a Kitty clipboard protocol (OSC 5522) read."]
+    pub kitty: bool,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of GhosttyClipboardRead"][::std::mem::size_of::<GhosttyClipboardRead>() - 80usize];
+    ["Size of GhosttyClipboardRead"][::std::mem::size_of::<GhosttyClipboardRead>() - 88usize];
     ["Alignment of GhosttyClipboardRead"][::std::mem::align_of::<GhosttyClipboardRead>() - 8usize];
     ["Offset of field: GhosttyClipboardRead::size"]
         [::std::mem::offset_of!(GhosttyClipboardRead, size) - 0usize];
@@ -2914,6 +2920,8 @@ const _: () = {
         [::std::mem::offset_of!(GhosttyClipboardRead, ctx) - 64usize];
     ["Offset of field: GhosttyClipboardRead::reply"]
         [::std::mem::offset_of!(GhosttyClipboardRead, reply) - 72usize];
+    ["Offset of field: GhosttyClipboardRead::kitty"]
+        [::std::mem::offset_of!(GhosttyClipboardRead, kitty) - 80usize];
 };
 impl Default for GhosttyClipboardRead {
     fn default() -> Self {

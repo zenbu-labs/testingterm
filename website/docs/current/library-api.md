@@ -48,11 +48,12 @@ Reads return the screen as the terminal presents it: during a synchronized updat
 
 | Method | Returns |
 | --- | --- |
-| `screen()` | `{ text, lines, cols, rows, cursor, title, altScreen, mouseTracking, bracketedPaste, kittyKeyboard, visibilityReports, exited, exitCode, signal }` |
+| `screen()` | `{ text, lines, cols, rows, cursor, title, altScreen, mouseTracking, bracketedPaste, pasteEvents, kittyKeyboard, visibilityReports, exited, exitCode, signal }` |
 | `text()` | The visible screen as text |
 | `scrollback()` | Everything printed, including lines scrolled away |
 | `styles()` | Rows of spans: `{ text, col, fg, bg, bold, italic, faint, underline, overline, strikethrough, inverse }` |
-| `clipboard()` | What the program last copied with OSC 52, or `null`. testingterm keeps its own in-memory clipboard and never touches the system one |
+| `clipboard()` | The clipboard's text/plain: what the program last copied with OSC 52 or OSC 5522, or `null`. testingterm keeps its own in-memory clipboard and never touches the system one |
+| `clipboardData()` | Every MIME type on the clipboard as `{ [mime]: Uint8Array }`, including what the program wrote with OSC 5522 |
 | `resumeRecord()` | The program's OSC 7577 resume record `{ pid, time, argv, cwd }`, or `null`. After `close()`, the record the terminal kept. Needs `capabilities: { programResume: true }`, see [program resume](capabilities#program-resume-osc-7577) |
 | `resumeReports()` | Every OSC 7577 report, oldest first: `{ verdict, reason?, pid?, time?, argv?, cwd? }` |
 | `find(text)` | Every match: `{ text, row, col, width, x, y, w, h, center }` |
@@ -65,7 +66,7 @@ Reads return the screen as the terminal presents it: during a synchronized updat
 | --- | --- |
 | `type(text, { delay })` | `\n` presses Enter; `delay` ms go between characters, not after the last |
 | `press(keys, { count })` | `"Enter"`, `"ctrl+c"`, or an array |
-| `paste(text)` | Bracketed paste when enabled |
+| `paste(text?)` | Bracketed paste when enabled. Without text, press the paste shortcut: a kitty paste event (OSC 5522) when the program turned on mode 5522, else the clipboard's text, or nothing |
 | `click(point, { button, count, modifiers })` | Point is `{ x, y }` pixels or `{ col, row }`; returns `{ sent }` |
 | `dblclick(point)`, `move(point)`, `down(point)`, `up(point)` | |
 | `drag(from, to, { steps, duration, button, modifiers })` | `steps` even moves (default 5), 5ms apart; `duration` ms spreads them evenly over that time instead, so one shorter than `steps` × 5ms is faster than the default |
@@ -74,7 +75,7 @@ Reads return the screen as the terminal presents it: during a synchronized updat
 | `setFontSize(points)` | Zoom like cmd+plus/minus (4 to 96 points; the launch font size is 13 unless set): the window keeps its pixel size, the cells change size and the grid is recomputed, and the program gets `SIGWINCH` with the new cell pixel size. Returns `{ cols, rows, cellWidth, cellHeight }` |
 | `setVisible(bool)` | Show or hide the terminal for programs that asked for visibility reports (mode 2033). Only the reports change; see [other input](driving-the-terminal#other-input) |
 | `setTheme(theme)` | Switch theme live |
-| `setClipboard(text)` | Put text on the in-memory clipboard for programs that read it with OSC 52 (needs `capabilities: { clipboardRead: true }`) |
+| `setClipboard(contents)` | Replace the in-memory clipboard: a string is text/plain, `{ "image/png": bytes, "text/plain": "shot.png" }` holds several MIME types. Programs read it with OSC 52 (text, needs `capabilities: { clipboardRead: true }`) or OSC 5522, and `paste()` pastes it |
 
 ### Every frame
 

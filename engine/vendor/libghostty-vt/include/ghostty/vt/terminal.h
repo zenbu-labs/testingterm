@@ -623,6 +623,9 @@ struct GhosttyClipboardWrite {
 
   /** Answer the write; see the struct documentation. */
   GhosttyClipboardWriteReplyFn reply;
+
+  /** True for a Kitty clipboard protocol (OSC 5522) write. */
+  bool kitty;
 };
 
 /**
@@ -752,8 +755,8 @@ typedef void (*GhosttyClipboardReadReplyFn)(
  * The read is answered by calling `reply` with this request and a
  * GhosttyClipboardReadReply. This must happen before the callback returns;
  * the request is invalid afterwards. Calling `reply` more than once is
- * ignored. Returning without replying answers the program with an empty
- * clipboard (OSC 52) or EPERM (OSC 5522).
+ * ignored. Returning without replying leaves an OSC 52 query unanswered
+ * (testingterm patch) and answers OSC 5522 with EPERM.
  *
  * @ingroup terminal
  */
@@ -810,6 +813,12 @@ struct GhosttyClipboardRead {
 
   /** Answer the read; see the struct documentation. */
   GhosttyClipboardReadReplyFn reply;
+
+  /**
+   * True for a Kitty clipboard protocol (OSC 5522) read. An OSC 52 read
+   * that returns without a reply gets no answer at all (testingterm patch).
+   */
+  bool kitty;
 };
 
 /**

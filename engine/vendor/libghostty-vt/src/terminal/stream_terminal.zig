@@ -177,9 +177,10 @@ pub const Handler = struct {
         /// Reads are synchronous: the callback must answer through
         /// `read.reply` before it returns, so an embedder that needs to
         /// ask the user must block (e.g. run a modal prompt) while the
-        /// stream waits. Returning without a reply, or replying with any
-        /// failure, answers the program with an empty clipboard (OSC 52)
-        /// or the matching protocol status (OSC 5522) so it doesn't hang.
+        /// stream waits. Replying with a failure answers the program with
+        /// an empty clipboard (OSC 52) or the matching protocol status
+        /// (OSC 5522). Returning without a reply leaves an OSC 52 query
+        /// unanswered (testingterm patch) and answers OSC 5522 with EPERM.
         /// If this is null, OSC 52 reads are ignored and OSC 5522 reads
         /// are refused with EPERM.
         ///
@@ -719,12 +720,9 @@ pub const Handler = struct {
             .reply_fn = &ClipboardReadState.reply,
         });
 
-        // The program is waiting on us, so a callback that returned
-        // without a (successful) reply gets an empty clipboard rather
-        // than silence.
-        if (!state.replied) state.respond("") catch |err| {
-            log.warn("error replying to clipboard read err={}", .{err});
-        };
+        // testingterm patch: a callback that returned without a reply
+        // refused the read, and like Ghostty with clipboard-read = deny
+        // the program gets no reply at all.
     }
 
     /// Reply state for one synchronous clipboard read. This lives on the
@@ -751,8 +749,8 @@ pub const Handler = struct {
             };
 
             self.respond(data) catch |err| {
-                // Leave replied unset so clipboardRead falls back to the
-                // empty reply.
+                // Leave replied unset: the program gets no reply
+                // (testingterm patch).
                 log.warn("error replying to clipboard read err={}", .{err});
                 return;
             };
@@ -898,6 +896,7 @@ pub const Handler = struct {
             .name = meta.name,
             .granted = granted,
             .can_remember = pw.len > 0,
+            .kitty = true,
             .reply_ctx = &state,
             .reply_fn = &KittyClipboardReadState.reply,
         });
@@ -1176,6 +1175,7 @@ pub const Handler = struct {
             .name = committed.name,
             .granted = granted,
             .can_remember = pw.len > 0,
+            .kitty = true,
             .reply_ctx = &reply_state,
             .reply_fn = &KittyClipboardWriteReplyState.reply,
         });

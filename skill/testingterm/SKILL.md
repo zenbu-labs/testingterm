@@ -74,7 +74,9 @@ at a time, reading the screen after each step, like a person would.
 testingterm new --name app -- npm run dev      # prints the terminal id
 testingterm wait --text "ready"
 testingterm screen                              # text, cursor, title, modes
-testingterm clipboard                           # what the program copied (OSC 52)
+testingterm clipboard                           # what the program copied (OSC 52 / OSC 5522)
+testingterm clipboard --mime image/png --file shot.png   # put an image on the clipboard
+testingterm paste                               # press the paste shortcut (paste event or the clipboard's text)
 testingterm resume-record                       # OSC 7577 resume command (new --enable program-resume)
 testingterm resume                              # quit like a terminal, start that command again
 testingterm press Down Down Enter
@@ -131,6 +133,16 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   answers like the preset's terminal (`ghostty <version>` by default); set it
   with `capabilities: { xtversion: "kitty(0.42.1)" }` or `--xtversion`, `""`
   for no answer.
+- Clipboard: each terminal has its own in-memory clipboard of MIME types, never
+  the system one. `term.setClipboard("text")` or `term.setClipboard({
+  "image/png": png, "text/plain": "shot.png" })` fills it; `term.paste()` with no
+  text presses the paste shortcut: a program that turned on kitty paste events
+  (mode 5522, `screen().pasteEvents`) gets a paste event and reads the image
+  with OSC 5522, anything else gets the clipboard's text. `term.clipboard()` is
+  the text, `term.clipboardData()` every MIME type the program copied. OSC 5522
+  (`kittyClipboard`, on in `full`) answers listings and reads after a paste
+  event; other reads need `clipboardRead: true`, or get EPERM. CLI: `testingterm
+  clipboard --mime <type> --file <path>`, `--mime <type> --out <path>`, `--list`.
 - Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`,
   `Home`, `End`, `PageUp`, `PageDown`, `F1`-`F12`, `space`, characters, and
   modifiers: `ctrl+c`, `shift+Tab`, `alt+x`, `cmd+s`.

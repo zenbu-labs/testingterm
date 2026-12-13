@@ -27,7 +27,7 @@ A disabled feature behaves like a terminal that doesn't have it:
 | Preset | Imitates | XTVERSION answer |
 | --- | --- | --- |
 | `full` | Everything testingterm supports (default) | `ghostty 1.3.2-dev` |
-| `xterm` | No kitty keyboard or graphics, no synchronized output | `XTerm(414)` |
+| `xterm` | No kitty keyboard, graphics or clipboard, no synchronized output | `XTerm(414)` |
 | `apple-terminal` | 256 colors, no kitty protocols, no clipboard, links or synchronized output | none |
 | `tmux` | `TERM=tmux-256color`, no kitty protocols | `tmux 3.8` |
 | `basic` | `TERM=xterm`, 16 colors, few extras | none |
@@ -51,10 +51,30 @@ Presets are approximations of those terminals, good for catching programs that a
 | `kittyGraphics` | `true` | The kitty graphics protocol |
 | `clipboard` | `true` | OSC 52 clipboard writes, to the terminal's own in-memory clipboard (`term.clipboard()`) |
 | `clipboardRead` | `false` | Answer OSC 52 read queries with that clipboard. Off by default, as in terminals that refuse or ask before reads: queries get no reply |
+| `kittyClipboard` | `true` in `full` | The kitty clipboard protocol (OSC 5522): programs list, read and write the clipboard by MIME type, and with mode 5522 on, `term.paste()` sends a paste event instead of bracketed paste. See [kitty clipboard](#kitty-clipboard-osc-5522). Off in the other presets |
 | `programResume` | `false` | Act as an OSC 7577 terminal: give the program a token and keep its resume record. See [program resume](#program-resume-osc-7577) |
 | `hyperlinks` | `true` | OSC 8 links |
 | `title` | `true` | Setting the window title |
 | `graphemes` | `true` | Grapheme clustering (mode 2027), which decides emoji widths |
+
+## Kitty clipboard (OSC 5522)
+
+Programs that run over ssh can't read the user's clipboard, so they ask the terminal for it with the [kitty clipboard protocol](https://sw.kovidgoyal.net/kitty/clipboard/): `CSI ? 5522 $ p` detects it, a read lists the clipboard's MIME types or fetches their bytes, and a write puts any MIME type on it. With mode 5522 on (`CSI ? 5522 h`), pressing the paste shortcut sends a [paste event](https://rockorager.dev/misc/bracketed-paste-mime/) listing the types, with a one-time password the program uses to read what it wants, instead of bracketed paste. testingterm plays the terminal's side against its in-memory clipboard, the way Ghostty 1.4 does:
+
+```ts
+const term = launch("./my-tui");
+await term.setClipboard({ "image/png": fs.readFileSync("shot.png"), "text/plain": "shot.png" });
+await term.paste();                        // a paste event when the program turned on mode 5522
+await term.waitForText("attached shot.png");
+const copied = await term.clipboardData(); // { "image/png": Uint8Array, ... } after the program copies
+```
+
+- A request for just the list of types is always answered. A data read with the paste event's one-time password (and a name) is answered once. Any other read that asks for data (even with the list) is answered with `clipboardRead: true` and refused with `EPERM` without it, as kitty refuses the whole request, so a test can cover both "the user allowed it" and "the user said no".
+- Writes replace the whole clipboard and are answered `DONE`, or `EPERM` with `clipboard: false`. The primary selection (`loc=primary`) gets `ENOSYS`.
+- `term.paste(text)` always pastes the text (bracketed when mode 2004 is on), like kitty and Ghostty do for text that doesn't come from the clipboard. `screen().pasteEvents` says whether mode 5522 is on.
+- Replies of at most 4096 bytes per packet stream without holding up the terminal: a 5 MB image reaches a program in about half a second on a Mac, as fast as the pty carries it, and reads, screenshots and input keep working while a program that stops reading has a reply waiting.
+
+CLI: `testingterm clipboard --mime image/png --file shot.png`, `testingterm paste`, `testingterm clipboard --mime image/png --out copied.png`, `testingterm clipboard --list`.
 
 ## Program resume (OSC 7577)
 
@@ -100,4 +120,4 @@ $ testingterm new --disable mouse,kitty-keyboard --colors 16 -- ./my-tui
 $ testingterm run tests/*.mjs --capabilities basic
 ```
 
-`--enable` turns features back on after a preset, `--enable clipboard-read` answers clipboard reads, and `--enable program-resume` turns on OSC 7577 (`testingterm resume-record` and `testingterm resume`); `--term` sets `TERM`, and `--xtversion <reply>` sets the XTVERSION answer (`--xtversion ""` for none). `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.
+`--enable` turns features back on after a preset, `--enable clipboard-read` answers clipboard reads, `--disable kitty-clipboard` turns off OSC 5522 (`--enable kitty-clipboard` turns it on in other presets), and `--enable program-resume` turns on OSC 7577 (`testingterm resume-record` and `testingterm resume`); `--term` sets `TERM`, and `--xtversion <reply>` sets the XTVERSION answer (`--xtversion ""` for none). `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.

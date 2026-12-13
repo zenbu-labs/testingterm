@@ -13,6 +13,7 @@ const FULL: ResolvedCapabilities = {
   kittyGraphics: true,
   clipboard: true,
   clipboardRead: false,
+  kittyClipboard: true,
   programResume: false,
   hyperlinks: true,
   title: true,
@@ -21,10 +22,10 @@ const FULL: ResolvedCapabilities = {
 
 const PRESETS: Record<CapabilityPreset, Partial<Capabilities>> = {
   full: {},
-  xterm: { xtversion: "XTerm(414)", kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, graphemes: false },
-  "apple-terminal": { xtversion: "", colors: 256, kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, clipboard: false, hyperlinks: false, graphemes: false },
-  tmux: { term: "tmux-256color", xtversion: "tmux 3.8", kittyKeyboard: false, kittyGraphics: false, graphemes: false },
-  basic: { term: "xterm", xtversion: "", colors: 16, kittyKeyboard: false, kittyGraphics: false, synchronizedOutput: false, bracketedPaste: false, focusEvents: false, clipboard: false, hyperlinks: false, graphemes: false },
+  xterm: { xtversion: "XTerm(414)", kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, synchronizedOutput: false, graphemes: false },
+  "apple-terminal": { xtversion: "", colors: 256, kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, synchronizedOutput: false, clipboard: false, hyperlinks: false, graphemes: false },
+  tmux: { term: "tmux-256color", xtversion: "tmux 3.8", kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, graphemes: false },
+  basic: { term: "xterm", xtversion: "", colors: 16, kittyKeyboard: false, kittyGraphics: false, kittyClipboard: false, synchronizedOutput: false, bracketedPaste: false, focusEvents: false, clipboard: false, hyperlinks: false, graphemes: false },
   dumb: {
     term: "dumb",
     xtversion: "",
@@ -36,6 +37,7 @@ const PRESETS: Record<CapabilityPreset, Partial<Capabilities>> = {
     alternateScreen: false,
     kittyKeyboard: false,
     kittyGraphics: false,
+    kittyClipboard: false,
     clipboard: false,
     hyperlinks: false,
     title: false,
