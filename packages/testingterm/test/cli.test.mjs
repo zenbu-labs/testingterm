@@ -66,6 +66,41 @@ test("clipboard command reads and sets the in-memory clipboard", () => {
   }
 });
 
+test("status prints the program's OSC 7501 records and every report", () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "status.mjs");
+  const id = tt("new", "--", "node", fixture).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "working 40%");
+    assert.equal(tt("status"), '(root)     working  40%  app demo  title "Fix the bug"\nagents/a1  working  app demo\n');
+    assert.deepEqual(JSON.parse(tt("status", "--json"))[0], { id: null, state: "working", kind: null, progress: 40, app: "demo", title: "Fix the bug", msg: null });
+    tt("press", "n");
+    tt("wait", "--text", "Allow ls?");
+    assert.match(tt("status"), /^\(root\)     blocked  permission  app demo  msg "Run ls\?"\n/);
+    tt("press", "y");
+    tt("press", "x");
+    tt("wait", "--text", "sent a bad report");
+    assert.equal(tt("status"), "(root)  done     app demo\n");
+    const reports = tt("status", "--reports").trimEnd().split("\n");
+    assert.equal(reports.length, 6);
+    assert.match(reports[3], /^\d\d:\d\d:\d\d\.\d{3}  cleared   agents\/a1  clear$/);
+    assert.match(reports[5], /^\d\d:\d\d:\d\d\.\d{3}  ignored   "state=busy"  · unknown state: busy$/);
+    assert.equal(JSON.parse(tt("status", "--reports", "--json")).length, 6);
+    assert.doesNotMatch(tt("screen", "--json"), /7501|"status"/);
+  } finally {
+    tt("close", "--id", id);
+  }
+  const quiet = tt("new", "--", "sh", "-c", "printf '\\033]7501;state=idle\\033\\\\\\033]7501;state=clear\\007\\033]7501;state=busy\\007ready'; sleep 5").split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "ready");
+    const none = ttStatus("status");
+    assert.equal(none.status, 1);
+    assert.equal(none.stdout, "no status records (the last report was ignored: unknown state: busy)\n");
+    assert.equal(ttStatus("status", "--json").stdout.trim(), "[]");
+  } finally {
+    tt("close", "--id", quiet);
+  }
+});
+
 test("clipboard --mime --file puts an image on the clipboard, paste sends the paste event, --out saves what the program wrote", () => {
   const fixture = path.join(import.meta.dirname, "fixtures", "kitty-clipboard.mjs");
   const id = tt("new", "--", "node", fixture, "--enable").split("\n")[0].trim();

@@ -2,6 +2,20 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::status::{self, End, Received};
+
+// What the scanner finds besides sync sequences, each at the offset just past the byte that ended it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    Status(Received),
+    // OSC 133 ; A: a shell prompt starts.
+    Prompt,
+    // RIS (ESC c): a full reset.
+    Reset,
+}
+
+const PROMPT: &[u8] = b"133;A";
+
 // Ghostty's termio thread ends a synchronized update the program never closed after this long (sync_reset_ms).
 pub const SYNC_TIMEOUT: Duration = Duration::from_millis(1000);
 pub const DEFAULT_MAX_FRAMES: usize = 10_000;
@@ -18,16 +32,21 @@ enum State {
     Ground,
     Escape,
     Csi,
+    // The start of an OSC, while it can still be "7501;" or "133;A".
+    Osc,
+    Status,
+    // After "133;A": `fresh` right after the A, where only `;` or the end may follow.
+    Prompt { fresh: bool },
     String,
 }
 
 // Ghostty drops a CSI with this many parameters or more (Parser.zig MAX_PARAMS).
 const MAX_PARAMS: usize = 24;
 
-// Finds where `CSI ? 2026 h` and `CSI ? 2026 l` end, across chunk boundaries, skipping OSC/DCS/APC payloads.
+// Finds where `CSI ? 2026 h` and `CSI ? 2026 l` end and takes the bodies of OSC 7501 status reports, across chunk boundaries.
 // Parameters are parsed like Ghostty's parser: saturating u16 numbers, an empty one is 0, a trailing empty one is dropped.
 #[derive(Default)]
-pub struct SyncScanner {
+pub struct OutputScanner {
     state: State,
     params: Vec<u16>,
     value: u16,
@@ -35,10 +54,18 @@ pub struct SyncScanner {
     fresh: bool,
     private: bool,
     invalid: bool,
+    head: Vec<u8>,
+    status: Vec<u8>,
+    status_too_long: bool,
 }
 
-impl SyncScanner {
-    pub fn scan(&mut self, bytes: &[u8], out: &mut Vec<(usize, Sync)>) {
+// Ghostty's OSC state drops these C0 bytes instead of adding them to the string.
+fn dropped_in_osc(byte: u8) -> bool {
+    matches!(byte, 0x00..=0x06 | 0x08..=0x17 | 0x19 | 0x1c..=0x1f)
+}
+
+impl OutputScanner {
+    pub fn scan(&mut self, bytes: &[u8], out: &mut Vec<(usize, Sync)>, found: &mut Vec<(usize, Found)>) {
         for (index, &byte) in bytes.iter().enumerate() {
             match self.state {
                 State::Ground => {
@@ -48,7 +75,8 @@ impl SyncScanner {
                 }
                 State::Escape => {
                     self.state = match byte {
-                        0x1b => State::Escape,
+                        // Ghostty runs other C0 controls inside an escape sequence and ignores DEL, staying in it.
+                        0x00..=0x17 | 0x19 | 0x1b..=0x1f | 0x7f => State::Escape,
                         b'[' => {
                             self.params.clear();
                             self.value = 0;
@@ -58,7 +86,15 @@ impl SyncScanner {
                             self.invalid = false;
                             State::Csi
                         }
-                        b']' | b'P' | b'_' | b'^' | b'X' => State::String,
+                        b']' => {
+                            self.head.clear();
+                            State::Osc
+                        }
+                        b'P' | b'_' | b'^' | b'X' => State::String,
+                        b'c' => {
+                            found.push((index + 1, Found::Reset));
+                            State::Ground
+                        }
                         _ => State::Ground,
                     }
                 }
@@ -99,10 +135,47 @@ impl SyncScanner {
                     }
                     _ => {}
                 },
-                State::String => match byte {
+                State::Osc | State::Prompt { .. } | State::String if dropped_in_osc(byte) => {}
+                State::Osc if !matches!(byte, 0x07 | 0x18 | 0x1a | 0x1b) => {
+                    self.head.push(byte);
+                    self.state = if self.head == status::PREFIX {
+                        self.status.clear();
+                        self.status_too_long = false;
+                        State::Status
+                    } else if self.head == PROMPT {
+                        State::Prompt { fresh: true }
+                    } else if status::PREFIX.starts_with(&self.head) || PROMPT.starts_with(&self.head) {
+                        State::Osc
+                    } else {
+                        State::String
+                    };
+                }
+                // Ghostty ends an OSC at BEL or at any ESC (the start of ST or of the next sequence); CAN and SUB abandon it.
+                State::Prompt { fresh } if !matches!(byte, 0x07 | 0x18 | 0x1a | 0x1b) => {
+                    self.state = if !fresh || byte == b';' { State::Prompt { fresh: false } } else { State::String };
+                }
+                State::Prompt { .. } if matches!(byte, 0x07 | 0x1b) => {
+                    found.push((index + 1, Found::Prompt));
+                    self.state = if byte == 0x1b { State::Escape } else { State::Ground };
+                }
+                State::Osc | State::Prompt { .. } | State::String => match byte {
                     0x1b => self.state = State::Escape,
                     0x07 | 0x18 | 0x1a => self.state = State::Ground,
                     _ => {}
+                },
+                State::Status => match byte {
+                    0x07 | 0x1b | 0x18 | 0x1a => {
+                        let end = match byte {
+                            0x18 | 0x1a => End::CutOff,
+                            _ if self.status_too_long => End::TooLong,
+                            _ => End::Terminated,
+                        };
+                        found.push((index + 1, Found::Status(Received { body: std::mem::take(&mut self.status), end, bel: byte == 0x07 })));
+                        self.state = if byte == 0x1b { State::Escape } else { State::Ground };
+                    }
+                    _ if dropped_in_osc(byte) => {}
+                    _ if self.status.len() < status::MAX_BODY_BYTES => self.status.push(byte),
+                    _ => self.status_too_long = true,
                 },
             }
         }
@@ -178,15 +251,82 @@ mod tests {
     use super::*;
 
     fn scan(chunks: &[&[u8]]) -> Vec<Vec<(usize, Sync)>> {
-        let mut scanner = SyncScanner::default();
+        let mut scanner = OutputScanner::default();
         chunks
             .iter()
             .map(|chunk| {
                 let mut out = Vec::new();
-                scanner.scan(chunk, &mut out);
+                scanner.scan(chunk, &mut out, &mut Vec::new());
                 out
             })
             .collect()
+    }
+
+    fn statuses(chunks: &[&[u8]]) -> Vec<(String, End)> {
+        let mut scanner = OutputScanner::default();
+        let mut reports = Vec::new();
+        for chunk in chunks {
+            scanner.scan(chunk, &mut Vec::new(), &mut reports);
+        }
+        reports
+            .into_iter()
+            .filter_map(|(_, found)| match found {
+                Found::Status(r) => Some((String::from_utf8(r.body).unwrap(), r.end)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn found(chunk: &[u8]) -> Vec<(usize, Found)> {
+        let mut out = Vec::new();
+        OutputScanner::default().scan(chunk, &mut Vec::new(), &mut out);
+        out
+    }
+
+    #[test]
+    fn finds_prompts_resets_and_which_terminator_a_query_used() {
+        let at = |chunk: &[u8]| found(chunk).into_iter().map(|(at, f)| (at, matches!(f, Found::Prompt), matches!(f, Found::Reset))).collect::<Vec<_>>();
+        assert_eq!(at(b"\x1b]133;A\x07x\x1b]133;A;cl=m\x1b\\"), [(8, true, false), (22, true, false)]);
+        assert_eq!(at(b"\x1b]133;B\x07\x1b]133;AB\x07\x1b]133;A\x18\x1b]1133;A\x07\x1bP133;A\x1b\\"), []);
+        assert_eq!(at(b"a\x1bcb\x1b[c\x1b\nc"), [(3, false, true), (10, false, true)]);
+        assert_eq!(at(b"\x1b\x7fc"), [(3, false, true)]);
+        let query = |chunk: &[u8]| match found(chunk).remove(0).1 {
+            Found::Status(r) => (r.is_query(), r.bel),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(query(b"\x1b]7501;?\x07"), (true, true));
+        assert_eq!(query(b"\x1b]7501;?\x1b\\"), (true, false));
+    }
+
+    #[test]
+    fn takes_status_reports_with_either_terminator_across_chunks() {
+        let found = statuses(&[b"a\x1b]7501;state=blocked:app=pixelcode:kind=permission:msg=UnVuIGxzPw==\x1b\\b\x1b]75", b"01;state=wor", b"king\x07\x1b]0;7501;state=done\x07"]);
+        assert_eq!(found, [("state=blocked:app=pixelcode:kind=permission:msg=UnVuIGxzPw==".into(), End::Terminated), ("state=working".into(), End::Terminated)]);
+        assert_eq!(statuses(&[b"\x1b]7501;state=done\x1b[2J"]), [("state=done".into(), End::Terminated)], "any ESC ends an OSC in Ghostty");
+        assert_eq!(statuses(&[b"\x1b]7501;state=wor\x18king\x07", b"\x1b]7501;x\x1a"]), [("state=wor".into(), End::CutOff), ("x".into(), End::CutOff)]);
+        assert_eq!(statuses(&[b"\x1b]7501;state=\x01wor\x7fking\x07"]), [("state=wor\x7fking".into(), End::Terminated)], "Ghostty drops C0 bytes inside an OSC");
+        assert_eq!(statuses(&[b"\x1b]75\x0201;state=idle\x07"]), [("state=idle".into(), End::Terminated)]);
+        assert_eq!(statuses(&[b"\x1b]75011;state=idle\x07\x1b]7502;x\x07\x1b]7501\x07\x1bP7501;x\x1b\\\x1b_7501;\x1b\\7501;\x07"]), []);
+    }
+
+    #[test]
+    fn a_status_report_longer_than_the_limit_is_kept_cut() {
+        let big = vec![b'a'; crate::status::MAX_BODY_BYTES + 10];
+        let found = statuses(&[b"\x1b]7501;", &big, b"\x07\x1b]7501;state=idle\x07"]);
+        assert_eq!(found[0].0.len(), crate::status::MAX_BODY_BYTES);
+        assert_eq!(found[0].1, End::TooLong);
+        assert_eq!(found[1], ("state=idle".into(), End::Terminated));
+        let fits = vec![b'a'; crate::status::MAX_BODY_BYTES];
+        assert_eq!(statuses(&[b"\x1b]7501;", &fits, b"\x1b\\"])[0].1, End::Terminated);
+    }
+
+    #[test]
+    fn a_status_report_ending_in_esc_still_finds_the_sync_sequence_after_it() {
+        let mut scanner = OutputScanner::default();
+        let (mut cuts, mut reports) = (Vec::new(), Vec::new());
+        scanner.scan(b"\x1b]7501;state=idle\x1b[?2026h", &mut cuts, &mut reports);
+        assert_eq!(cuts, vec![(25, Sync::Begin)]);
+        assert!(matches!(reports.as_slice(), [(18, Found::Status(Received { end: End::Terminated, .. }))]));
     }
 
     #[test]

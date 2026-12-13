@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::config::{Config, Rgb, Theme};
 use crate::events::{ClientId, Event, Sender};
-use crate::frames::{Capture, PixelSpec, StoredPixels, Sync};
+use crate::frames::{Capture, Found, PixelSpec, StoredPixels, Sync};
 use crate::input;
 use crate::output::{write_png, Recorder, Renderer, Snapshot};
 use crate::profile::Profile;
@@ -24,6 +24,13 @@ const CAPTION_MS: u64 = 1_200;
 const RIPPLE_MS: u64 = 450;
 const RESUME_OWNER_CHECK: Duration = Duration::from_millis(250);
 const RESUME_OWNER_EXIT: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checking {
+    All,
+    Frame,
+    Status,
+}
 
 enum Condition {
     Text(String),
@@ -197,7 +204,8 @@ pub struct Engine {
     resume: Option<Resume>,
     resume_checked: Instant,
     capture: Option<Capture>,
-    sync_scanner: crate::frames::SyncScanner,
+    scanner: crate::frames::OutputScanner,
+    status: crate::status::Status,
     sync_cuts: Vec<(usize, Sync)>,
     sync_since: Option<Instant>,
     presented: Presented,
@@ -401,7 +409,8 @@ impl Engine {
             resume: resume_token.map(Resume::new),
             resume_checked: now,
             capture: None,
-            sync_scanner: Default::default(),
+            scanner: Default::default(),
+            status: Default::default(),
             sync_cuts: Vec::new(),
             sync_since: None,
             presented: Presented::default(),
@@ -445,6 +454,9 @@ impl Engine {
             }
             Event::OutputEnd => {
                 self.output_done = true;
+                if self.exit.is_some() {
+                    self.status.drop_running();
+                }
                 // Nothing can end an open update once the program's output is over, so it is presented now rather than after the timeout.
                 if self.updating() {
                     self.end_sync();
@@ -456,6 +468,9 @@ impl Engine {
                     resume.owner_exited(pid as i32);
                 }
                 self.exited_at = Some(Instant::now());
+                if self.output_done {
+                    self.status.drop_running();
+                }
                 if let Some(profile) = &mut self.profile {
                     profile.program_exited();
                 }
@@ -528,7 +543,7 @@ impl Engine {
             "ping" => Ok(json!({})),
             "info" => Ok(self.info()),
             "processes" => Ok(self.processes()),
-            "screen" | "scrollback" | "find" | "pixels" | "resume" | "clipboard" => return self.start_read(client, id, op, request, started),
+            "screen" | "scrollback" | "find" | "pixels" | "resume" | "clipboard" | "status" => return self.start_read(client, id, op, request, started),
             "type" | "press" | "paste" | "mouse" | "drag" => {
                 let prepared = match self.exited_error() {
                     Some(error) => Err(error),
@@ -644,6 +659,7 @@ impl Engine {
             "pixels" => self.pixels(request),
             "resume" => self.resume_json(),
             "clipboard" => Ok(self.clipboard_json(request)),
+            "status" => Ok(self.status.json(param(request, "reports").and_then(|v| v.as_bool()) == Some(true))),
             // fixme: placeholder copy
             other => Err(format!("{other} is not a read")),
         }?;
@@ -652,7 +668,7 @@ impl Engine {
         Ok(value)
     }
 
-    // Moves on when anything a test reads changes: the presented frame, the title, the clipboard, the resume record or the program's exit.
+    // Moves on when anything a test reads changes: the presented frame, the title, the clipboard, the resume record, a status report or the program's exit.
     fn state_version(&mut self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -661,6 +677,7 @@ impl Engine {
         self.terminal.clipboard_generation().hash(&mut hasher);
         self.finished().hash(&mut hasher);
         self.resume.as_ref().and_then(Resume::record).hash(&mut hasher);
+        self.status.changes().hash(&mut hasher);
         let hash = hasher.finish();
         if hash != self.state.1 {
             self.state = (self.state.0 + 1, hash);
@@ -1435,7 +1452,7 @@ impl Engine {
             self.capture_frame();
             self.settle_stop();
         }
-        self.check_waits(Instant::now(), true);
+        self.check_waits(Instant::now(), Checking::Frame);
     }
 
     fn start_wait(&mut self, client: ClientId, id: Value, request: &Value) {
@@ -1464,7 +1481,7 @@ impl Engine {
         let now = Instant::now();
         let scrollback = param(request, "scrollback").and_then(|v| v.as_bool()).unwrap_or(false);
         self.waits.push(Wait { client, id, condition, deadline: now + Duration::from_millis(timeout), started: now, scrollback });
-        self.check_waits(now, false);
+        self.check_waits(now, Checking::All);
     }
 
     fn describe(condition: &Condition) -> String {
@@ -1482,16 +1499,18 @@ impl Engine {
         }
     }
 
-    // `presenting` checks only the waits that look at frames, right as one is presented, so a frame followed by another in the same batch of output is still seen.
-    fn check_waits(&mut self, now: Instant, presenting: bool) {
+    // `Frame` checks only the waits that look at frames, right as one is presented, so a frame followed by another in the same batch of output is still seen.
+    // `Status` checks only held status reads, right after a report in the middle of a batch.
+    fn check_waits(&mut self, now: Instant, checking: Checking) {
+        let presenting = checking != Checking::All;
         // Pixels reads render the frame, so they wait for the tick rather than slow down output.
-        let checked = |w: &Wait| {
-            !presenting
-                || match &w.condition {
-                    Condition::Text(_) | Condition::Gone(_) | Condition::Regex(_) => !w.scrollback,
-                    Condition::Changed { op, .. } => op != "pixels" && op != "scrollback",
-                    _ => false,
-                }
+        let checked = |w: &Wait| match (checking, &w.condition) {
+            (Checking::All, _) => true,
+            (Checking::Status, Condition::Changed { op, .. }) => op == "status",
+            (Checking::Status, _) => false,
+            (Checking::Frame, Condition::Text(_) | Condition::Gone(_) | Condition::Regex(_)) => !w.scrollback,
+            (Checking::Frame, Condition::Changed { op, .. }) => op != "pixels" && op != "scrollback",
+            (Checking::Frame, _) => false,
         };
         if !self.waits.iter().any(checked) {
             return;
@@ -1749,21 +1768,46 @@ impl Engine {
     fn write_output(&mut self, bytes: &[u8]) {
         let mut cuts = std::mem::take(&mut self.sync_cuts);
         cuts.clear();
-        self.sync_scanner.scan(bytes, &mut cuts);
+        let mut found = Vec::new();
+        self.scanner.scan(bytes, &mut cuts, &mut found);
+        let time = if found.is_empty() { 0 } else { crate::status::now_ms() };
+        let mut found = found.into_iter().peekable();
         let mut start = 0;
         for &(end, sync) in &cuts {
-            self.write_chunk(&bytes[start..end], Some(sync));
+            self.write_chunk(bytes, start..end, Some(sync), &mut found, time);
             start = end;
         }
         if start < bytes.len() {
-            self.write_chunk(&bytes[start..], None);
+            self.write_chunk(bytes, start..bytes.len(), None, &mut found, time);
         }
         self.sync_cuts = cuts;
     }
 
     // Output inside an update changes nothing anyone sees, so only output outside one counts as a new version.
-    fn write_chunk(&mut self, bytes: &[u8], sync: Option<Sync>) {
-        self.terminal.write(bytes);
+    // Status reports, prompts and resets are taken in where they end in the output, and held status reads answered after each, so a read sees the first state after its version even when one batch holds several.
+    fn write_chunk(&mut self, bytes: &[u8], range: std::ops::Range<usize>, sync: Option<Sync>, found: &mut std::iter::Peekable<std::vec::IntoIter<(usize, Found)>>, time: u64) {
+        let mut start = range.start;
+        while let Some((at, found)) = found.next_if(|(at, _)| *at <= range.end) {
+            self.terminal.write(&bytes[start..at]);
+            start = at;
+            let changes = self.status.changes();
+            match found {
+                Found::Status(received) if received.is_query() => {
+                    if self.config.capabilities.program_status() {
+                        let end: &[u8] = if received.bel { b"\x07" } else { b"\x1b\\" };
+                        self.pty.write(&[b"\x1b]7501;", crate::status::QUERY_REPLY.as_bytes(), end].concat());
+                    }
+                    continue;
+                }
+                Found::Status(received) => self.status.receive(received, time),
+                Found::Prompt => self.status.drop_running(),
+                Found::Reset => self.status.reset(),
+            }
+            if self.status.changes() != changes {
+                self.check_waits(Instant::now(), Checking::Status);
+            }
+        }
+        self.terminal.write(&bytes[start..range.end]);
         if self.updating() {
             if sync == Some(Sync::Begin) || self.sync_since.is_none() {
                 self.sync_since = Some(Instant::now());
@@ -2099,7 +2143,7 @@ impl Engine {
             self.end_sync();
             self.presented();
         }
-        self.check_waits(now, false);
+        self.check_waits(now, Checking::All);
         if let Some(profile) = &mut self.profile {
             profile.sample(now);
         }
@@ -2642,6 +2686,53 @@ mod tests {
     }
 
     #[test]
+    fn status_reports_wake_held_reads_and_the_exit_drops_working_records() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        output(&mut engine, &format!("{BSU}\x1b]7501;state=working:progress=40\x1b\\"));
+        engine.request(7, r#"{"id":1,"op":"status"}"#);
+        let answer = replies.take().remove(0);
+        assert_eq!(answer["records"], json!([{ "id": null, "state": "working", "kind": null, "progress": 40, "app": null, "title": null, "msg": null }]), "an open update doesn't hold status back");
+        assert!(answer.get("reports").is_none());
+        let version = answer["version"].as_u64().unwrap();
+        engine.request(7, &format!(r#"{{"id":2,"op":"status","after":{version}}}"#));
+        engine.request(7, &format!(r#"{{"id":3,"op":"screen","after":{version}}}"#));
+        engine.tick(Instant::now());
+        assert!(replies.take().is_empty());
+        output(&mut engine, "\x1b]7501;state=working:progress=40\x07");
+        engine.tick(Instant::now());
+        let answers = replies.take();
+        assert_eq!(answers.iter().map(|r| r["id"].as_u64().unwrap()).collect::<Vec<_>>(), [2, 3], "a report that changes no record still wakes reads");
+        output(&mut engine, &format!("\x1b]7501;state=done:id=build\x07\x1b]7501;state=bogus\x07{ESU}"));
+        engine.handle(Event::Exited(Some(0), None));
+        engine.handle(Event::OutputEnd);
+        engine.request(7, r#"{"id":4,"op":"status","reports":true}"#);
+        let answer = replies.take().remove(0);
+        assert_eq!(answer["records"], json!([{ "id": "build", "state": "done", "kind": null, "progress": null, "app": null, "title": null, "msg": null }]), "the exit drops working records and keeps done ones");
+        assert_eq!(answer["exited"], true);
+        assert_eq!(answer["last"]["reason"], "unknown state: bogus");
+        let verdicts: Vec<_> = answer["reports"].as_array().unwrap().iter().map(|r| r["verdict"].as_str().unwrap()).collect();
+        assert_eq!(verdicts, ["accepted", "accepted", "accepted", "ignored"]);
+        assert!(answer["reports"][0]["at"].as_u64().unwrap() > 1_700_000_000_000);
+    }
+
+    #[test]
+    fn a_held_status_read_sees_the_first_of_several_reports_in_one_batch() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"status"}"#);
+        let version = replies.take()[0]["version"].as_u64().unwrap();
+        engine.request(7, &format!(r#"{{"id":2,"op":"status","after":{version}}}"#));
+        output(&mut engine, &format!("{BSU}\x1b]7501;state=working\x07one{ESU}{BSU}\x1b]7501;state=done\x07two{ESU}\x1b]7501;state=error\x07"));
+        let answers = replies.take();
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0]["records"][0]["state"], "working");
+        let version = answers[0]["version"].as_u64().unwrap();
+        engine.request(7, &format!(r#"{{"id":3,"op":"status","after":{version}}}"#));
+        assert_eq!(replies.take()[0]["records"][0]["state"], "error", "a read after that version gets the latest state at once");
+    }
+
+    #[test]
     fn reads_and_waits_see_each_frame_of_a_batch_that_presents_several() {
         let mut engine = engine();
         let replies = Replies::connect(&mut engine);
@@ -2806,6 +2897,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_status_query_is_answered_with_its_own_terminator_only_with_program_status_on() {
+        let mut engine = engine();
+        let sent = Sent::to_program(&engine);
+        output(&mut engine, "\x1b]7501;?\x07\x1b]7501;?\x1b\\\x1b]7501;?\x18");
+        assert_eq!(sent.take(), format!("\x1b]7501;{QUERY}\x07\x1b]7501;{QUERY}\x1b\\"), "a cut off query gets nothing");
+        let reports = engine.status.json(true)["reports"].clone();
+        assert_eq!(reports.as_array().unwrap().len(), 1, "queries are not reports; only the cut off one is logged, as cut off");
+        assert_eq!(reports[0]["reason"], "the report was cut off before its end");
+        engine.config.capabilities.program_status = Some(false);
+        output(&mut engine, "\x1b]7501;?\x07\x1b]7501;state=idle\x07");
+        assert_eq!(sent.take(), "");
+        assert_eq!(engine.status.json(false)["records"][0]["state"], "idle", "reports are kept either way");
+    }
+
+    #[test]
+    fn a_shell_prompt_drops_running_records_and_a_full_reset_drops_all() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b]7501;state=working:id=a\x07\x1b]7501;state=error:id=b\x07\x1b]133;A\x07");
+        assert_eq!(engine.status.json(false)["records"].as_array().unwrap().len(), 1);
+        output(&mut engine, "\x1bc");
+        assert_eq!(engine.status.json(false)["records"], json!([]));
+    }
+
+    const QUERY: &str = crate::status::QUERY_REPLY;
     const VISIBLE: &str = "\x1b[?999;1n";
     const HIDDEN: &str = "\x1b[?999;2n";
 

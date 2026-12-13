@@ -31,6 +31,7 @@ pub struct Capabilities {
     pub clipboard_read: Option<bool>,
     pub kitty_clipboard: Option<bool>,
     pub program_resume: Option<bool>,
+    pub program_status: Option<bool>,
     pub hyperlinks: Option<bool>,
     pub title: Option<bool>,
     pub graphemes: Option<bool>,
@@ -113,6 +114,10 @@ impl Capabilities {
 
     pub fn kitty_clipboard(&self) -> bool {
         Self::on(self.kitty_clipboard)
+    }
+
+    pub fn program_status(&self) -> bool {
+        Self::on(self.program_status)
     }
 
     pub fn program_resume(&self) -> bool {

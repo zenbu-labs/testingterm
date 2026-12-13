@@ -9,9 +9,10 @@ import { connectSocket, engineFailure, readEngineLog, type Connection, type Engi
 import { DESCRIBE_HEADER, connectInstance, describe, findInstance, listInstances, forgetInstance, logPath, newId, pruneLogs, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
 import { LOGS_DIR, engineBinary } from "../paths.ts";
 import { resolveCapabilities } from "../capabilities.ts";
-import { lastReport, resumeTarget, type ResumeState } from "../resume.ts";
+import { lastReport } from "../observe.ts";
+import { resumeTarget, type ResumeState } from "../resume.ts";
 import { syncTheme } from "../sync.ts";
-import type { Capabilities, ResumeRecord, ResumeReport } from "../types.ts";
+import type { Capabilities, ResumeRecord, ResumeReport, StatusRecord, StatusReport } from "../types.ts";
 import type { Args } from "./args.ts";
 import { UsageError } from "./args.ts";
 
@@ -74,6 +75,7 @@ const FEATURES: Record<string, keyof Capabilities> = {
   "clipboard-read": "clipboardRead",
   "kitty-clipboard": "kittyClipboard",
   "program-resume": "programResume",
+  "program-status": "programStatus",
   hyperlinks: "hyperlinks",
   title: "title",
   graphemes: "graphemes",
@@ -367,10 +369,52 @@ async function resumeRecordCommand(args: Args): Promise<number> {
   }
   if (json) print(record);
   // fixme: placeholder copy
-  else if (!record) print(`no resume record (${escapeControls(lastReport(reports))})`);
+  else if (!record) print(`no resume record (${escapeControls(lastReport(reports.at(-1)))})`);
   // fixme: placeholder copy
   else print(`argv  ${record.argv.map(shellWord).join(" ")}\ncwd   ${record.cwd === null ? "unknown" : shellWord(record.cwd)}\npid   ${record.pid}\ntime  ${record.time}`);
   return record ? 0 : 1;
+}
+
+// fixme: placeholder copy
+const statusId = (id: string | null) => id ?? "(root)";
+
+// fixme: placeholder copy
+function describeStatus(record: NonNullable<StatusReport["record"]>, idWidth = 0): string {
+  const parts = [statusId(record.id).padEnd(idWidth), record.state.padEnd(7)];
+  if (record.kind !== null) parts.push(record.kind);
+  if (record.progress !== null) parts.push(`${record.progress}%`);
+  if (record.app !== null) parts.push(`app ${record.app}`);
+  if (record.title !== null) parts.push(`title ${escapeControls(JSON.stringify(record.title))}`);
+  if (record.msg !== null) parts.push(`msg ${escapeControls(JSON.stringify(record.msg))}`);
+  return parts.join("  ").trimEnd();
+}
+
+// fixme: placeholder copy
+function describeStatusReport(report: StatusReport): string {
+  const time = new Date(report.at).toISOString().slice(11, 23);
+  const what = report.record ? describeStatus(report.record) : escapeControls(JSON.stringify(report.body));
+  return [time, report.verdict.padEnd(8), what, ...(report.reason ? [`· ${escapeControls(report.reason)}`] : [])].join("  ");
+}
+
+async function statusCommand(args: Args): Promise<number> {
+  const json = args.flag("--json");
+  const all = args.flag("--reports");
+  args.positional();
+  const reply = await call(args, "status", all ? { reports: true } : {});
+  if (all) {
+    const reports = reply.reports as StatusReport[];
+    if (json) print(reports);
+    // fixme: placeholder copy
+    else print(reports.length ? reports.map(describeStatusReport).join("\n") : "no reports");
+    return 0;
+  }
+  const records = reply.records as StatusRecord[];
+  const width = Math.max(0, ...records.map((record) => statusId(record.id).length));
+  if (json) print(records);
+  // fixme: placeholder copy
+  else if (!records.length) print(`no status records (${escapeControls(lastReport(reply.last as StatusReport | null))})`);
+  else print(records.map((record) => describeStatus(record, width)).join("\n"));
+  return records.length ? 0 : 1;
 }
 
 async function resumeCommand(args: Args): Promise<number> {
@@ -830,6 +874,7 @@ export const COMMANDS: Record<string, Handler> = {
   clipboard: clipboardCommand,
   "resume-record": resumeRecordCommand,
   resume: resumeCommand,
+  status: statusCommand,
   find: findCommand,
   type: typeCommand,
   press: pressCommand,

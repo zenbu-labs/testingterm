@@ -27,6 +27,8 @@ import type {
   ResumeReport,
   Screen,
   Shot,
+  StatusRecord,
+  StatusReport,
   StyledSpan,
   Theme,
   VerifyOptions,
@@ -377,6 +379,23 @@ export class Terminal {
   /** Every OSC 7577 report the program sent, oldest first (the last 1000), with what the terminal did with each. */
   async resumeReports(): Promise<ResumeReport[]> {
     return (await this.resumeInfo()).reports;
+  }
+
+  // fixme: placeholder copy
+  /**
+   * What the program reports it is doing with OSC 7501, the Program Status Protocol (pixel's `setStatus`): one record
+   * per id, the root record (`id: null`) first. A record without an `app` shows its nearest ancestor's. A
+   * `state=clear` report removes its record and every record beneath it; the program's exit and a new shell prompt
+   * drop `working` and `blocked` records, and a full reset drops all. Wait for one with `expect(term).toHaveStatus(...)`.
+   */
+  async status(): Promise<StatusRecord[]> {
+    return (await this.connection.request<{ records: StatusRecord[] } & Reply>("status")).records;
+  }
+
+  // fixme: placeholder copy
+  /** Every OSC 7501 report the program sent, oldest first (the last 1000), with when it arrived and what the terminal did with it. */
+  async statusReports(): Promise<StatusReport[]> {
+    return (await this.connection.request<{ reports: StatusReport[] } & Reply>("status", { reports: true })).reports;
   }
 
   // fixme: placeholder copy

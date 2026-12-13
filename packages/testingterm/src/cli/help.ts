@@ -80,8 +80,8 @@ Options:
   --disable <features>  Turn features off, comma separated: mouse,
                         bracketed-paste, focus-events, synchronized-output,
                         alternate-screen, kitty-keyboard, kitty-graphics,
-                        clipboard, kitty-clipboard, hyperlinks, title,
-                        graphemes
+                        clipboard, kitty-clipboard, program-status,
+                        hyperlinks, title, graphemes
   --enable <features>   Turn features back on after a preset, or turn on
                         clipboard-read (answer OSC 52 read queries) or
                         program-resume (act as an OSC 7577 terminal: give
@@ -191,6 +191,30 @@ Example:
   testingterm resume-record
   testingterm resume
   testingterm screen
+`,
+  },
+  status: {
+    summary: "Print what the program reports it is doing (OSC 7501), or every report",
+    usage: "testingterm status [--id <terminal>] [--json] [--reports]",
+    body: `
+Prints the program's OSC 7501 status records (the Program Status Protocol,
+pixel's setStatus), one per line, the root record first: id, state, then
+the kind, progress, app, title and msg it reported, title and msg decoded
+and quoted. A record without an app shows its parent's. state=clear removes
+a record and every record beneath it; the program's exit and a new shell
+prompt (OSC 133 A) drop working and blocked records, a full reset drops
+all. --json prints the records as an array of { id, state, kind, progress,
+app, title, msg }, with null for anything not reported. Exits 1 when there
+are no records and says what happened to the last report.
+
+--reports prints every report the program sent instead, oldest first, with
+the time it arrived (UTC) and what the terminal did with it: accepted,
+cleared or ignored, and why. With --json it is an array.
+
+Example:
+  testingterm new -- ./my-agent
+  testingterm status
+  testingterm status --reports
 `,
   },
   find: {

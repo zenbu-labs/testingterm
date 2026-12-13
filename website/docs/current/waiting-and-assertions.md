@@ -15,6 +15,7 @@ await expect(term).not.toHaveText("Loading");
 await expect(term).toHaveTitle("vim");
 await expect(term).toHaveClipboard("copied text");
 await expect(term).toHaveResumeRecord({ argv: ["/usr/bin/my-tui", "--session", "1"] });
+await expect(term).toHaveStatus({ state: "blocked", kind: "permission" });
 await expect(term).toHaveColorAt({ x: 60, y: 60 }, "#1ec81e");
 await expect(term).toHaveCursorAt({ col: 2, row: 0 });
 await expect(term).toHaveExited({ code: 0 });
@@ -25,13 +26,15 @@ await expect(term.getByText("item")).toHaveCount(3);
 
 Each one waits until it passes or the timeout runs out (5 seconds by default; pass `{ timeout }` to change one). Failures include the screen at the moment they gave up.
 
-They don't poll. An assertion checks again each time something it reads changes: a new frame is presented, or the title, clipboard, resume record or exit changes. It passes on the first state that satisfies it, within a millisecond or so, and a screen that is up for only a few milliseconds is still seen. `.not` passes on the first state where the condition doesn't hold, so `expect(term).not.toHaveText("Loading")` waits for `Loading` to go away. Once the program has exited, the screen can't change any more, so an assertion that hasn't passed fails right away instead of waiting out its timeout (`toHaveResumeRecord` still waits, since a record can go away after its owner exits).
+They don't poll. An assertion checks again each time something it reads changes: a new frame is presented, or the title, clipboard, resume record or exit changes, or the program sends a status report. It passes on the first state that satisfies it, within a millisecond or so, and a screen that is up for only a few milliseconds is still seen. `.not` passes on the first state where the condition doesn't hold, so `expect(term).not.toHaveText("Loading")` waits for `Loading` to go away. Once the program has exited, the screen can't change any more, so an assertion that hasn't passed fails right away instead of waiting out its timeout (`toHaveResumeRecord` still waits, since a record can go away after its owner exits).
 
 `toHaveColorAt(point, "#rrggbb", { tolerance })` checks what was drawn, for programs that draw with kitty graphics or colored cells. `point` is screenshot pixels (the same as `click()`) or a `{ col, row }` cell, which means the cell's center. `tolerance` is the largest difference allowed per channel (default 0); scaled images and video frames blend at their edges, so 16 is a good start there. `.not` waits for a color to go away, like a hover highlight.
 
 `toHaveClipboard` checks what the program copied with OSC 52. A string must match exactly, because a copy that is off by a newline is a bug. Pass a regex for a looser check.
 
 `toHaveResumeRecord({ argv, cwd })` waits until the program has an OSC 7577 resume record, with that `argv` and `cwd` when you pass them (needs the [`programResume` capability](capabilities#program-resume-osc-7577)). `.not.toHaveResumeRecord()` waits until it has none; `.not.toHaveResumeRecord({ argv })` waits until the record is not that one (or there is none). A failure shows the current record and what happened to the last report.
+
+`toHaveStatus({ id, state, kind, progress, app, title, msg })` waits until the program has an OSC 7501 status record ([Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status), what pixel's `setStatus` sends) with every field you pass, compared exactly; `title` and `msg` are the decoded text. Leave `id` out to check the root record, the one sent without an id; pass `id: "agents/a1"` for another. `.not.toHaveStatus({ state: "working" })` waits until the record is not working (or is gone). A failure shows every record and what happened to the last report, such as `ignored: unknown state: busy`. `term.statusReports()` has the whole history, to check that a program went through `blocked` before `done`. The program's exit drops `working` and `blocked` records, as the protocol says, so check those before it exits.
 
 Regex flags work as in JavaScript: `/^ok$/m` matches a whole line, `/ok/i` ignores case.
 
