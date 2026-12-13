@@ -17,7 +17,7 @@ Paths are relative to `packages/testingterm/`. Public exports: `src/index.ts`. E
 | `src/types.ts` | `LaunchOptions`, `Screen`, `Box`, `VerifyOptions` and the other public types |
 | `src/capabilities.ts` | capability presets, including each preset's XTVERSION answer; `../../engine/crates/core/src/filter.rs` enforces them on program output and resolves the default `ghostty <vendored libghostty-vt version>` answer |
 | `../../engine/crates/ghostty-vt/src/lib.rs` | the binding to libghostty-vt; the in-memory clipboard (MIME → bytes) and the clipboard read/write callbacks that answer OSC 52 and OSC 5522 under `ClipboardPolicy`; libghostty-vt itself parses OSC 5522, chunks replies and keeps paste-event passwords (local patch 0008 tells the callbacks which protocol asked) |
-| `../../engine/crates/core/src/pty.rs` | the pty; `Writer` writes small input straight to it and queues big writes (clipboard replies) on a `pty-writer` thread, in order, so a program that doesn't read never stalls the engine |
+| `../../engine/crates/core/src/pty.rs` | the pty; `Writer` writes what the pty takes at once (O_NONBLOCK for that call only) and queues the rest on a `pty-writer` thread, in order, so a program that doesn't read never stalls the engine |
 | `src/sync.ts` | `theme: "ghostty"` and `theme: "rex"`: reading Ghostty config files and Rex settings |
 | `src/ai.ts` | experimental `verify`: runs Claude Code or Codex over ACP against a terminal |
 | `src/engine.ts` | the JSON-lines protocol to the Rust engine (stdio for scripts, a unix socket for the CLI) |
