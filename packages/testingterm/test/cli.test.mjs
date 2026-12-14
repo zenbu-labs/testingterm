@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -279,6 +280,7 @@ test("a kept HOME goes when its test ends, and a resumed terminal takes it over"
   const homes = () => fs.readdirSync(dir).filter((name) => name.startsWith(".home-"));
   fs.writeFileSync(path.join(dir, "homes.test.mjs"), `
 import fs from "node:fs";
+import net from "node:net";
 import { test, expect } from "testingterm";
 const options = { artifacts: ${JSON.stringify(dir)}, isolate: true, capabilities: { programResume: true } };
 const homes = () => fs.readdirSync(${JSON.stringify(dir)}).filter((name) => name.startsWith(".home-"));
@@ -603,6 +605,26 @@ test("two", async ({ launch }) => {
       tt("close", "--id", id);
     }
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// On macOS, Node's piped stdio is a socketpair, and a write racing the reader's close can fail with ENOTCONN instead of
+// EPIPE. A listening (never connected) unix socket fails every write with ENOTCONN, so it stands in for that race.
+test("output to a socket that reports ENOTCONN ends quietly with status 141, like EPIPE", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-sock-"));
+  const server = net.createServer().listen(path.join(dir, "s"));
+  try {
+    await once(server, "listening");
+    const socket = server._handle.fd;
+    const stdout = spawnSync(process.execPath, [cli, "--version"], { env, encoding: "utf8", stdio: ["ignore", socket, "pipe"] });
+    assert.equal(stdout.stderr, "");
+    assert.equal(stdout.status, 141);
+    const stderr = spawnSync(process.execPath, [cli, "no-such-command"], { env, encoding: "utf8", stdio: ["ignore", "pipe", socket] });
+    assert.equal(stderr.stdout, "");
+    assert.equal(stderr.status, 141);
+  } finally {
+    server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

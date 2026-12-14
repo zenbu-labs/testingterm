@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.45
+
+- The CLI no longer crashes with a `write ENOTCONN` stack trace when its output is a socket whose reader went away. On macOS, Node's piped stdio (`spawn(..., { stdio: "pipe" })`) is a socketpair, and a write that races the reader's close can fail with `ENOTCONN` instead of `EPIPE`. `ENOTCONN` and `ECONNRESET` on stdout or stderr now end the CLI like `EPIPE` does: quietly, with exit status 141, after `run`'s terminals have written their videos and profiles.
+
 ## 0.0.44
 
 - `click(point, { count: 2 })`, `dblclick`, `getByText(...).dblclick()` and `testingterm click --double` are real double clicks. Every click of the sequence used to go to the program in one write, so it read press, release, press, release as one chunk, and an app that handles a double click per read, or does work between the first release and the second press, never saw one. Each click is now its own press and release, and the next click is pressed 50ms after the last release, well inside any double-click interval; when the engine is busy (rendering a video frame, say) and writes an event late, the next one still waits its full gap. `click` resolves once the last release is sent, so a double click takes about 60ms where it used to resolve at once.
