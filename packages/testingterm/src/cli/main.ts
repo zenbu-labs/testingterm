@@ -5,9 +5,11 @@ import module from "node:module";
 
 // When the reader of the output goes away (`testingterm run … | head -1`), stop quietly like other Unix tools: write
 // nothing more, let the terminals this process started close and write their artifacts, then exit 141 (128 + SIGPIPE).
+// Output that is a socket (Node's piped stdio on macOS is a socketpair) can report it as ENOTCONN or ECONNRESET.
+const READER_GONE = new Set(["EPIPE", "ENOTCONN", "ECONNRESET"]);
 let readerGone = false;
 const onOutputError = (error: NodeJS.ErrnoException) => {
-  if (error.code !== "EPIPE") throw error;
+  if (!READER_GONE.has(error.code ?? "")) throw error;
   if (readerGone) return;
   readerGone = true;
   const discard = (() => true) as typeof process.stdout.write;
