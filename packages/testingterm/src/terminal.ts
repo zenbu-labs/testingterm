@@ -479,13 +479,17 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** Click at a point in screenshot pixels, or at a cell with `{ col, row }`. Only programs that turned on mouse reporting see clicks. */
+  /**
+   * Click at a point in screenshot pixels, or at a cell with `{ col, row }`. Only programs that turned on mouse reporting see clicks.
+   * Like a real terminal, the press and the release are separate writes 5ms apart; with `count`, each next click follows the last release after 50ms.
+   * Resolves once the last release is sent.
+   */
   async click(point: Point, options: ClickOptions = {}): Promise<{ sent: boolean }> {
     return this.act("mouse", { action: "click", ...this.point(point), button: options.button, count: options.count ?? 1, mods: options.modifiers }, `click ${this.describePoint(point)}`);
   }
 
   // fixme: placeholder copy
-  /** Double click at a point. */
+  /** Double click at a point: two clicks, the second pressed 50ms after the first is released. */
   async dblclick(point: Point, options: Omit<ClickOptions, "count"> = {}): Promise<{ sent: boolean }> {
     return this.click(point, { ...options, count: 2 });
   }
@@ -525,7 +529,7 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** Scroll the mouse wheel. Positive lines scroll down. */
+  /** Scroll the mouse wheel. Positive lines scroll down, one notch per line, each its own write 5ms apart; `scroll(lines)` moves the history at once. */
   async wheel(lines: number, at?: Point): Promise<void> {
     const geometry = await this.geometryInfo();
     const point = at ?? { x: geometry.width / 2, y: geometry.height / 2 };

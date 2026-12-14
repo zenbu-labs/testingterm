@@ -50,7 +50,7 @@ terminal.screen() / text() / scrollback() / styles() / info() / clipboard() / cl
 terminal.info() -> { pid, programPid, cols, rows, cellWidth, cellHeight, fontSize, width, height, exited, exitCode, visible, ... }   (pid is the engine; programPid is the program, null once it exited)
 terminal.processes() -> [{ pid, ppid, name }]   (the program and its live descendants, program first; [] once it exited; use these instead of ps/pgrep)
 terminal.type(text, { delay }) / press(keys, { count }) / paste(text?)   (no text = the paste shortcut: a kitty paste event (OSC 5522) when the program turned on mode 5522, else the clipboard's text/plain, bracketed per mode 2004, or nothing)
-terminal.click(point, { button, count, modifiers }) / dblclick / move / down / up / drag(from, to, { steps = 5, duration = 0, button, modifiers }) / wheel(lines, at?)
+terminal.click(point, { button, count, modifiers }) / dblclick / move / down / up / drag(from, to, { steps = 5, duration = 0, button, modifiers }) / wheel(lines, at?)   (every mouse event is its own write, like a real terminal: press and release 5ms apart, the next click of a count 50ms after the last release, one wheel notch per line 5ms apart (scroll(lines) moves history at once); click resolves after the last release)
 terminal.getByText(text | RegExp, { exact }) -> Locator: first() last() nth(i) all() count() box() waitFor() click() hover()
 terminal.find(text | RegExp) -> Box[]
 terminal.waitForText / waitForGone / waitForIdle(ms) / waitForStable(ms) / waitForTitle / waitForExit

@@ -105,7 +105,9 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   one with `.first()`, `.last()` or `.nth(i)`.
 - Clicks only reach programs that turned on mouse reporting; `testingterm
   screen` shows `mouse on` when they did, and click output says when a click
-  went nowhere. Use keys otherwise.
+  went nowhere. Use keys otherwise. Each mouse event is its own write, like a
+  real terminal: `click(p, { count: 2 })` / `dblclick` / `click --double` is a
+  real double click (second press 50ms after the first release).
 - Pixel coordinates are screenshot pixels (default scale 2). `{ col, row }`
   or `--cell` address cells instead.
 - `launch("a string")` runs through `sh -c` when it has shell syntax; pass an
