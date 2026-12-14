@@ -271,14 +271,16 @@ anything else gets the clipboard's text, or nothing when it has none.
 Coordinates are pixels in screenshot space, so a point read off a screenshot
 clicks that spot. --cell takes a column and row instead. --text waits for the
 text and clicks its center. Programs only see clicks when they turned on mouse
-reporting; the output says whether the click was sent.
+reporting; the output says whether the click was sent. Like a real terminal,
+the press and the release reach the program as separate writes, 5ms apart.
 
 Options:
   --cell                x and y are column and row
   --text <text>         Click this text (waits for it)
   --nth <n>             Which match when the text appears more than once
   --right / --middle    Another button
-  --double              Double click
+  --double              Double click: the second click is pressed 50ms after
+                        the first is released
   --timeout <ms>        How long --text waits (default 5000)
 
 Examples:

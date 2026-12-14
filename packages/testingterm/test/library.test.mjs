@@ -1458,3 +1458,27 @@ test("queued input options are bounded", async () => {
   await assert.rejects(term.press("a", { count: 1001 }), /press count/);
   await term.close();
 });
+
+const mouseReads = async (term, act) => {
+  await term.waitForText("ready");
+  await act();
+  await term.type("q");
+  await term.waitForText(/[: ]q$/m);
+  return [...(await term.text()).matchAll(/^read \d+ at (\d+): (.*)$/gm)].map(([, at, events]) => ({ at: Number(at), events: events.split(" ").filter((e) => e !== "q") })).filter((read) => read.events.length);
+};
+
+test("each click of a double click is its own write, 50ms after the last one's release", async () => {
+  const term = launch(["node", path.join(fixtures, "mouse-reads.mjs")], { artifacts: out });
+  let elapsed = 0;
+  const reads = await mouseReads(term, async () => {
+    const started = Date.now();
+    await term.click({ col: 3, row: 2 }, { count: 2 });
+    elapsed = Date.now() - started;
+  });
+  assert.deepEqual(reads.flatMap((read) => read.events), ["press0", "release0", "press0", "release0"]);
+  // The engine's unit tests check the exact gaps; a program that reads late could shorten any gap measured here.
+  const second = reads.findIndex((read, i) => reads.slice(0, i + 1).flatMap((r) => r.events).length > 2);
+  assert.ok(second > 0, `the first read holds only the first click: ${JSON.stringify(reads)}`);
+  assert.ok(elapsed >= 55, `click resolved after ${elapsed}ms`);
+  await term.close();
+});

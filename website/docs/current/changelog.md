@@ -4,6 +4,12 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.44
+
+- `click(point, { count: 2 })`, `dblclick`, `getByText(...).dblclick()` and `testingterm click --double` are real double clicks. Every click of the sequence used to go to the program in one write, so it read press, release, press, release as one chunk, and an app that handles a double click per read, or does work between the first release and the second press, never saw one. Each click is now its own press and release, and the next click is pressed 50ms after the last release, well inside any double-click interval; when the engine is busy (rendering a video frame, say) and writes an event late, the next one still waits its full gap. `click` resolves once the last release is sent, so a double click takes about 60ms where it used to resolve at once.
+- Every mouse event is its own write, the way a real terminal delivers them: a click's press and release go 5ms apart (a single click resolves about 5ms later than before), and `wheel(lines)` sends the program one notch per line, 5ms apart, instead of all lines in one write; `scroll(lines)` still moves the terminal's history at once. A videoed click draws its ripple on each press.
+- A client that leaves in the middle of a multi-click (Ctrl-C on the CLI, or a closed terminal) has its unsent clicks dropped; if a press went out without its release, the button is released, as for a drag cut short.
+
 ## 0.0.43
 
 - Program status (OSC 7501, the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)), so a test can check what a program tells the terminal it is doing: working, blocked on a permission prompt, done. Programs built on pixel send it with `root.setStatus`. Every terminal records the reports the way upstream libghostty-vt parses them and keeps one record per id: a report replaces its record, `state=clear` removes a record and everything beneath it, a record without `app` shows its nearest ancestor's, the program's exit or a new shell prompt drops `working` and `blocked` records, a full reset drops all, and past 256 records the least recently updated goes.

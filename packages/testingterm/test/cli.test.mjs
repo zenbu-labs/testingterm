@@ -44,6 +44,23 @@ test("step by step session", () => {
   assert.match(tt("ls"), /no terminals running/);
 });
 
+test("click --double sends each click as its own write", () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "mouse-reads.mjs");
+  const id = tt("new", "--", "node", fixture).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "ready");
+    assert.match(tt("click", "--double", "--cell", "3", "2"), /clicked cell 3,2/);
+    tt("type", "q");
+    tt("wait", "--text", " q");
+    const reads = [...tt("screen").matchAll(/^read \d+ at (\d+): (.*)$/gm)].map(([, at, events]) => ({ at: Number(at), events: events.trim().split(" ").filter((e) => e !== "q") })).filter((read) => read.events.length);
+    assert.deepEqual(reads.flatMap((read) => read.events), ["press0", "release0", "press0", "release0"]);
+    const second = reads.findIndex((read, i) => reads.slice(0, i + 1).flatMap((r) => r.events).length > 2);
+    assert.ok(second > 0, JSON.stringify(reads));
+  } finally {
+    tt("close", "--id", id);
+  }
+});
+
 test("clipboard command reads and sets the in-memory clipboard", () => {
   const fixture = path.join(import.meta.dirname, "fixtures", "clipboard.mjs");
   const id = tt("new", "--enable", "clipboard-read", "--", "node", fixture).split("\n")[0].trim();

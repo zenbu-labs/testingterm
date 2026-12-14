@@ -161,6 +161,8 @@ fn visibility_report(visible: bool) -> &'static [u8] {
 
 const KEY_GAP: Duration = Duration::from_millis(5);
 const ESCAPE_GAP: Duration = Duration::from_millis(60);
+// From one click's release to the next press of a multi-click: inside every common double-click interval.
+const CLICK_GAP: Duration = Duration::from_millis(50);
 
 pub struct Engine {
     pub config: Config,
@@ -196,6 +198,8 @@ pub struct Engine {
     profile: Option<Profile>,
     pointer: Option<(f32, f32)>,
     held: Option<ffi::GhosttyMouseButton>,
+    // The button of a click between its press and release, apart from one held by `down` or a drag.
+    clicking: Option<ffi::GhosttyMouseButton>,
     ripple: Option<(f32, f32, Instant)>,
     caption: Option<(Caption, Instant)>,
     images: HashMap<(u32, u64), Arc<Vec<u8>>>,
@@ -401,6 +405,7 @@ impl Engine {
             profile,
             pointer: None,
             held: None,
+            clicking: None,
             ripple: None,
             caption: None,
             images: HashMap::new(),
@@ -985,7 +990,7 @@ impl Engine {
                     self.finish(pending, Some(error.clone()), now);
                 }
             }
-            if self.held.take().is_some() {
+            if self.held.take().is_some() | self.clicking.take().is_some() {
                 self.version += 1;
                 self.presented();
             }
@@ -1001,6 +1006,17 @@ impl Engine {
             }
             let (mut reply, request) = (queued.reply, queued.request);
             self.quiet_until = now + KEY_GAP;
+            // Input written late keeps its full gap to a click or wheel notch behind it, and to the next request when either is mouse input (a drag's own moves keep their schedule).
+            let mouse = matches!(queued.input, Input::Mouse(..));
+            if now > queued.at && self.inputs.front().is_some_and(|next| Self::split_mouse_event(&next.input) || (next.request != request && (mouse || matches!(next.input, Input::Mouse(..))))) {
+                let late = now - queued.at;
+                for next in &mut self.inputs {
+                    next.at += late;
+                }
+                self.input_ready += late;
+            } else if now > queued.at && self.inputs.is_empty() {
+                self.input_ready = self.input_ready.max(now + KEY_GAP);
+            }
             match self.encode_input(queued.input) {
                 Ok((bytes, value)) => {
                     self.pty.write(&bytes);
@@ -1033,12 +1049,12 @@ impl Engine {
         let front = self.inputs.front().unwrap();
         let (front_at, cut_short) = (front.at, dropped(front) && !front.first);
         if cut_short {
-            let mods = self.inputs.iter().take_while(|q| q.request == front.request).find_map(|q| match &q.input {
-                Input::Mouse(request, _) => Some(Self::mouse_mods(request)),
+            let cut = self.inputs.iter().take_while(|q| q.request == front.request).find_map(|q| match &q.input {
+                Input::Mouse(request, _) => Some((Self::mouse_mods(request), Self::split_mouse_event(&q.input))),
                 _ => None,
             });
-            if let Some(mods) = mods {
-                self.release_held(mods, now);
+            if let Some((mods, click)) = cut {
+                self.release_held(mods, click, now);
             }
         }
         let mut queued = std::mem::take(&mut self.inputs).into_iter().peekable();
@@ -1065,8 +1081,12 @@ impl Engine {
         }
     }
 
-    fn release_held(&mut self, mods: u16, now: Instant) {
-        let Some(button) = self.held.take() else { return };
+    // A click cut short releases only the button it pressed; a drag the button it holds.
+    fn release_held(&mut self, mods: u16, click: bool, now: Instant) {
+        let Some(button) = (if click { self.clicking.take() } else { self.held.take() }) else { return };
+        if self.held == Some(button) {
+            self.held = None;
+        }
         if let Some(pointer) = self.pointer {
             if let Ok(bytes) = self.encode_mouse(ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_RELEASE, Some(button), mods, pointer) {
                 self.pty.write(&bytes);
@@ -1258,6 +1278,10 @@ impl Engine {
         Ok(())
     }
 
+    fn split_mouse_event(input: &Input) -> bool {
+        matches!(input, Input::Mouse(request, None) if matches!(request["action"].as_str(), Some("press" | "release" | "wheel")))
+    }
+
     fn mouse_op(&mut self, request: &Value) -> Result<(Vec<Chunk>, Value), String> {
         Self::spot(request, "mouse")?;
         let action = text_param(request, "action").unwrap_or_else(|| "click".into());
@@ -1265,13 +1289,30 @@ impl Engine {
             return Err(unknown_mouse_action(&action));
         }
         Self::check_mouse_options(request)?;
-        bounded(request, "count", 1, 1, MAX_REPEAT as i64, "click count")?;
-        bounded(request, "deltaY", 3, -(MAX_REPEAT as i64), MAX_REPEAT as i64, "wheel deltaY")?;
-        Ok((vec![Chunk::new(Input::Mouse(request.clone(), None), KEY_GAP)], json!({})))
+        let count = bounded(request, "count", 1, 1, MAX_REPEAT as i64, "click count")?;
+        let delta = bounded(request, "deltaY", 3, -(MAX_REPEAT as i64), MAX_REPEAT as i64, "wheel deltaY")?;
+        // Like a real terminal, every mouse event is its own write, so a program reads each one as it would a person's.
+        let event = |action: &str, extra: Value, gap| {
+            let mut event = request.clone();
+            event["action"] = json!(action);
+            if let (Value::Object(event), Value::Object(extra)) = (&mut event, extra) {
+                event.extend(extra);
+            }
+            Chunk::new(Input::Mouse(event, None), gap)
+        };
+        let chunks = match action.as_str() {
+            "click" | "dblclick" => {
+                let clicks = if action == "dblclick" { 2 } else { count };
+                (0..clicks).flat_map(|_| [event("press", json!({}), KEY_GAP), event("release", json!({}), CLICK_GAP)]).collect()
+            }
+            "wheel" if delta.abs() > 1 => (0..delta.abs()).map(|_| event("wheel", json!({ "deltaY": delta.signum() }), KEY_GAP)).collect(),
+            _ => vec![Chunk::new(Input::Mouse(request.clone(), None), KEY_GAP)],
+        };
+        Ok((chunks, json!({})))
     }
 
     fn perform_mouse(&mut self, request: &Value, along: Option<&Along>) -> Result<(Vec<u8>, Value), String> {
-        let action = text_param(request, "action").unwrap_or_else(|| "click".into());
+        let action = text_param(request, "action").unwrap_or_default();
         let target = match along {
             Some(&Along { from, to, step, steps }) => {
                 let ((x0, y0), (x1, y1)) = (self.place(from), self.place(to));
@@ -1304,13 +1345,18 @@ impl Engine {
                 self.held = None;
                 emit(self, release, Some(button))?;
             }
-            "click" | "dblclick" => {
-                let clicks = if action == "dblclick" { 2 } else { bounded(request, "count", 1, 1, MAX_REPEAT as i64, "click count")? };
-                for _ in 0..clicks {
-                    emit(self, press, Some(button))?;
-                    emit(self, release, Some(button))?;
-                }
+            "press" => {
+                emit(self, press, Some(button))?;
+                self.clicking = Some(button);
                 self.ripple = Some((x, y, Instant::now()));
+            }
+            "release" => {
+                let released = emit(self, release, Some(button));
+                self.clicking = None;
+                if self.held == Some(button) {
+                    self.held = None;
+                }
+                released?;
             }
             "wheel" => {
                 let delta = bounded(request, "deltaY", 3, -(MAX_REPEAT as i64), MAX_REPEAT as i64, "wheel deltaY")?;
@@ -1676,7 +1722,7 @@ impl Engine {
         }
         Some(Overlay {
             pointer: self.pointer,
-            pressed: self.held.is_some(),
+            pressed: self.held.is_some() || self.clicking.is_some(),
             ripple: self.ripple.and_then(|(x, y, at)| {
                 let t = now.duration_since(at).as_millis() as f32 / RIPPLE_MS as f32;
                 (t < 1.0).then_some((x, y, t))
@@ -2854,9 +2900,13 @@ mod tests {
         let zoomed = engine.set_font_size(&json!({ "points": 9 })).unwrap();
         let (cols, rows) = (zoomed["cols"].as_u64().unwrap(), zoomed["rows"].as_u64().unwrap());
         let (width, height) = engine.painter.size(engine.config.cols, engine.config.rows);
-        let (bytes, value) = engine.perform_mouse(&json!({ "action": "click", "x": width - 1, "y": height - 1 }), None).unwrap();
+        let sent = Sent::to_program(&engine);
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, &json!({ "id": 1, "op": "mouse", "action": "click", "x": width - 1, "y": height - 1 }).to_string());
+        engine.tick(Instant::now() + Duration::from_millis(100));
+        let value = &id_replies(&replies)[0];
         assert_eq!((value["col"].as_u64(), value["row"].as_u64()), (Some(cols - 1), Some(rows - 1)));
-        assert_eq!(String::from_utf8(bytes).unwrap(), format!("\x1b[<0;{cols};{rows}M\x1b[<0;{cols};{rows}m"));
+        assert_eq!(sent.take(), format!("\x1b[<0;{cols};{rows}M\x1b[<0;{cols};{rows}m"));
     }
 
     #[test]
@@ -3172,7 +3222,9 @@ mod tests {
         let pad = engine.painter.padding as f32;
         assert_eq!(engine.pointer, Some((pad, pad)), "a drag from the margin starts on the nearest cell");
         assert!(engine.held.is_some());
-        engine.tick(Instant::now() + Duration::from_millis(200));
+        while let Some(at) = engine.inputs.front().map(|q| q.at) {
+            engine.tick(at.max(Instant::now() + Duration::from_millis(200)));
+        }
         let reply = id_replies(&replies);
         assert_eq!(reply.len(), 2);
         assert_eq!((reply[1]["ok"].as_bool(), reply[1]["sent"].as_bool(), reply[1]["mouseTracking"].as_bool()), (Some(true), Some(false), Some(false)));
@@ -3230,7 +3282,9 @@ mod tests {
         engine.request(7, r#"{"id":2,"op":"paste","text":"hi"}"#);
         assert!(engine.caption.is_none());
         output(&mut engine, "\x1b[?2004h");
-        engine.tick(Instant::now() + Duration::from_millis(200));
+        while let Some(at) = engine.inputs.front().map(|q| q.at) {
+            engine.tick(at.max(Instant::now() + Duration::from_millis(200)));
+        }
         let reply = id_replies(&replies);
         assert_eq!((reply[1]["id"].as_u64(), reply[1]["bracketed"].as_bool()), (Some(2), Some(true)));
         assert_eq!(engine.caption.as_ref().map(|(c, _)| c.shown()).as_deref(), Some("paste 2 chars"));
@@ -3418,7 +3472,7 @@ mod tests {
         assert_eq!(cell_of(&mut engine, drawn), (19, 1), "pointer drawn at {drawn:?}");
 
         engine.request(7, r#"{"id":2,"op":"mouse","action":"move","x":-5,"y":-500}"#);
-        engine.tick(Instant::now() + Duration::from_millis(600));
+        engine.tick(Instant::now() + Duration::from_millis(1200));
         assert_eq!(sent.take(), "\x1b[<35;1;1M");
         let drawn = pointer_box(&mut engine);
         assert_eq!(cell_of(&mut engine, drawn), (0, 0), "pointer drawn at {drawn:?}");
@@ -3473,5 +3527,261 @@ mod tests {
         assert_eq!(sent.take(), "\x1b[<0;10;1m");
         let pointer = engine.pointer.unwrap();
         assert_eq!(cell_of(&mut engine, pointer), (9, 0));
+    }
+
+    #[test]
+    fn every_mouse_event_of_a_multi_click_is_its_own_write_with_the_click_gap_between_clicks() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1000h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"click","x":2,"y":1,"unit":"cell","count":3}"#);
+        let start = Instant::now();
+        assert_eq!(sent.take(), "\x1b[<0;3;2M", "the first press goes out on its own");
+        let at: Vec<Instant> = engine.inputs.iter().map(|q| q.at).collect();
+        let first = at[0] - KEY_GAP;
+        assert!(first <= start);
+        assert_eq!(ms(at.iter().map(|t| *t - first)), [5.0, 55.0, 60.0, 110.0, 115.0]);
+        for (index, at) in at.into_iter().enumerate() {
+            assert!(id_replies(&replies).is_empty(), "the reply waits for the last release");
+            engine.tick(at);
+            assert_eq!(sent.take(), if index % 2 == 0 { "\x1b[<0;3;2m" } else { "\x1b[<0;3;2M" }, "write {index}");
+        }
+        let reply = id_replies(&replies);
+        assert_eq!((reply[0]["ok"].as_bool(), reply[0]["sent"].as_bool(), reply[0]["col"].as_u64(), reply[0]["row"].as_u64()), (Some(true), Some(true), Some(2), Some(1)));
+        assert!(engine.held.is_none());
+        engine.request(7, r#"{"id":2,"op":"press","keys":["x"]}"#);
+        assert_eq!(engine.inputs.front().unwrap().at - engine.quiet_until, Duration::ZERO, "the next input follows the last release after a key gap");
+    }
+
+    #[test]
+    fn a_double_click_and_a_single_click_send_press_and_release_a_key_gap_apart() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1000h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"dblclick","x":0,"y":0,"unit":"cell","button":"right","mods":["ctrl"]}"#);
+        let first = engine.inputs.front().unwrap().at - KEY_GAP;
+        assert_eq!(ms(engine.inputs.iter().map(|q| q.at - first)), [5.0, 55.0, 60.0]);
+        engine.tick(first + Duration::from_millis(60));
+        assert_eq!(sent.take(), "\x1b[<18;1;1M\x1b[<18;1;1m", "an engine busy past the second press still writes the clicks apart");
+        assert_eq!(ms(engine.inputs.iter().map(|q| q.at - first)), [110.0, 115.0]);
+        engine.tick(first + Duration::from_millis(110));
+        assert_eq!(sent.take(), "\x1b[<18;1;1M");
+        engine.tick(first + Duration::from_millis(115));
+        assert_eq!(sent.take(), "\x1b[<18;1;1m");
+        engine.request(7, r#"{"id":2,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell"}"#);
+        assert_eq!(engine.inputs.len(), 2);
+        let release = engine.inputs.back().unwrap().at;
+        assert_eq!(release - engine.inputs.front().unwrap().at, KEY_GAP);
+    }
+
+    #[test]
+    fn every_click_of_a_sequence_draws_its_own_ripple() {
+        let mut engine = engine();
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"click","x":2,"y":1,"unit":"cell","count":2}"#);
+        let first = engine.ripple.unwrap().2;
+        engine.ripple = None;
+        let second = engine.inputs[1].at;
+        engine.tick(engine.inputs[0].at);
+        assert!(engine.ripple.is_none(), "a release draws no ripple");
+        engine.tick(second);
+        assert!(engine.ripple.unwrap().2 > first);
+    }
+
+    #[test]
+    fn a_client_that_leaves_mid_click_gets_its_button_released_and_its_other_clicks_dropped() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1000h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        let other = Replies::default();
+        engine.handle(Event::Connected(8, Box::new(other.clone())));
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"click","x":4,"y":0,"unit":"cell","count":2,"mods":["shift"]}"#);
+        engine.request(8, r#"{"id":1,"op":"press","keys":["x"]}"#);
+        assert_eq!(sent.take(), "\x1b[<4;5;1M");
+        assert!(engine.clicking.is_some());
+        engine.handle(Event::Disconnected(7));
+        assert_eq!(sent.take(), "\x1b[<4;5;1m", "released with the click's modifiers");
+        assert!(engine.clicking.is_none());
+        assert_eq!(engine.inputs.len(), 1);
+        engine.tick(engine.inputs.front().unwrap().at);
+        assert_eq!(sent.take(), "x");
+        assert_eq!(id_replies(&other)[0]["ok"].as_bool(), Some(true));
+
+        engine.handle(Event::Connected(7, Box::new(Replies::default())));
+        engine.request(7, r#"{"id":2,"op":"mouse","action":"click","x":4,"y":0,"unit":"cell","count":2}"#);
+        let mut first_click = sent.take();
+        while !first_click.ends_with('m') {
+            let at = engine.inputs.front().unwrap().at;
+            engine.tick(at);
+            first_click += &sent.take();
+        }
+        assert_eq!(first_click, "\x1b[<0;5;1M\x1b[<0;5;1m");
+        engine.handle(Event::Disconnected(7));
+        assert_eq!(sent.take(), "", "between clicks nothing is held, so nothing is released");
+        assert!(engine.inputs.is_empty());
+    }
+
+    #[test]
+    fn every_wheel_notch_is_its_own_write() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1000h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        let replies = Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"wheel","x":0,"y":0,"unit":"cell","deltaY":-3}"#);
+        assert_eq!(sent.take(), "\x1b[<64;1;1M");
+        let first = engine.inputs.front().unwrap().at - KEY_GAP;
+        assert_eq!(ms(engine.inputs.iter().map(|q| q.at - first)), [5.0, 10.0]);
+        engine.tick(first + KEY_GAP);
+        assert_eq!(sent.take(), "\x1b[<64;1;1M");
+        engine.tick(first + KEY_GAP * 2);
+        assert_eq!(sent.take(), "\x1b[<64;1;1M");
+        assert_eq!(id_replies(&replies)[0]["sent"].as_bool(), Some(true));
+        engine.request(7, r#"{"id":2,"op":"mouse","action":"wheel","x":0,"y":0,"unit":"cell","deltaY":0}"#);
+        engine.tick(Instant::now() + Duration::from_millis(50));
+        assert_eq!(id_replies(&replies)[0]["sent"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn a_click_with_another_button_leaves_a_held_button_held() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1002h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"down","x":0,"y":0,"unit":"cell"}"#);
+        engine.request(7, r#"{"id":2,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell","button":"right"}"#);
+        engine.request(7, r#"{"id":3,"op":"mouse","action":"move","x":1,"y":0,"unit":"cell"}"#);
+        for _ in 0..3 {
+            let at = engine.inputs.front().unwrap().at;
+            engine.tick(at);
+        }
+        assert_eq!(sent.take(), "\x1b[<0;1;1M\x1b[<2;1;1M\x1b[<2;1;1m\x1b[<32;2;1M", "the move still reports the left button held");
+        assert!(engine.held.is_some() && engine.clicking.is_none());
+    }
+
+    #[test]
+    fn a_mouse_event_written_a_little_late_still_waits_its_full_gap() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1000h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell","count":2}"#);
+        let first = engine.inputs.front().unwrap().at - KEY_GAP;
+        engine.tick(first + Duration::from_millis(45));
+        assert_eq!(sent.take(), "\x1b[<0;1;1M\x1b[<0;1;1m");
+        assert_eq!(ms(engine.inputs.iter().map(|q| q.at - first)), [95.0, 100.0]);
+        engine.tick(first + Duration::from_millis(95));
+        engine.tick(first + Duration::from_millis(100));
+        assert_eq!(sent.take(), "\x1b[<0;1;1M\x1b[<0;1;1m");
+        engine.request(7, r#"{"id":2,"op":"mouse","action":"wheel","x":0,"y":0,"unit":"cell","deltaY":3}"#);
+        let last = engine.inputs.back().unwrap().at;
+        engine.tick(last + Duration::from_millis(20));
+        assert_eq!(sent.take(), "\x1b[<65;1;1M", "one notch per write even when they are all overdue");
+        engine.tick(engine.inputs.front().unwrap().at);
+        engine.tick(engine.inputs.front().unwrap().at);
+        assert_eq!(sent.take(), "\x1b[<65;1;1M\x1b[<65;1;1M");
+        assert!(engine.inputs.is_empty());
+    }
+
+    #[test]
+    fn a_double_click_cut_short_between_clicks_leaves_a_held_button_held() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1002h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"down","x":0,"y":0,"unit":"cell"}"#);
+        engine.handle(Event::Connected(8, Box::new(Replies::default())));
+        engine.request(8, r#"{"id":1,"op":"mouse","action":"click","x":4,"y":4,"unit":"cell","button":"right","count":2}"#);
+        let mut first_click = sent.take();
+        while !first_click.ends_with('m') {
+            let at = engine.inputs.front().unwrap().at;
+            engine.tick(at);
+            first_click += &sent.take();
+        }
+        engine.handle(Event::Disconnected(8));
+        assert_eq!(sent.take(), "");
+        assert!(engine.held.is_some() && engine.inputs.is_empty());
+    }
+
+    #[test]
+    fn a_click_with_the_held_button_releases_it() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1002h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"down","x":0,"y":0,"unit":"cell"}"#);
+        engine.request(7, r#"{"id":2,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell"}"#);
+        engine.request(7, r#"{"id":3,"op":"mouse","action":"move","x":1,"y":0,"unit":"cell"}"#);
+        while let Some(at) = engine.inputs.front().map(|q| q.at) {
+            engine.tick(at);
+        }
+        assert_eq!(sent.take(), "\x1b[<0;1;1M\x1b[<0;1;1M\x1b[<0;1;1m", "a move with no button held is not reported under mode 1002");
+        assert!(engine.held.is_none());
+    }
+
+    #[test]
+    fn a_click_with_the_held_button_cut_short_after_its_press_leaves_nothing_held() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1002h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"down","x":0,"y":0,"unit":"cell"}"#);
+        engine.handle(Event::Connected(8, Box::new(Replies::default())));
+        engine.request(8, r#"{"id":1,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell","count":2}"#);
+        while engine.clicking.is_none() {
+            let at = engine.inputs.front().unwrap().at;
+            engine.tick(at);
+        }
+        sent.take();
+        engine.handle(Event::Disconnected(8));
+        assert_eq!(sent.take(), "\x1b[<0;1;1m");
+        assert!(engine.held.is_none() && engine.clicking.is_none());
+    }
+
+    #[test]
+    fn a_late_write_keeps_the_gap_before_the_next_requests_click() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1000h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"press","keys":["a","b"]}"#);
+        engine.request(7, r#"{"id":2,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell"}"#);
+        assert_eq!(sent.take(), "a");
+        let now = engine.inputs.back().unwrap().at + Duration::from_millis(30);
+        engine.tick(now);
+        assert_eq!(sent.take(), "b", "the click's press waits a key gap after the late b");
+        assert_eq!(engine.inputs.front().unwrap().at, now + KEY_GAP);
+    }
+
+    #[test]
+    fn after_a_late_last_write_the_next_request_still_waits_a_key_gap() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1000h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell"}"#);
+        let late = engine.inputs.front().unwrap().at + Duration::from_millis(20);
+        engine.tick(late);
+        sent.take();
+        engine.request(7, r#"{"id":2,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell"}"#);
+        assert_eq!(sent.take(), "", "the next press is not written right behind the late release");
+        assert_eq!(engine.inputs.front().unwrap().at, late + KEY_GAP);
+    }
+
+    #[test]
+    fn a_key_behind_a_late_click_waits_a_key_gap() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1000h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        engine.request(7, r#"{"id":1,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell"}"#);
+        engine.request(7, r#"{"id":2,"op":"press","keys":["x"]}"#);
+        sent.take();
+        let late = engine.inputs.back().unwrap().at + Duration::from_millis(20);
+        engine.tick(late);
+        assert_eq!(sent.take(), "\x1b[<0;1;1m");
+        assert_eq!(engine.inputs.front().unwrap().at, late + KEY_GAP);
     }
 }

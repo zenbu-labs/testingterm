@@ -353,7 +353,7 @@ export interface ExitStatus {
 export interface ClickOptions {
   button?: "left" | "right" | "middle";
   // fixme: placeholder copy
-  /** Click this many times. Default: 1. */
+  /** Click this many times, 50ms from one click's release to the next press, so the program sees a double (or triple) click. Default: 1. */
   count?: number;
   modifiers?: Array<"shift" | "ctrl" | "alt" | "cmd">;
 }
