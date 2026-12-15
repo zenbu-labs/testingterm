@@ -21,7 +21,7 @@ impl Totals {
         }
     }
 
-    fn since(self, earlier: Totals) -> Totals {
+    pub fn since(self, earlier: Totals) -> Totals {
         self.zip(earlier, u64::saturating_sub)
     }
 

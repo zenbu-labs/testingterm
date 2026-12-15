@@ -62,6 +62,23 @@ test("click --double sends each click as its own write", () => {
   }
 });
 
+test("profile stop prints the program's and the terminal's averages", () => {
+  const id = tt("new", "--", "node", menu).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "demo menu");
+    const file = path.join(state, "cli.profile.json");
+    tt("profile", "start", file);
+    tt("press", "Down");
+    tt("wait", "--stable", "100");
+    const stopped = tt("profile", "stop");
+    assert.match(stopped, /^program and its child processes, on average: [\d.]+% cpu, [\d.]+ MB rss/m);
+    assert.match(stopped, /^terminal, on average: [\d.]+% cpu, [\d.]+ MB rss \(max [\d.]+ MB\).*; [\d.]+ ms taking in [1-9]\d* output batch(es)?, [\d.]+ ms of it parsing$/m);
+    assert.ok(JSON.parse(fs.readFileSync(file, "utf8")).metadata.summary.terminal.output_batches > 0);
+  } finally {
+    tt("close", "--id", id);
+  }
+});
+
 test("clipboard command reads and sets the in-memory clipboard", () => {
   const fixture = path.join(import.meta.dirname, "fixtures", "clipboard.mjs");
   const id = tt("new", "--enable", "clipboard-read", "--", "node", fixture).split("\n")[0].trim();

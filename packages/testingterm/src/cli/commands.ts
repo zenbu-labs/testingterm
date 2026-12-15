@@ -655,11 +655,14 @@ async function profileCommand(args: Args): Promise<number> {
       // fixme: placeholder copy
       print(`profiling to ${target} (testingterm profile stop to finish)`);
     } else if (action === "stop") {
-      const reply = await connection.request<{ path: string; summary?: { program?: Record<string, number> } }>("profile", { action: "stop" });
+      const reply = await connection.request<{ path: string; summary?: { program?: Record<string, number>; terminal?: Record<string, number> } }>("profile", { action: "stop" });
       // fixme: placeholder copy
       print(`${reply.path}\nopen it at https://ui.perfetto.dev`);
-      const program = reply.summary?.program;
-      if (program) print(describeProgram(program));
+      const { program, terminal } = reply.summary ?? {};
+      // fixme: placeholder copy
+      if (program) print(`program and its child processes, on average: ${describeUsage(program)}`);
+      // fixme: placeholder copy
+      if (terminal) print(`terminal, on average: ${describeUsage(terminal)}; ${terminal.output_ms} ms taking in ${terminal.output_batches} output ${terminal.output_batches === 1 ? "batch" : "batches"}, ${terminal.parse_ms} ms of it parsing`);
     } else {
       // fixme: placeholder copy
       throw new UsageError("needs start or stop");
@@ -670,17 +673,16 @@ async function profileCommand(args: Args): Promise<number> {
   return 0;
 }
 
-function describeProgram(program: Record<string, number>): string {
+function describeUsage(usage: Record<string, number>): string {
   // fixme: placeholder copy
   const parts = [
-    program.cpu_percent !== undefined && `${program.cpu_percent}% cpu`,
-    `${program.rss_mb} MB rss (max ${program.max_rss_mb} MB)`,
-    program.interrupt_wakeups_per_s !== undefined && `${program.interrupt_wakeups_per_s} interrupt wakeups/s`,
-    program.pkg_idle_wakeups_per_s !== undefined && `${program.pkg_idle_wakeups_per_s} package idle wakeups/s`,
-    program.energy_mw !== undefined && `${program.energy_mw} mW`,
+    usage.cpu_percent !== undefined && `${usage.cpu_percent}% cpu`,
+    `${usage.rss_mb} MB rss (max ${usage.max_rss_mb} MB)`,
+    usage.interrupt_wakeups_per_s !== undefined && `${usage.interrupt_wakeups_per_s} interrupt wakeups/s`,
+    usage.pkg_idle_wakeups_per_s !== undefined && `${usage.pkg_idle_wakeups_per_s} package idle wakeups/s`,
+    usage.energy_mw !== undefined && `${usage.energy_mw} mW`,
   ];
-  // fixme: placeholder copy
-  return `program and its child processes, on average: ${parts.filter(Boolean).join(", ")}`;
+  return parts.filter(Boolean).join(", ");
 }
 
 async function resizeCommand(args: Args): Promise<number> {

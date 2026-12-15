@@ -4,6 +4,12 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.46
+
+- Profiles measure the terminal too. A `terminal` counter track sits next to `program`: the CPU, memory, wakeups and energy of the terminal's own engine process (the `pid` in `info()`), read with the same 50ms sampling as the program and kept going after the program exits. `metadata.summary.terminal` has its averages, and `testingterm profile stop` prints them on a line of their own. A program that draws with kitty graphics can now see what the terminal pays to take its frames in, not just what the program pays to send them.
+- Each chunk of program output is now an `output` span lasting as long as the terminal took to take it in, with `parse_ms`, the time in libghostty's VT parser (which also decodes and stores kitty images). `metadata.summary.terminal` adds `output_batches`, `output_ms` and `parse_ms`. Before, `output` was an instant with only its size.
+- A recording's `video frame` spans now measure the render itself, on a new "video rendering" track. Before, they timed only handing the screen to the render thread; that part is now a `video snapshot` span on the "rendering" track. The docs no longer say a profile records render times on its own: nothing is rendered unless a screenshot, a pixel read or a recording asks for it, so start a recording during the profile to measure rendering.
+
 ## 0.0.45
 
 - The CLI no longer crashes with a `write ENOTCONN` stack trace when its output is a socket whose reader went away. On macOS, Node's piped stdio (`spawn(..., { stdio: "pipe" })`) is a socketpair, and a write that races the reader's close can fail with `ENOTCONN` instead of `EPIPE`. `ENOTCONN` and `ECONNRESET` on stdout or stderr now end the CLI like `EPIPE` does: quietly, with exit status 141, after `run`'s terminals have written their videos and profiles.

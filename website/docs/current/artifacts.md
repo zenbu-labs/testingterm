@@ -76,9 +76,10 @@ const file = await term.stopProfile();
 A profile is a Chrome trace you can open at [ui.perfetto.dev](https://ui.perfetto.dev). It contains:
 
 - every action and wait, with how long waits took
-- each chunk of program output and its size
+- each chunk of program output, its size, and how long the terminal took to take it in
 - the CPU and memory of the program's whole process tree (the process testingterm started and everything it started), read every 50ms, when the profile starts and stops, and when the program exits, so the totals cover the whole profile
-- screenshot and video frame render times
+- the CPU and memory of the terminal itself, read the same way
+- screenshot render times, and the render time of every video frame while a recording runs
 
 Useful for questions like "how long until the first frame?" or "does this keypress cause a burst of output?".
 
@@ -94,7 +95,32 @@ The `program` counter track sums the process tree, so a launcher that does its w
 
 Wakeups are the number to watch for idle energy use: an idle program can wake up dozens of times a second while its CPU percent stays near 0. Linux has no wakeup or energy counters, and Intel Macs never fill in the energy counter, so those fields are left out there.
 
-The trace's `metadata.summary.program` holds the averages over the whole profile: `cpu_percent`, `rss_mb`, `max_rss_mb`, the wakeup rates and `energy_mw`, plus the number of `samples`. When the program exits, the `program` track drops to 0 and sampling stops. The time from the exit to the end of the profile still counts as zero CPU and memory in the averages, so a program that ran for half the profile averages half its busy CPU. `testingterm profile stop` prints them.
+The trace's `metadata.summary.program` holds the averages over the whole profile: `cpu_percent`, `rss_mb`, `max_rss_mb`, the wakeup rates and `energy_mw`, plus the number of `samples`. When the program exits, the `program` track drops to 0. The time from the exit to the end of the profile still counts as zero CPU and memory in the averages, so a program that ran for half the profile averages half its busy CPU.
+
+`metadata.summary.terminal` holds the same averages for the terminal, plus `output_batches` (chunks of program output), `output_ms` (the time spent taking them in) and `parse_ms` (the part of it in the VT parser). `testingterm profile stop` prints both:
+
+```
+program and its child processes, on average: 2.8% cpu, 3.3 MB rss (max 3.3 MB), 20.9 interrupt wakeups/s, 1.3 package idle wakeups/s, 2.39 mW
+terminal, on average: 1.2% cpu, 5.3 MB rss (max 5.6 MB), 20 interrupt wakeups/s, 0.4 package idle wakeups/s, 0.91 mW; 6.3 ms taking in 22 output batches, 0.7 ms of it parsing
+```
+
+### The terminal's side
+
+The `terminal` counter track is the terminal itself: the `testingterm-engine` process that runs this terminal (`pid` in `info()`), without the program. Every terminal has its own engine process, so the track never mixes in another terminal's work. It has the same fields as `program`, read at the same moments, and keeps going after the program exits. It shows what consuming the program's output costs, which is useful when a change moves work between the program and the terminal: sending kitty images inline (`t=d`) or through shared memory (`t=s`), full frames or small patches.
+
+Each chunk of program output is an `output` span on the "program output" track, lasting as long as the terminal took to take it in. Its `parse_ms` is the time spent in the VT parser, libghostty, which also decodes and stores kitty graphics images; that part is a fair proxy for what a Ghostty-family terminal pays. The rest is testingterm's own work on it: updating its copy of the screen, checking waits and answering queries.
+
+The engine also does work a real terminal doesn't do the same way, and it shows on the `terminal` track: testingterm's screen reads, screenshots, rendering and encoding video while a recording runs, and drawing the window of a `headed` terminal. The profile's own reading every 50ms adds about 20 wakeups per second and a fraction of a percent of CPU.
+
+A headless terminal renders nothing unless something asks for pixels: a screenshot or pixel read (`screenshot` and `pixels` spans on the "rendering" track) or a recording (a `video frame` span per rendered frame on the "video rendering" track). To see what rendering costs, start a recording during the profile:
+
+```js
+await term.startProfile();
+const clip = await term.startRecording({ fps: 60 });
+// drive the program
+await term.stopRecording(clip.path);
+const file = await term.stopProfile();
+```
 
 ## Where files go
 
