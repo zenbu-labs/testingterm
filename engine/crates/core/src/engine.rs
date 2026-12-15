@@ -196,6 +196,8 @@ pub struct Engine {
     renderer: Option<Renderer>,
     wake: Arc<dyn Fn() + Send + std::marker::Sync>,
     profile: Option<Profile>,
+    // Time spent in the VT parser on the output batch being written, kept only while profiling.
+    parsing: Option<Duration>,
     pointer: Option<(f32, f32)>,
     held: Option<ffi::GhosttyMouseButton>,
     // The button of a click between its press and release, apart from one held by `down` or a drag.
@@ -403,6 +405,7 @@ impl Engine {
             renderer: None,
             wake,
             profile,
+            parsing: None,
             pointer: None,
             held: None,
             clicking: None,
@@ -436,6 +439,8 @@ impl Engine {
     pub fn handle(&mut self, event: Event) {
         match event {
             Event::Output(bytes) => {
+                let started = self.profile.is_some().then(Instant::now);
+                self.parsing = started.map(|_| Duration::ZERO);
                 match &mut self.filter {
                     Some(filter) => {
                         let mut out = Vec::with_capacity(bytes.len());
@@ -453,8 +458,9 @@ impl Engine {
                     None => self.write_output(&bytes),
                 }
                 self.last_output = Instant::now();
-                if let Some(profile) = &mut self.profile {
-                    profile.output(bytes.len());
+                let parse = self.parsing.take();
+                if let (Some(profile), Some(started), Some(parse)) = (&mut self.profile, started, parse) {
+                    profile.output(bytes.len(), started, parse);
                 }
             }
             Event::OutputEnd => {
@@ -1834,7 +1840,7 @@ impl Engine {
     fn write_chunk(&mut self, bytes: &[u8], range: std::ops::Range<usize>, sync: Option<Sync>, found: &mut std::iter::Peekable<std::vec::IntoIter<(usize, Found)>>, time: u64) {
         let mut start = range.start;
         while let Some((at, found)) = found.next_if(|(at, _)| *at <= range.end) {
-            self.terminal.write(&bytes[start..at]);
+            self.parse(&bytes[start..at]);
             start = at;
             let changes = self.status.changes();
             match found {
@@ -1853,7 +1859,7 @@ impl Engine {
                 self.check_waits(Instant::now(), Checking::Status);
             }
         }
-        self.terminal.write(&bytes[start..range.end]);
+        self.parse(&bytes[start..range.end]);
         if self.updating() {
             if sync == Some(Sync::Begin) || self.sync_since.is_none() {
                 self.sync_since = Some(Instant::now());
@@ -1862,6 +1868,17 @@ impl Engine {
             self.version += 1;
             self.sync_since = None;
             self.presented();
+        }
+    }
+
+    fn parse(&mut self, bytes: &[u8]) {
+        match &mut self.parsing {
+            Some(total) => {
+                let started = Instant::now();
+                self.terminal.write(bytes);
+                *total += started.elapsed();
+            }
+            None => self.terminal.write(bytes),
         }
     }
 
@@ -2063,7 +2080,7 @@ impl Engine {
         if !targets.is_empty() {
             let snapshot = self.snapshot(true, self.config.cursor);
             if let Some(renderer) = &self.renderer {
-                renderer.frame(snapshot, targets);
+                renderer.frame(snapshot, targets, self.profile.as_ref().map(|p| p.id));
             }
         }
         for recording in &mut recordings {
@@ -2103,6 +2120,7 @@ impl Engine {
                 Ok(json!({ "path": path }))
             }
             Some("stop") => {
+                self.take_render_times();
                 // fixme: placeholder copy
                 let profile = self.profile.take().ok_or("not profiling")?;
                 let (path, summary) = profile.finish(json!({ "cols": self.config.cols, "rows": self.config.rows }))?;
@@ -2134,11 +2152,10 @@ impl Engine {
             .and_then(Resume::record)
             .map(|record| record.pid)
             .filter(|pid| self.pty.pid.is_some_and(|leader| session(leader as i32) > 0 && session(leader as i32) == session(*pid)));
-        // Finished first, so its last reading doesn't take in the program's time while the videos flush.
-        if let Some(profile) = self.profile.take() {
-            if let Ok((path, _)) = profile.finish(json!({})) {
-                summary["profile"] = json!(path);
-            }
+        // Stopped first, so its last reading doesn't take in the program's time while the videos flush, but written after
+        // them, so it has the render times of their last frames.
+        if let Some(profile) = &mut self.profile {
+            profile.stop();
         }
         let mut clips = Vec::new();
         let recordings = std::mem::take(&mut self.recordings);
@@ -2154,6 +2171,12 @@ impl Engine {
         }
         if !clips.is_empty() {
             summary["recordings"] = json!(clips);
+        }
+        self.take_render_times();
+        if let Some(profile) = self.profile.take() {
+            if let Ok((path, _)) = profile.finish(json!({})) {
+                summary["profile"] = json!(path);
+            }
         }
         self.pty.kill();
         // A program may save its state on SIGHUP; whatever resumes it must not start until it is done.
@@ -2190,6 +2213,7 @@ impl Engine {
             self.presented();
         }
         self.check_waits(now, Checking::All);
+        self.take_render_times();
         if let Some(profile) = &mut self.profile {
             profile.sample(now);
         }
@@ -2219,10 +2243,10 @@ impl Engine {
                 })
                 .collect();
             if let Some(renderer) = &self.renderer {
-                renderer.frame(snapshot, targets);
+                renderer.frame(snapshot, targets, self.profile.as_ref().map(|p| p.id));
             }
             if let Some(profile) = &mut self.profile {
-                profile.span(3, "video frame", started, Instant::now(), json!({}));
+                profile.span(3, "video snapshot", started, Instant::now(), json!({}));
             }
         }
         let mut next: Vec<Instant> = Vec::new();
@@ -2253,11 +2277,19 @@ impl Engine {
             next.push(now + Duration::from_millis(16));
         }
         if let Some(profile) = &self.profile {
-            if let Some(at) = profile.next_sample() {
-                next.push(at);
-            }
+            next.push(profile.next_sample());
         }
         next.into_iter().min().map(|t| t.max(now + Duration::from_micros(500)))
+    }
+
+    fn take_render_times(&mut self) {
+        let Some(renderer) = &self.renderer else { return };
+        let times = renderer.take_times();
+        if let Some(profile) = &mut self.profile {
+            for (id, started, ended) in times {
+                profile.video_frame(id, started, ended);
+            }
+        }
     }
 
     pub fn wants_redraw(&self, now: Instant) -> bool {

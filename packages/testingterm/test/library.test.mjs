@@ -227,6 +227,9 @@ test("screenshot, video and profile files", async () => {
   assert.ok(trace.traceEvents.some((e) => e.name === "output"));
   assert.ok(trace.traceEvents.some((e) => e.name === "program" && e.args.cpu_percent >= 0 && e.args.rss_mb > 0));
   assert.ok(trace.metadata.summary.program.max_rss_mb > 0);
+  // Every frame in the video was rendered and timed, the last one rendered on close included.
+  const renders = trace.traceEvents.filter((e) => e.name === "video frame").length;
+  assert.ok(renders >= mp4(video).samples, `${renders} renders for ${mp4(video).samples} frames`);
 });
 
 const ticker = ["node", path.join(fixtures, "ticker.mjs")];
@@ -267,6 +270,7 @@ test("a clip records next to the video from launch, and stopRecording() never st
   // Every 30fps slot is also a 60fps slot, so while both record each video frame comes from a render the clip needed anyway.
   const trace = JSON.parse(fs.readFileSync(closed.profile, "utf8"));
   const renders = trace.traceEvents.filter((e) => e.name === "video frame").length;
+  assert.ok(trace.traceEvents.some((e) => e.name === "video frame" && e.ph === "X" && e.dur > 0), "no render times");
   assert.ok(renders < clipFile.samples + videoFile.samples * 0.75, `${renders} renders for ${clipFile.samples} + ${videoFile.samples} frames`);
 });
 
@@ -474,6 +478,31 @@ test("a profile counts the time after the program exited as idle", async () => {
   assert.ok(samples.some((e) => e.args.rss_mb === 0), "no samples after the exit");
   assert.ok(program.cpu_percent > busy * 0.2 && program.cpu_percent < busy * 0.8, `average ${program.cpu_percent}, busy ${busy}`);
   assert.ok(program.rss_mb < program.max_rss_mb, JSON.stringify(program));
+});
+
+test("a profile measures the terminal too: its cpu and memory, and the time it spends parsing the program's output", async () => {
+  // A 256x256 RGBA kitty image every 10ms, as a program that draws frames with kitty graphics would send them. Big
+  // enough that the terminal's CPU shows on Linux, which counts it in 10ms ticks.
+  const spam = `const data = Buffer.alloc(256 * 256 * 4, 200).toString("base64"); setInterval(() => process.stdout.write("\\x1b_Ga=T,f=32,s=256,v=256,i=7,q=2;" + data + "\\x1b\\\\"), 10); console.log("drawing");`;
+  const term = launch(["node", "-e", spam], { artifacts: out });
+  await term.waitForText("drawing");
+  await term.startProfile();
+  await pause(1000);
+  const trace = JSON.parse(fs.readFileSync(await term.stopProfile(), "utf8"));
+  const { pid } = await term.info();
+  await term.close();
+  const terminal = trace.metadata.summary.terminal;
+  assert.ok(terminal.cpu_percent > 0 && terminal.rss_mb > 0 && terminal.max_rss_mb >= terminal.rss_mb, JSON.stringify(terminal));
+  assert.ok(terminal.samples >= 10 && terminal.output_batches > 10, JSON.stringify(terminal));
+  assert.ok(terminal.parse_ms > 0 && terminal.output_ms >= terminal.parse_ms, JSON.stringify(terminal));
+  const counters = trace.traceEvents.filter((e) => e.ph === "C" && e.name === "terminal");
+  assert.ok(counters.some((e) => e.args.cpu_percent > 0), "no terminal cpu in the trace");
+  assert.ok(!trace.traceEvents.some((e) => e.ph === "C" && e.name.endsWith(`(pid ${pid})`)), "the engine is not one of the program's processes");
+  const batches = trace.traceEvents.filter((e) => e.name === "output");
+  assert.ok(batches.length > 10 && batches.every((e) => e.ph === "X" && e.dur >= e.args.parse_ms * 1000 - 1 && e.args.bytes > 0));
+  assert.ok(batches.some((e) => e.args.parse_ms > 0));
+  // Nothing renders without a screenshot or a recording.
+  assert.ok(!trace.traceEvents.some((e) => e.name === "video frame"));
 });
 
 test("a process that execs keeps one profile track", async () => {

@@ -128,38 +128,46 @@ pub struct Snapshot {
 }
 
 enum Job {
-    Frame(Snapshot, Vec<Target>),
+    // A frame tagged with a profile's id adds its render's start and end to the renderer's times, for that profile.
+    Frame(Snapshot, Vec<Target>, Option<u64>),
     Finish(Arc<Mailbox>, u64),
 }
 
 // Renders video frames off the engine thread; one render feeds every recorder that wanted that frame.
 pub struct Renderer {
     sender: Sender<Job>,
+    times: Arc<Mutex<Vec<(u64, Instant, Instant)>>>,
 }
 
 impl Renderer {
     pub fn start() -> Result<Renderer, String> {
         let (sender, receiver) = channel::<Job>();
+        let times = Arc::new(Mutex::new(Vec::new()));
+        let rendered = times.clone();
         // A panic here would leave every recording without frames, so it takes the engine down like a panic on its own thread.
         let run = move || {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render(receiver))).is_err() {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render(receiver, &rendered))).is_err() {
                 std::process::abort();
             }
         };
         std::thread::Builder::new().name("video render".into()).spawn(run).map_err(|e| e.to_string())?;
-        Ok(Renderer { sender })
+        Ok(Renderer { sender, times })
     }
 
-    pub fn frame(&self, snapshot: Snapshot, targets: Vec<Target>) {
-        let _ = self.sender.send(Job::Frame(snapshot, targets));
+    pub fn frame(&self, snapshot: Snapshot, targets: Vec<Target>, profile: Option<u64>) {
+        let _ = self.sender.send(Job::Frame(snapshot, targets, profile));
+    }
+
+    pub fn take_times(&self) -> Vec<(u64, Instant, Instant)> {
+        std::mem::take(&mut *self.times.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
-fn render(receiver: Receiver<Job>) {
+fn render(receiver: Receiver<Job>, times: &Mutex<Vec<(u64, Instant, Instant)>>) {
     let mut painter: Option<(Style, Painter)> = None;
     for job in receiver {
-        let (snapshot, targets) = match job {
-            Job::Frame(snapshot, targets) => (snapshot, targets),
+        let (snapshot, targets, profile) = match job {
+            Job::Frame(snapshot, targets, profile) => (snapshot, targets, profile),
             Job::Finish(mailbox, end) => {
                 mailbox.put(Message::Finish(end));
                 continue;
@@ -169,7 +177,11 @@ fn render(receiver: Receiver<Job>) {
             Some((style, painter)) if *style == snapshot.style => painter,
             slot => &mut slot.insert((snapshot.style, Painter::with_style(snapshot.style))).1,
         };
+        let started = Instant::now();
         let frame = painter.render(&snapshot.screen, &snapshot.images, snapshot.overlay.as_ref(), snapshot.cursor);
+        if let Some(profile) = profile {
+            times.lock().unwrap_or_else(|e| e.into_inner()).push((profile, started, Instant::now()));
+        }
         let pixels = Arc::new(frame.pixels);
         for target in targets {
             let message = Message::Frame(pixels.clone(), frame.width, frame.height, target.index);

@@ -678,7 +678,7 @@ export class Terminal {
   }
 
   // fixme: placeholder copy
-  /** Start a performance profile: program output, CPU and memory, frames, and every action. */
+  /** Start a performance profile: program output, the CPU and memory of the program and of the terminal, and every action. */
   async startProfile(options: { path?: string } = {}): Promise<string> {
     const file = options.path ? path.resolve(options.path) : this.file("profile.json", `${this.name}-${this.id}-${Date.now()}`);
     await this.connection.request("profile", { action: "start", path: file });

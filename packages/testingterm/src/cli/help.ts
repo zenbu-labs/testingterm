@@ -402,11 +402,16 @@ Examples:
     usage: "testingterm profile [--id <id>] start [file]\n       testingterm profile [--id <id>] stop",
     body: `
 Records what the program printed and when, the CPU and memory of the
-program and every process it started, every action and wait, and render
-times. On macOS it also records interrupt and package idle wakeups per
-second, and on Apple silicon with macOS 14 or later, energy in milliwatts.
-stop prints the path of a trace you can open at https://ui.perfetto.dev and
-the averages over the profile.
+program and every process it started, the CPU and memory of the terminal
+itself (its engine process) and how long it took on each chunk of output,
+and every action and wait. On macOS it also records interrupt and package
+idle wakeups per second, and on Apple silicon with macOS 14 or later,
+energy in milliwatts. A headless terminal renders nothing unless a
+screenshot or recording asks for it; record during the profile to see
+render times. stop prints the path of a trace you can open at
+https://ui.perfetto.dev and the program's and the terminal's averages over
+the profile. The terminal's numbers include the profile's own reading every
+50ms, about 20 wakeups a second.
 `,
   },
   theme: {

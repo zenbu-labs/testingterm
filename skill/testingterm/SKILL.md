@@ -186,13 +186,20 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 - Let the human watch live: `--headed` on `run` or `new` opens a window, and
   `--slow-mo 300` makes it easy to follow.
 - Profiles: `{ profile: true }`, `--profile`, or `testingterm profile
-  start|stop` record output timing, CPU and memory, frames and every action.
+  start|stop` record output timing, CPU and memory, and every action.
   CPU and memory cover the program's whole process tree, with a track per
   process, read every 50ms, at the profile's start and stop, and at the
   program's exit; on macOS they add wakeups/s (and energy in mW on Apple
   silicon), the numbers to watch for idle energy use.
   `metadata.summary.program` has the averages. Open them at
   https://ui.perfetto.dev.
+- The `terminal` track measures the terminal's own engine process the same
+  way (one engine per terminal), and `metadata.summary.terminal` adds
+  `output_ms` / `parse_ms`: what consuming the program's output cost, kitty
+  image decoding included. Each `output` span lasts as long as the terminal
+  took on that chunk. Headless, nothing renders unless a screenshot or
+  recording asks, so start a recording during the profile to see
+  `video frame` render spans.
 - Your own profiler (`sample`, `perf`): take the pid from
   `(await term.info()).programPid` or `await term.processes()` (`testingterm
   processes`), never `ps`/`pgrep` by name, which can pick another test's process.
