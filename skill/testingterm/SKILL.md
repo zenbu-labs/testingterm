@@ -80,6 +80,8 @@ testingterm paste                               # press the paste shortcut (past
 testingterm resume-record                       # OSC 7577 resume command (new --enable program-resume)
 testingterm resume                              # quit like a terminal, start that command again
 testingterm status                              # what the program reports it is doing (OSC 7501); --reports for each report
+testingterm dialog                              # the file dialog the program opened (osascript, zenity, kdialog)
+testingterm dialog choose fixtures/logo.png     # answer it (or: testingterm dialog cancel)
 testingterm press Down Down Enter
 testingterm type "hello\n"
 testingterm click --text "Save"                 # waits for the text, clicks its center
@@ -155,6 +157,20 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   decoded, and `term.statusReports()` every report with its time and whether it
   was accepted, cleared or ignored (and why). CLI: `testingterm status [--json]
   [--reports]`.
+- File dialogs: like the clipboard, each terminal stands in for the system's
+  open-file and choose-folder dialogs. A program that runs `osascript` with a
+  `choose file` / `choose folder` script, `zenity --file-selection` or
+  `kdialog --getopenfilename` / `--getexistingdirectory` waits for the test
+  instead of opening a desktop window; every other osascript, zenity or
+  kdialog call goes to the real tool. `const dialog = await term.fileDialog()`
+  waits for one (`dialog.kind`, `types`, `multiple`, `prompt`, `folder`,
+  `tool`), then `await dialog.choose("fixtures/Zork.ttf")` (an array when
+  `multiple`) or `await dialog.cancel()`; the program gets exactly what the
+  real tool prints. Videos and the headed window draw the dialog (a macOS
+  sheet or a GTK dialog) choosing the file; screenshots don't. Delete test-only
+  "fake file pick" env vars. An app that runs `/usr/bin/osascript` by full
+  path can use `${TESTINGTERM_FILE_PICKER}/osascript` instead. CLI:
+  `testingterm dialog [--json]`, `dialog choose <path...>`, `dialog cancel`.
 - Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`,
   `Home`, `End`, `PageUp`, `PageDown`, `F1`-`F12`, `space`, characters, and
   modifiers: `ctrl+c`, `shift+Tab`, `alt+x`, `cmd+s`.

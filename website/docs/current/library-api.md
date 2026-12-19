@@ -78,6 +78,7 @@ Reads return the screen as the terminal presents it: during a synchronized updat
 | `setVisible(bool)` | Show or hide the terminal for programs that asked for visibility reports (mode 2033). Only the reports change; see [other input](driving-the-terminal#other-input) |
 | `setTheme(theme)` | Switch theme live |
 | `setClipboard(contents)` | Replace the in-memory clipboard: a string is text/plain, `{ "image/png": bytes, "text/plain": "shot.png" }` holds several MIME types. Programs read it with OSC 52 (text, needs `capabilities: { clipboardRead: true }`) or OSC 5522, and `paste()` pastes it |
+| `fileDialog({ timeout })` | Wait for the program to open a file dialog (or take the oldest one open): `{ id, kind, tool, types, multiple, prompt, folder, choose(paths), cancel() }`. See [file dialogs](driving-the-terminal#file-dialogs) |
 
 ### Every frame
 

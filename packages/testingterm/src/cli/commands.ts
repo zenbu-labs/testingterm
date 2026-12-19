@@ -12,7 +12,7 @@ import { resolveCapabilities } from "../capabilities.ts";
 import { lastReport } from "../observe.ts";
 import { resumeTarget, type ResumeState } from "../resume.ts";
 import { syncTheme } from "../sync.ts";
-import type { Capabilities, ResumeRecord, ResumeReport, StatusRecord, StatusReport } from "../types.ts";
+import type { Capabilities, FileDialog, ResumeRecord, ResumeReport, StatusRecord, StatusReport } from "../types.ts";
 import type { Args } from "./args.ts";
 import { UsageError } from "./args.ts";
 
@@ -415,6 +415,35 @@ async function statusCommand(args: Args): Promise<number> {
   else if (!records.length) print(`no status records (${escapeControls(lastReport(reply.last as StatusReport | null))})`);
   else print(records.map((record) => describeStatus(record, width)).join("\n"));
   return records.length ? 0 : 1;
+}
+
+async function dialogCommand(args: Args): Promise<number> {
+  const json = args.flag("--json");
+  const timeout = args.number("--timeout") ?? 5000;
+  const [action, ...paths] = args.positional();
+  if (action === "choose" || action === "cancel") {
+    // fixme: placeholder copy
+    if (action === "choose" && !paths.length) throw new UsageError("choose needs at least one path");
+    // fixme: placeholder copy
+    if (action === "cancel" && paths.length) throw new UsageError("cancel takes no paths");
+    await call(args, "dialog", { action, paths: paths.map((p) => path.resolve(p)) });
+    return 0;
+  }
+  // fixme: placeholder copy
+  if (action !== undefined) throw new UsageError(`unknown dialog action ${action}; use choose or cancel`);
+  const dialog = (await call(args, "dialog", { action: "wait", timeout })).dialog as FileDialog;
+  if (json) print(dialog);
+  else {
+    // fixme: placeholder copy
+    const lines = [
+      `dialog ${dialog.id}: ${dialog.kind === "folder" ? "choose a folder" : "open a file"} (${dialog.tool})${dialog.multiple ? ", several allowed" : ""}`,
+      ...(dialog.prompt === null ? [] : [`prompt  ${escapeControls(JSON.stringify(dialog.prompt))}`]),
+      ...(dialog.types.length ? [`types   ${dialog.types.map(escapeControls).join(" ")}`] : []),
+      `folder  ${escapeControls(dialog.folder)}`,
+    ];
+    print(lines.join("\n"));
+  }
+  return 0;
 }
 
 async function resumeCommand(args: Args): Promise<number> {
@@ -877,6 +906,7 @@ export const COMMANDS: Record<string, Handler> = {
   "resume-record": resumeRecordCommand,
   resume: resumeCommand,
   status: statusCommand,
+  dialog: dialogCommand,
   find: findCommand,
   type: typeCommand,
   press: pressCommand,

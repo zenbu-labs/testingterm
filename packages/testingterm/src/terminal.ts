@@ -15,6 +15,7 @@ import type {
   CapabilitiesOption,
   ClickOptions,
   ExitStatus,
+  FileDialog,
   ProcessInfo,
   Frame,
   FramesOptions,
@@ -590,6 +591,36 @@ export class Terminal {
   async waitForExit(options: WaitOptions = {}): Promise<ExitStatus> {
     const reply = await this.wait({ exit: true }, options, "wait for exit");
     return { exitCode: (reply.exitCode as number | null) ?? null, signal: (reply.signal as string | null) ?? null };
+  }
+
+  // fixme: placeholder copy
+  /**
+   * Wait for the program to open a file dialog, or return the oldest one already open. The terminal stands in for the
+   * system's open-file and choose-folder dialogs: `osascript` scripts that `choose file` or `choose folder`,
+   * `zenity --file-selection` and `kdialog --getopenfilename` / `--getexistingdirectory` come here instead of the desktop,
+   * and anything else they run goes to the real tool. Videos and the headed window draw the dialog; screenshots and
+   * `pixels()` don't.
+   *
+   * ```js
+   * await term.click(addFont);
+   * const dialog = await term.fileDialog();
+   * await dialog.choose("fixtures/Zork.ttf");
+   * await term.waitForText("font added");
+   * ```
+   */
+  async fileDialog(options: { timeout?: number } = {}): Promise<FileDialog> {
+    this.step("wait for a file dialog");
+    const reply = await this.tag(this.connection.request("dialog", { action: "wait", timeout: options.timeout ?? this.timeout }));
+    const info = reply.dialog as Omit<FileDialog, "choose" | "cancel">;
+    const answer = (params: Record<string, unknown>, action: string) => this.act("dialog", { dialog: info.id, ...params }, action).then(() => {});
+    return {
+      ...info,
+      choose: (paths) => {
+        const list = (Array.isArray(paths) ? paths : [paths]).map((p) => path.resolve(p));
+        return answer({ action: "choose", paths: list }, `choose ${list.join(" ")}`);
+      },
+      cancel: () => answer({ action: "cancel" }, "cancel the file dialog"),
+    };
   }
 
   // fixme: placeholder copy

@@ -44,6 +44,30 @@ await term.paste();
 
 See [kitty clipboard](capabilities#kitty-clipboard-osc-5522).
 
+## File dialogs
+
+Like the clipboard, each terminal stands in for the system's open-file and choose-folder dialogs, so a test can answer them and a video shows them. A program that runs one of these gets the terminal's dialog instead of a window on the desktop, and waits until the test answers it:
+
+- `osascript -e` with a script whose result is `choose file` or `choose folder` (with `with prompt`, `of type`, `default location`, `with multiple selections allowed`, `POSIX path of (...)`, `as text`, a `set` variable or a `tell application` block)
+- `zenity --file-selection` (with `--multiple`, `--separator`, `--directory`, `--file-filter`, `--filename`, `--title`)
+- `kdialog --getopenfilename` and `--getexistingdirectory` (with `--multiple`, `--separate-output`, a start folder and a filter)
+
+Every other `osascript`, `zenity` or `kdialog` call goes to the real tool, untouched. The three are on the program's PATH even where the real tool isn't installed (so a test on a CI machine without zenity can still drive its dialogs); there a call that isn't a file dialog fails with exit status 127, like a missing command. The stand-ins are first on the program's PATH; an app that runs `/usr/bin/osascript` by its full path can run `$TESTINGTERM_FILE_PICKER/osascript` instead.
+
+```js
+await term.getByText("Add font…").click();
+const dialog = await term.fileDialog();
+dialog.kind;     // "open" or "folder"
+dialog.types;    // what it asked for: ["public.font"], ["*.ttf", "*.otf"]
+dialog.multiple; // whether it takes several paths
+await dialog.choose("fixtures/Zork.ttf"); // or choose([a, b]), or cancel()
+await expect(term).toHaveText("font added");
+```
+
+`choose()` takes files for an open dialog and folders for a folder dialog, relative to the current directory, more than one only when `multiple`; it doesn't enforce the type filter. The program gets exactly what the real tool prints: osascript's alias, POSIX path or text form, zenity's separated list, kdialog's lines. `cancel()` presses Cancel: osascript fails with `User canceled. (-128)`, zenity and kdialog exit 1. A dialog nobody answers stays open; the program's exit or closing the terminal cancels it, and several open at once are answered oldest first.
+
+Videos and the [headed window](headed) draw the dialog over the terminal, a macOS-style sheet for osascript and a GTK-style dialog for zenity and kdialog, and play the answer out: the chosen file's folder, the chosen rows, the button press. Screenshots and `pixels()` never show it, and `overlay: false` turns it off. CLI: `testingterm dialog`, `testingterm dialog choose <path...>`, `testingterm dialog cancel`.
+
 ## Mouse
 
 Mouse positions are **pixels in screenshot space**: read a point off a screenshot and click it. Or address a cell with `{ col, row }`.

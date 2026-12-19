@@ -4,6 +4,12 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.47
+
+- File dialogs. Like its clipboard, each terminal now stands in for the system's open-file and choose-folder dialogs, so a test can drive the step a user sees and a video shows it. A program that runs `osascript` with a `choose file` or `choose folder` script, `zenity --file-selection`, or `kdialog --getopenfilename` / `--getexistingdirectory` gets the terminal's dialog instead of a desktop window. `term.fileDialog()` waits for one and reports its `kind`, `tool`, `types`, `multiple`, `prompt` and `folder`; `choose(paths)` and `cancel()` answer it, and the program gets exactly what the real tool prints. Every other call to those tools goes to the real one. CLI: `testingterm dialog`, `dialog choose <path...>`, `dialog cancel`.
+- Videos and the headed window draw the dialog, a macOS-style sheet for osascript and a GTK-style dialog for zenity and kdialog, and play `choose()` out: the file's folder, the chosen rows, the button press. Screenshots and `pixels()` stay a picture of the terminal alone.
+- Programs see `TESTINGTERM_FILE_PICKER`, the folder of the stand-ins (also first on their `PATH`), so an app that runs `/usr/bin/osascript` by its full path can switch to `$TESTINGTERM_FILE_PICKER/osascript`.
+
 ## 0.0.46
 
 - Profiles measure the terminal too. A `terminal` counter track sits next to `program`: the CPU, memory, wakeups and energy of the terminal's own engine process (the `pid` in `info()`), read with the same 50ms sampling as the program and kept going after the program exits. `metadata.summary.terminal` has its averages, and `testingterm profile stop` prints them on a line of their own. A program that draws with kitty graphics can now see what the terminal pays to take its frames in, not just what the program pays to send them.

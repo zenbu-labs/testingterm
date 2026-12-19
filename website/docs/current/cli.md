@@ -33,6 +33,7 @@ Every command can be piped into a reader that stops early, like `head` or `grep 
 | `clipboard [text]` | Print the clipboard's text, what the program copied with OSC 52 or OSC 5522 (exit 1 if nothing), or set it. `--mime <type> --file <path>` (repeatable) puts files on it by MIME type, `--mime <type> --out <path>` saves one, `--list` prints the types and sizes |
 | `resume-record [--reports] [--json]` | The program's OSC 7577 resume record (exit 1 if none), or every report with its verdict |
 | `status [--reports] [--json]` | What the program reports it is doing with OSC 7501, one record per line, root first, with title and msg decoded (exit 1 if none), or every report with its time and verdict |
+| `dialog [--json] [--timeout <ms>]`, `dialog choose <path...>`, `dialog cancel` | Wait for and show the file dialog the program opened (osascript, zenity, kdialog), or answer it. See [file dialogs](driving-the-terminal#file-dialogs) |
 | `find <text> [--regex]` | Positions in cells and pixels |
 | `info` | JSON with the engine's `pid`, the program's `programPid` (`null` once it exited), sizes and recording state |
 | `processes [--json]` | The program and its live descendants, one `pid ppid name` row each, program first |

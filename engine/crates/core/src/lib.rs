@@ -1,4 +1,5 @@
 pub mod config;
+mod dialog;
 pub mod engine;
 pub mod events;
 pub mod filter;
@@ -7,6 +8,7 @@ mod frames;
 mod h264;
 mod input;
 mod output;
+pub mod picker;
 mod profile;
 mod pty;
 pub mod resume;
@@ -153,6 +155,9 @@ pub fn headless(config: Config) -> Result<(), String> {
 const HELP: &str = "testingterm-engine: the terminal behind testingterm. Use the testingterm CLI instead.\n\nusage: testingterm-engine --config <json>\n";
 
 pub fn main(run: fn(Config) -> Result<(), String>) {
+    if let Some(tool) = std::env::args_os().next().as_deref().and_then(picker::Tool::from_argv0) {
+        picker::main(tool);
+    }
     let mut args = std::env::args().skip(1);
     let mut config_text = None;
     while let Some(arg) = args.next() {

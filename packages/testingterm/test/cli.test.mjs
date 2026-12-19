@@ -870,3 +870,25 @@ test("processes escapes control characters in names, and --json keeps them exact
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("dialog shows the file dialog the program opened, and choose and cancel answer it", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-cli-dialog-"));
+  fs.writeFileSync(path.join(dir, "Zork.ttf"), "");
+  const fixture = path.join(import.meta.dirname, "fixtures", "dialogs.mjs");
+  const commands = [["zenity", "--file-selection", "--title=Add a font", "--file-filter=*.ttf"], ["kdialog", "--getexistingdirectory", dir]];
+  const id = tt("new", "--size", "250x10", "--cwd", dir, "--", "node", fixture, JSON.stringify(commands)).split("\n")[0].trim();
+  try {
+    assert.equal(tt("dialog"), `dialog 1: open a file (zenity)\nprompt  "Add a font"\ntypes   *.ttf\nfolder  ${os.homedir()}\n`);
+    assert.match(ttStatus("dialog", "choose", "nope.ttf").stderr, /nope\.ttf: no such file or folder/);
+    execFileSync(process.execPath, [cli, "dialog", "choose", "Zork.ttf"], { env, cwd: dir });
+    tt("wait", "--text", `#0 rc=0 out="${path.join(fs.realpathSync(dir), "Zork.ttf")}\\n"`);
+    assert.deepEqual(JSON.parse(tt("dialog", "--json")), { id: 2, kind: "folder", tool: "kdialog", types: [], multiple: false, prompt: null, folder: dir });
+    tt("dialog", "cancel");
+    tt("wait", "--text", "#1 rc=1");
+    assert.match(ttStatus("dialog", "--timeout", "100").stderr, /timed out after \d+ms waiting for a file dialog to open/);
+    assert.match(ttStatus("dialog", "cancel").stderr, /no file dialog is open/);
+  } finally {
+    tt("close", "--id", id);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

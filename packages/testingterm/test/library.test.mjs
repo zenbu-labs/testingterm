@@ -1511,3 +1511,93 @@ test("each click of a double click is its own write, 50ms after the last one's r
   assert.ok(elapsed >= 55, `click resolved after ${elapsed}ms`);
   await term.close();
 });
+
+test("file dialogs: osascript, zenity and kdialog come to the test, and everything else goes to the real tool", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-dialogs-"));
+  fs.mkdirSync(path.join(dir, "fonts"));
+  fs.mkdirSync(path.join(dir, "other"));
+  for (const name of ["Zork.ttf", "Inter.otf"]) fs.writeFileSync(path.join(dir, "fonts", name), "");
+  const real = fs.realpathSync(dir);
+  const commands = [
+    ["osascript", "-e", `POSIX path of (choose file with prompt "Add a font" of type {"public.font"} default location "${dir}/fonts")`],
+    ["zenity", "--file-selection", "--directory", "--multiple", "--separator=:", "--title", "Folders"],
+    ["kdialog", "--getopenfilename", dir, "*.ttf *.otf|Fonts"],
+    ["osascript", "-e", "choose folder"],
+    ["osascript", "-e", "return 6 * 7"],
+  ];
+  const term = launch(["node", path.join(fixtures, "dialogs.mjs"), JSON.stringify(commands)], { artifacts: out, cwd: dir, env: { HOME: dir }, cols: 300 });
+  const first = await term.fileDialog();
+  assert.deepEqual({ ...first, choose: undefined, cancel: undefined }, { id: 1, kind: "open", tool: "osascript", types: ["public.font"], multiple: false, prompt: "Add a font", folder: path.join(dir, "fonts"), choose: undefined, cancel: undefined });
+  assert.equal(await term.fileDialog().then((d) => d.id), 1, "the dialog stays open until it is answered");
+  await assert.rejects(first.choose([path.join(dir, "fonts/Zork.ttf"), path.join(dir, "fonts/Inter.otf")]), /takes one path/);
+  await assert.rejects(first.choose(path.join(dir, "fonts")), /is a folder/);
+  await assert.rejects(first.choose(path.join(dir, "fonts/nope.ttf")), /no such file or folder/);
+  await first.choose(path.relative(process.cwd(), path.join(dir, "fonts", "Zork.ttf")));
+  await assert.rejects(first.cancel(), /file dialog 1 is closed/);
+  await expect(term).toHaveText(`#0 rc=0 out="${real}/fonts/Zork.ttf\\n"`);
+
+  const folders = await term.fileDialog();
+  assert.deepEqual([folders.kind, folders.tool, folders.multiple, folders.prompt, folders.folder], ["folder", "zenity", true, "Folders", dir]);
+  await assert.rejects(folders.choose(path.join(dir, "fonts/Zork.ttf")), /not a folder/);
+  await folders.choose([path.join(dir, "fonts"), path.join(dir, "other")]);
+  await expect(term).toHaveText(`#1 rc=0 out="${dir}/fonts:${dir}/other\\n"`);
+
+  const kde = await term.fileDialog();
+  assert.deepEqual([kde.tool, kde.types, kde.prompt, kde.folder], ["kdialog", ["*.ttf", "*.otf"], null, dir]);
+  await kde.cancel();
+  await expect(term).toHaveText(`#2 rc=1 out="" err=""`);
+
+  await (await term.fileDialog()).cancel();
+  await expect(term).toHaveText(`#3 rc=1 out="" err="0:13: execution error: User canceled. (-128)"`);
+  if (process.platform === "darwin") await expect(term).toHaveText(`#4 rc=0 out="42\\n"`);
+  else await expect(term).toHaveText(`#4 rc=127 out="" err="osascript: command not found"`);
+  await expect(term).toHaveText("done");
+  await assert.rejects(term.fileDialog({ timeout: 100 }), /timed out after \d+ms waiting for a file dialog to open/);
+  await term.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("file dialogs: the program's exit cancels an open dialog, and $TESTINGTERM_FILE_PICKER holds the stand-ins", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-dialogs-"));
+  const result = path.join(dir, "result");
+  // A background job ignores the hangup the session gets when its leader exits, so only the terminal's cancel ends it.
+  const script = `trap '' HUP; "$TESTINGTERM_FILE_PICKER/osascript" -e 'choose file' >${result}.tmp 2>&1; echo "rc=$?" >>${result}.tmp; mv ${result}.tmp ${result}`;
+  const term = launch(["sh", "-c", `(${script}) & sleep 0.2; echo bye`], { artifacts: out });
+  await term.fileDialog();
+  await term.waitForExit();
+  for (let i = 0; i < 100 && !fs.existsSync(result); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(fs.readFileSync(result, "utf8"), "0:11: execution error: User canceled. (-128)\nrc=1\n");
+  await term.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("file dialogs: a recorded choose plays out in the video before it resolves", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-dialogs-"));
+  fs.writeFileSync(path.join(dir, "Zork.ttf"), "");
+  const video = path.join(out, "dialog.mp4");
+  const term = launch(["sh", "-c", "zenity --file-selection; sleep 5"], { artifacts: out, cwd: dir, record: video });
+  const dialog = await term.fileDialog();
+  const started = Date.now();
+  await dialog.choose(path.join(dir, "Zork.ttf"));
+  assert.ok(Date.now() - started >= 600, "a recorded choose plays out before it resolves");
+  await expect(term).toHaveText("Zork.ttf");
+  const shot = await term.pixels();
+  await term.close();
+  assert.ok(fs.statSync(video).size > 0);
+  assert.ok(shot.width > 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("file dialogs: zenity's --timeout ends an unanswered dialog, and a tool found through an empty PATH entry runs", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-dialogs-"));
+  fs.writeFileSync(path.join(dir, "zenity"), "#!/bin/sh\necho local zenity \"$@\"\n", { mode: 0o755 });
+  const commands = [["zenity", "--file-selection", "--timeout=1"], ["zenity", "--info", "--text=hi"]];
+  const term = launch([process.execPath, path.join(fixtures, "dialogs.mjs"), JSON.stringify(commands)], { artifacts: out, cwd: dir, env: { PATH: ":/usr/bin:/bin" }, cols: 200 });
+  const dialog = await term.fileDialog();
+  assert.equal(dialog.tool, "zenity");
+  await expect(term).toHaveText(`#0 rc=5 out="" err=""`);
+  await expect(term).toHaveText(`#1 rc=0 out="local zenity --info --text=hi\\n"`);
+  await assert.rejects(dialog.choose(path.join(dir, "zenity")), /file dialog 1 is closed/);
+  await term.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});

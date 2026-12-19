@@ -8,6 +8,7 @@ use ghostty_vt::{ffi, ActiveScreen, ColorScheme, KeyEncoder, KittyImageFormat, M
 use serde_json::{json, Value};
 
 use crate::config::{Config, Rgb, Theme};
+use crate::dialog::Dialogs;
 use crate::events::{ClientId, Event, Sender};
 use crate::frames::{Capture, Found, PixelSpec, StoredPixels, Sync};
 use crate::input;
@@ -40,6 +41,7 @@ enum Condition {
     Stable(Duration),
     Exit,
     Title(String),
+    Dialog,
     Sent,
     // A read deferred until what tests can read has changed since `after`, answered then or at the deadline.
     Changed { after: u64, op: String, request: Value },
@@ -212,6 +214,7 @@ pub struct Engine {
     capture: Option<Capture>,
     scanner: crate::frames::OutputScanner,
     status: crate::status::Status,
+    dialogs: Dialogs,
     sync_cuts: Vec<(usize, Sync)>,
     sync_since: Option<Instant>,
     presented: Presented,
@@ -419,6 +422,7 @@ impl Engine {
             capture: None,
             scanner: Default::default(),
             status: Default::default(),
+            dialogs: Default::default(),
             sync_cuts: Vec::new(),
             sync_since: None,
             presented: Presented::default(),
@@ -489,6 +493,7 @@ impl Engine {
                     Some(signal) => (None, Some(signal_name(&signal))),
                     None => (code, None),
                 });
+                self.end_dialogs();
             }
             Event::Connected(id, writer) => {
                 self.clients.insert(id, writer);
@@ -497,6 +502,7 @@ impl Engine {
                 self.clients.remove(&id);
                 self.waits.retain(|w| w.client != id);
                 self.abandon_inputs(|q| q.client == id);
+                self.drop_dialogs(id);
                 if id == 0 && !self.config.keep_alive {
                     self.quit = true;
                 }
@@ -593,6 +599,7 @@ impl Engine {
             "visibility" => self.set_visible(&request),
             "signal" => self.pty.signal(&text_param(&request, "signal").unwrap_or_else(|| "INT".into())).map(|_| json!({})),
             "wait" => return self.start_wait(client, id, &request),
+            "dialog" => return self.dialog_op(client, id, &request),
             "screenshot" => self.screenshot(&request),
             "record" => self.record_op(&request),
             "frames" if text_param(&request, "action").as_deref() == Some("stop") => return self.request_stop(client, id),
@@ -1545,6 +1552,8 @@ impl Engine {
             Condition::Stable(d) => format!("the screen to stay unchanged for {}ms", d.as_millis()),
             Condition::Exit => "the program to exit".into(),
             Condition::Title(t) => format!("title {t:?}"),
+            // fixme: placeholder copy
+            Condition::Dialog => "a file dialog to open".into(),
             Condition::Sent => "nothing".into(),
             // fixme: placeholder copy
             Condition::Changed { .. } => "a change".into(),
@@ -1567,7 +1576,7 @@ impl Engine {
         if !self.waits.iter().any(checked) {
             return;
         }
-        let needs_screen = self.waits.iter().filter(|w| checked(w)).any(|w| !matches!(w.condition, Condition::Idle(_) | Condition::Exit | Condition::Sent | Condition::Changed { .. }));
+        let needs_screen = self.waits.iter().filter(|w| checked(w)).any(|w| !matches!(w.condition, Condition::Idle(_) | Condition::Exit | Condition::Sent | Condition::Dialog | Condition::Changed { .. }));
         let state = self.waits.iter().any(|w| matches!(w.condition, Condition::Changed { .. })).then(|| self.state_version());
         let text = if needs_screen { Some(self.screen().text()) } else { None };
         // The history can't be read as it was before an open update, so scrollback waits check again once it is presented.
@@ -1577,6 +1586,7 @@ impl Engine {
         let title = self.terminal.title();
         let finished = self.finished();
         let exit = self.exit.clone();
+        let dialog = self.dialogs.waiting().map(|d| json!({ "dialog": d.json() }));
         let waits = std::mem::take(&mut self.waits);
         for wait in waits {
             if !checked(&wait) {
@@ -1638,6 +1648,7 @@ impl Engine {
                         found = Some(json!({ "title": title }));
                     }
                 }
+                Condition::Dialog => found = dialog.clone(),
                 Condition::Sent => found = Some(json!({})),
                 Condition::Changed { .. } => {}
             }
@@ -1650,7 +1661,7 @@ impl Engine {
                 self.reply(wait.client, wait.id, Ok(value));
                 continue;
             }
-            let gives_up_on_exit = finished && matches!(wait.condition, Condition::Text(_) | Condition::Gone(_) | Condition::Regex(_) | Condition::Title(_));
+            let gives_up_on_exit = finished && matches!(wait.condition, Condition::Text(_) | Condition::Gone(_) | Condition::Regex(_) | Condition::Title(_) | Condition::Dialog);
             if !presenting && (now >= wait.deadline || gives_up_on_exit) {
                 let reason = if gives_up_on_exit {
                     let code = exit.as_ref().and_then(|e| e.0).map_or("unknown".into(), |c| c.to_string());
@@ -1734,6 +1745,7 @@ impl Engine {
                 (t < 1.0).then_some((x, y, t))
             }),
             caption: self.caption.as_ref().filter(|(_, at)| now.duration_since(*at).as_millis() < CAPTION_MS as u128).map(|(c, _)| c.clone()),
+            dialog: self.dialogs.shown().map(|d| d.view(now, self.theme.is_dark())),
         })
     }
 
@@ -2131,6 +2143,117 @@ impl Engine {
         }
     }
 
+    fn dialog_op(&mut self, client: ClientId, id: Value, request: &Value) {
+        let now = Instant::now();
+        let result = match text_param(request, "action").as_deref() {
+            // A program's leftover background job can't open a dialog nobody will cancel at the exit.
+            Some("open") if self.exit.is_some() => Ok(json!({ "cancelled": true })),
+            Some("open") => match self.dialogs.open((client, id.clone()), request) {
+                Ok(()) => {
+                    self.version += 1;
+                    if let Some(profile) = &mut self.profile {
+                        profile.instant(1, "file dialog", request.clone());
+                    }
+                    return self.check_waits(now, Checking::All);
+                }
+                Err(error) => Err(error),
+            },
+            Some("wait") => {
+                let timeout = param(request, "timeout").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_TIMEOUT);
+                self.waits.push(Wait { client, id, condition: Condition::Dialog, deadline: now + Duration::from_millis(timeout), started: now, scrollback: false });
+                return self.check_waits(now, Checking::All);
+            }
+            Some(action @ ("choose" | "cancel")) => match self.answer_dialog(client, id.clone(), request, action == "choose", now) {
+                Ok(()) => return,
+                Err(error) => Err(error),
+            },
+            // fixme: placeholder copy
+            _ => Err("dialog needs action wait, choose or cancel".into()),
+        };
+        self.reply(client, id, result);
+    }
+
+    // Plays out in videos and the headed window; with nobody watching the dialog closes at once.
+    fn answer_dialog(&mut self, client: ClientId, id: Value, request: &Value, choose: bool, now: Instant) -> Result<(), String> {
+        let index = match param(request, "dialog").and_then(|v| v.as_u64()) {
+            // fixme: placeholder copy
+            Some(wanted) => self.dialogs.list.iter().position(|d| d.id == wanted).ok_or_else(|| format!("file dialog {wanted} is closed"))?,
+            // fixme: placeholder copy
+            None => self.dialogs.list.iter().position(|d| d.answer.is_none()).ok_or("no file dialog is open")?,
+        };
+        let paths = choose.then(|| crate::dialog::strings(request.get("paths")));
+        let dialog = &mut self.dialogs.list[index];
+        if dialog.answer.is_some() {
+            // fixme: placeholder copy
+            return Err(format!("file dialog {} is already being answered", dialog.id));
+        }
+        if let Some(paths) = &paths {
+            dialog.check(paths)?;
+        }
+        let caption = match &paths {
+            Some(paths) => Caption::new("choose ", &paths.iter().map(|p| std::path::Path::new(p).file_name().map_or(p.clone(), |n| n.to_string_lossy().into_owned())).collect::<Vec<_>>().join(", ")),
+            None => Caption::new("", "cancel file dialog"),
+        };
+        dialog.start(paths, (client, id), now);
+        self.show_caption(caption);
+        self.version += 1;
+        if !(self.config.overlay && (self.config.headed || !self.recordings.is_empty())) {
+            self.close_dialog(index);
+        }
+        Ok(())
+    }
+
+    fn close_dialog(&mut self, index: usize) {
+        let Some(dialog) = self.dialogs.list.remove(index) else { return };
+        let paths = dialog.answer.as_ref().and_then(|a| a.paths.clone());
+        let (shim, request) = dialog.shim;
+        self.reply(shim, request, Ok(match paths {
+            Some(paths) => json!({ "paths": paths }),
+            None => json!({ "cancelled": true }),
+        }));
+        if let Some((client, id)) = dialog.answer.and_then(|a| a.by) {
+            self.reply(client, id, Ok(json!({})));
+        }
+        self.version += 1;
+    }
+
+    fn advance_dialogs(&mut self, now: Instant) {
+        let mut index = 0;
+        while index < self.dialogs.list.len() {
+            let dialog = &mut self.dialogs.list[index];
+            match dialog.step(now) {
+                3 => {
+                    self.close_dialog(index);
+                    continue;
+                }
+                step if step != dialog.drawn_step => {
+                    dialog.drawn_step = step;
+                    self.version += 1;
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+    }
+
+    // The program exited or the terminal is closing: dialogs being answered get their answer now, the rest are cancelled.
+    fn end_dialogs(&mut self) {
+        while !self.dialogs.list.is_empty() {
+            self.close_dialog(0);
+        }
+    }
+
+    fn drop_dialogs(&mut self, client: ClientId) {
+        while let Some(index) = self.dialogs.list.iter().position(|d| d.shim.0 == client) {
+            let dialog = self.dialogs.list.remove(index).unwrap();
+            if let Some((by, id)) = dialog.answer.and_then(|a| a.by) {
+                // fixme: placeholder copy
+                self.reply(by, id, Err("the file dialog closed before it was answered: the program that opened it went away".into()));
+            }
+            self.version += 1;
+        }
+    }
+
     fn resume_json(&mut self) -> Result<Value, String> {
         // fixme: placeholder copy
         let resume = self.resume.as_mut().ok_or("program resume is off; turn on the programResume capability (testingterm new --enable program-resume)")?;
@@ -2140,6 +2263,7 @@ impl Engine {
 
     pub fn shutdown(&mut self) -> Value {
         self.abandon_inputs(|_| true);
+        self.end_dialogs();
         let mut summary = json!({});
         if let Ok(resume) = self.resume_json() {
             summary["resume"] = resume;
@@ -2191,6 +2315,7 @@ impl Engine {
 
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
         self.flush_inputs(now);
+        self.advance_dialogs(now);
         if let Some(resume) = self.resume.as_mut().filter(|r| r.has_record()) {
             if now >= self.resume_checked + RESUME_OWNER_CHECK {
                 resume.check_owner(&crate::resume::System);
@@ -2261,6 +2386,7 @@ impl Engine {
         if let Some(queued) = self.inputs.front() {
             next.push(queued.at);
         }
+        next.extend(self.dialogs.list.iter().filter_map(|d| d.next_step()));
         if let Some(at) = self.sync_since {
             next.push(at + crate::frames::SYNC_TIMEOUT);
         }
@@ -3449,6 +3575,107 @@ mod tests {
         let (left, right) = (changed[0], *changed.last().unwrap());
         assert!(left > 0 && right < with.width - 1, "{request}: caption spans x {left}..={right} of a {} px wide frame", with.width);
         (with, right)
+    }
+
+    fn dialog_engine() -> (Engine, Replies, Replies, std::path::PathBuf) {
+        let mut engine = engine();
+        engine.resized(60, 20);
+        let (shim, test) = (Replies::default(), Replies::default());
+        engine.handle(Event::Connected(7, Box::new(shim.clone())));
+        engine.handle(Event::Connected(8, Box::new(test.clone())));
+        let dir = std::env::temp_dir().join(format!("tt-engine-dialog-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Zork.ttf"), "").unwrap();
+        (engine, shim, test, dir)
+    }
+
+    fn open_dialog(engine: &mut Engine, dir: &std::path::Path, tool: &str) {
+        engine.request(7, &json!({ "id": 1, "op": "dialog", "action": "open", "tool": tool, "kind": "open", "types": ["public.font"], "multiple": false, "prompt": "Add a font", "location": dir, "home": dir }).to_string());
+    }
+
+    fn differs(a: &Frame, b: &Frame) -> bool {
+        a.pixels != b.pixels
+    }
+
+    #[test]
+    fn a_file_dialog_is_drawn_only_with_the_overlay_and_never_in_screenshots() {
+        let (mut engine, _shim, _test, dir) = dialog_engine();
+        let before = engine.render(false, false);
+        for tool in ["osascript", "zenity"] {
+            open_dialog(&mut engine, &dir, tool);
+            assert!(differs(&engine.render(true, false), &before), "{tool}: no dialog drawn");
+            assert!(!differs(&engine.render(false, false), &before), "{tool}: the dialog leaked into a screenshot");
+            engine.request(8, &json!({ "id": 2, "op": "dialog", "action": "cancel" }).to_string());
+        }
+        engine.caption = None;
+        assert!(!differs(&engine.render(true, false), &engine.render(false, false)), "a cancelled dialog is still drawn");
+        engine.config.overlay = false;
+        open_dialog(&mut engine, &dir, "osascript");
+        assert!(!differs(&engine.render(true, false), &before), "overlay: false still drew the dialog");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_wait_sees_the_oldest_dialog_and_choose_answers_it_at_once_when_nobody_watches() {
+        let (mut engine, shim, test, dir) = dialog_engine();
+        engine.request(8, &json!({ "id": 1, "op": "dialog", "action": "wait", "timeout": 1000 }).to_string());
+        assert!(test.take().is_empty());
+        open_dialog(&mut engine, &dir, "osascript");
+        open_dialog(&mut engine, &dir, "zenity");
+        let waited = test.take();
+        assert_eq!((waited[0]["dialog"]["id"].clone(), waited[0]["dialog"]["tool"].clone(), waited[0]["dialog"]["prompt"].clone()), (json!(1), json!("osascript"), json!("Add a font")));
+        let zork = dir.join("Zork.ttf").to_string_lossy().into_owned();
+        engine.request(8, &json!({ "id": 2, "op": "dialog", "action": "choose", "dialog": 1, "paths": [zork.clone(), zork.clone()] }).to_string());
+        assert!(test.take()[0]["error"].as_str().unwrap().contains("takes one path"));
+        engine.request(8, &json!({ "id": 3, "op": "dialog", "action": "choose", "dialog": 1, "paths": [zork] }).to_string());
+        assert_eq!(shim.take(), vec![json!({ "id": 1, "ok": true, "paths": [dir.join("Zork.ttf")] })]);
+        assert_eq!(test.take(), vec![json!({ "id": 3, "ok": true })]);
+        engine.request(8, &json!({ "id": 4, "op": "dialog", "action": "wait" }).to_string());
+        assert_eq!(test.take()[0]["dialog"]["id"], json!(2));
+        engine.request(8, &json!({ "id": 5, "op": "dialog", "action": "choose", "dialog": 1, "paths": [] }).to_string());
+        assert_eq!(test.take()[0]["error"], json!("file dialog 1 is closed"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_watched_choose_plays_out_before_anyone_gets_the_answer() {
+        let (mut engine, shim, test, dir) = dialog_engine();
+        engine.config.headed = true;
+        open_dialog(&mut engine, &dir, "kdialog");
+        let shown = engine.render(true, false);
+        let zork = dir.join("Zork.ttf").to_string_lossy().into_owned();
+        let started = Instant::now();
+        engine.request(8, &json!({ "id": 1, "op": "dialog", "action": "choose", "dialog": 1, "paths": [zork] }).to_string());
+        engine.request(8, &json!({ "id": 2, "op": "dialog", "action": "cancel", "dialog": 1 }).to_string());
+        assert!(test.take()[0]["error"].as_str().unwrap().contains("already being answered"));
+        let version = engine.version();
+        assert!(engine.tick(started + Duration::from_millis(300)).is_some());
+        assert!(engine.version() > version, "highlighting the row is a new frame");
+        assert!(differs(&engine.render(true, false), &shown));
+        assert!(shim.take().is_empty() && test.take().is_empty());
+        engine.tick(started + Duration::from_millis(800));
+        assert_eq!(shim.take()[0]["paths"], json!([dir.join("Zork.ttf")]));
+        assert_eq!(test.take(), vec![json!({ "id": 1, "ok": true })]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_programs_exit_cancels_open_dialogs_and_a_vanished_stand_in_fails_its_answer() {
+        let (mut engine, shim, test, dir) = dialog_engine();
+        engine.config.headed = true;
+        open_dialog(&mut engine, &dir, "osascript");
+        engine.request(8, &json!({ "id": 1, "op": "dialog", "action": "cancel" }).to_string());
+        engine.handle(Event::Disconnected(7));
+        assert!(test.take()[0]["error"].as_str().unwrap().contains("went away"));
+        assert!(engine.dialogs.list.is_empty());
+        let shim = { engine.handle(Event::Connected(7, Box::new(shim.clone()))); shim };
+        open_dialog(&mut engine, &dir, "osascript");
+        engine.handle(Event::Exited(Some(0), None));
+        assert_eq!(shim.take(), vec![json!({ "id": 1, "ok": true, "cancelled": true })]);
+        open_dialog(&mut engine, &dir, "zenity");
+        assert_eq!(shim.take(), vec![json!({ "id": 1, "ok": true, "cancelled": true })], "a dialog opened after the exit is cancelled at once");
+        assert!(engine.dialogs.list.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
