@@ -239,6 +239,18 @@ impl Pty {
         for (key, value) in &config.env {
             command.env(key, value);
         }
+        // A file dialog the program opens with osascript, zenity or kdialog comes to this terminal instead of the desktop.
+        // The program may run in another folder, so a relative socket path is made absolute here, where it was bound.
+        if let Some(socket) = config.listen.as_deref().and_then(|s| std::path::absolute(s).ok()) {
+            if let Some(dir) = socket.parent().and_then(crate::picker::install) {
+                let path = command.get_env("PATH").map_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into(), |p| p.to_os_string());
+                if std::env::split_paths(&path).next().as_deref() != Some(dir.as_path()) {
+                    command.env("PATH", std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&path))).unwrap_or(path));
+                }
+                command.env(crate::picker::DIR_ENV, &dir);
+                command.env(crate::picker::SOCKET_ENV, &socket);
+            }
+        }
         let child = match pair.slave.spawn_command(command) {
             Ok(child) => Ok(child),
             Err(error) if !config.command.is_empty() && (error.to_string().contains("No viable candidates") || error.to_string().contains("No such file")) => {

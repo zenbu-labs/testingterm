@@ -217,6 +217,40 @@ Example:
   testingterm status --reports
 `,
   },
+  dialog: {
+    summary: "Answer the file dialog the program opened: show it, choose paths or cancel",
+    usage: "testingterm dialog [--id <terminal>] [--json] [--timeout <ms>]\n       testingterm dialog [--id <terminal>] choose <path...>\n       testingterm dialog [--id <terminal>] cancel",
+    body: `
+The terminal stands in for the system's open-file and choose-folder dialogs,
+the way it has its own clipboard: a program that runs osascript with a
+choose file or choose folder script, zenity --file-selection, or kdialog
+--getopenfilename or --getexistingdirectory gets this terminal's dialog
+instead of a window on the desktop, and waits until it is answered. Every
+other osascript, zenity or kdialog call goes to the real tool. The program
+finds them on its PATH; one that runs /usr/bin/osascript by its full path
+can use $TESTINGTERM_FILE_PICKER/osascript instead.
+
+Without arguments, waits for a dialog (up to --timeout, default 5000ms) and
+prints the oldest open one: its id, kind (open or folder), the tool, the
+file types it asked for, whether it takes several paths, its prompt and the
+folder it opened in. --json prints them as { id, kind, tool, types,
+multiple, prompt, folder }.
+
+choose answers it with these paths (relative ones from the current
+directory): files for an open dialog, folders for a folder dialog, more
+than one only when it takes several. The type filter is not enforced.
+cancel presses Cancel, and the program sees what the real tool does on
+cancel. Videos and the headed window draw the dialog, the chosen rows and
+the button press; screenshots never do. A dialog nobody answers stays open
+until the program exits or the terminal closes, which cancel it.
+
+Examples:
+  testingterm click 120 40
+  testingterm dialog
+  testingterm dialog choose fixtures/Zork.ttf
+  testingterm dialog cancel
+`,
+  },
   find: {
     summary: "Show where text is on screen, in cells and screenshot pixels",
     usage: "testingterm find [--id <id>] <text> [--regex]",

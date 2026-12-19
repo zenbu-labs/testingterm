@@ -434,6 +434,47 @@ export interface FramesResult<T> {
   frames: Frame[];
 }
 
+// fixme: placeholder copy
+/**
+ * An open-file or choose-folder dialog the program opened with `osascript`, `zenity` or `kdialog`, from
+ * {@link Terminal.fileDialog}. Answer it with `choose` or `cancel`; until then the program waits like it would on
+ * the real dialog.
+ */
+export interface FileDialog {
+  // fixme: placeholder copy
+  /** Numbers the dialogs this terminal has opened, from 1. */
+  id: number;
+  // fixme: placeholder copy
+  /** "open" chooses files, "folder" chooses folders. */
+  kind: "open" | "folder";
+  // fixme: placeholder copy
+  /** The command the program ran. */
+  tool: "osascript" | "zenity" | "kdialog";
+  // fixme: placeholder copy
+  /** The file types it asked for as given: uniform type identifiers like "public.font" (osascript), patterns like "*.ttf" (zenity, kdialog) or MIME types (kdialog). Not enforced by `choose`. */
+  types: string[];
+  // fixme: placeholder copy
+  /** Whether it takes more than one path. */
+  multiple: boolean;
+  // fixme: placeholder copy
+  /** Its prompt or title, or null. */
+  prompt: string | null;
+  // fixme: placeholder copy
+  /** The folder it opened in: its default location, or HOME. */
+  folder: string;
+  // fixme: placeholder copy
+  /**
+   * Choose one path, or several when `multiple`. Relative paths are resolved from the current directory. Each must
+   * exist and be a file (`kind: "open"`) or a folder (`kind: "folder"`). Resolves once the dialog has closed and the
+   * program has its answer; in a video or the headed window the dialog first shows the path's folder, highlights it and
+   * presses the accept button.
+   */
+  choose(paths: string | string[]): Promise<void>;
+  // fixme: placeholder copy
+  /** Press Cancel: the program sees what the real tool does on cancel (osascript's "User canceled." error, exit 1). */
+  cancel(): Promise<void>;
+}
+
 export interface WaitOptions {
   // fixme: placeholder copy
   /** Milliseconds before giving up. Default: the terminal's timeout. */

@@ -20,6 +20,23 @@ pub struct Overlay {
     pub pressed: bool,
     pub ripple: Option<(f32, f32, f32)>,
     pub caption: Option<Caption>,
+    pub dialog: Option<DialogView>,
+}
+
+// A file dialog drawn over the terminal: a macOS sheet for osascript, a GTK dialog for zenity and kdialog.
+#[derive(Clone)]
+pub struct DialogView {
+    pub mac: bool,
+    pub dark: bool,
+    pub title: String,
+    pub accept: &'static str,
+    pub path: Vec<String>,
+    pub places: Vec<(String, bool)>,
+    // (name, is a folder, can be chosen)
+    pub entries: Arc<Vec<(String, bool, bool)>>,
+    pub selected: Vec<usize>,
+    // Some(true) while the accept button is pressed, Some(false) for Cancel.
+    pub pressed: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -233,6 +250,20 @@ impl Frame {
                 let alpha = if channels == 4 { src[3] as f32 / 255.0 } else { 1.0 };
                 if alpha > 0.0 {
                     self.blend(px as u32, py as u32, Rgb::new(src[0], src[1], src[2]), alpha);
+                }
+            }
+        }
+    }
+
+    fn rounded(&mut self, x: i32, y: i32, w: i32, h: i32, radius: f32, color: Rgb, alpha: f32) {
+        let r = radius.min(w as f32 / 2.0).min(h as f32 / 2.0).max(0.0);
+        for py in y.max(0)..(y + h).min(self.height as i32) {
+            for px in x.max(0)..(x + w).min(self.width as i32) {
+                let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+                let (cx, cy) = (fx.clamp(x as f32 + r, (x + w) as f32 - r), fy.clamp(y as f32 + r, (y + h) as f32 - r));
+                let coverage = (r - ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt() + 0.5).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    self.blend(px as u32, py as u32, color, alpha * coverage);
                 }
             }
         }
@@ -469,6 +500,10 @@ impl Painter {
                 frame.circle(x, y, 4.0 * s, None, accent, 1.0);
             }
         }
+        // The dialog covers the pointer, like a window over the terminal; the caption stays on top.
+        if let Some(dialog) = &overlay.dialog {
+            self.dialog(frame, dialog);
+        }
         if let Some(caption) = &overlay.caption {
             let m = self.metrics();
             let cw = m.width as i32;
@@ -496,6 +531,208 @@ impl Painter {
                     left += *cells as i32 * cw;
                 }
             }
+        }
+    }
+}
+
+struct Palette {
+    window: Rgb,
+    bar: Rgb,
+    side: Rgb,
+    text: Rgb,
+    dim: Rgb,
+    line: Rgb,
+    accent: Rgb,
+    button: Rgb,
+    hover: Rgb,
+}
+
+impl Palette {
+    fn of(dialog: &DialogView) -> Palette {
+        let rgb = Rgb::new;
+        match (dialog.mac, dialog.dark) {
+            (true, true) => Palette { window: rgb(40, 40, 42), bar: rgb(40, 40, 42), side: rgb(52, 52, 55), text: rgb(235, 235, 238), dim: rgb(140, 140, 146), line: rgb(64, 64, 68), accent: rgb(10, 132, 255), button: rgb(92, 92, 97), hover: rgb(70, 70, 75) },
+            (true, false) => Palette { window: rgb(246, 246, 246), bar: rgb(246, 246, 246), side: rgb(230, 230, 233), text: rgb(28, 28, 30), dim: rgb(128, 128, 134), line: rgb(214, 214, 218), accent: rgb(0, 122, 255), button: rgb(255, 255, 255), hover: rgb(214, 214, 219) },
+            (false, true) => Palette { window: rgb(36, 36, 36), bar: rgb(48, 48, 48), side: rgb(42, 42, 42), text: rgb(238, 238, 238), dim: rgb(160, 160, 160), line: rgb(24, 24, 24), accent: rgb(53, 132, 228), button: rgb(72, 72, 72), hover: rgb(62, 62, 62) },
+            (false, false) => Palette { window: rgb(250, 250, 250), bar: rgb(235, 235, 235), side: rgb(242, 242, 242), text: rgb(46, 52, 54), dim: rgb(120, 120, 120), line: rgb(214, 214, 214), accent: rgb(53, 132, 228), button: rgb(222, 222, 222), hover: rgb(222, 222, 222) },
+        }
+    }
+}
+
+impl Painter {
+    // Draws `text` from (x, y), the top of a cell, cut with "…" to fit `room` pixels. Returns the width drawn.
+    fn label(&mut self, frame: &mut Frame, x: i32, y: i32, room: i32, text: &str, color: Rgb, bold: bool) -> i32 {
+        let cw = self.metrics().width as i32;
+        let (all, _) = clusters(text.chars(), usize::MAX);
+        let cells = (room / cw.max(1)).max(0) as usize;
+        let total: usize = all.iter().map(|(_, w)| w).sum();
+        let mut shown: Vec<(String, usize)> = Vec::new();
+        if total <= cells {
+            shown = all;
+        } else if cells > 0 {
+            let mut used = 0;
+            for cluster in all {
+                if used + cluster.1 > cells - 1 {
+                    break;
+                }
+                used += cluster.1;
+                shown.push(cluster);
+            }
+            shown.push(("…".into(), 1));
+        }
+        let fonts = self.fonts();
+        let mut left = x;
+        for (cluster, width) in shown.iter().filter(|(_, w)| *w > 0) {
+            let glyph = fonts.glyph(cluster, bold as u8, *width == 2);
+            match &glyph.color {
+                Some(rgba) => frame.rgba(left + glyph.left, y + glyph.top, glyph.width, glyph.height, rgba),
+                None => frame.mask(left + glyph.left, y + glyph.top, glyph.width, glyph.height, &glyph.coverage, color),
+            }
+            left += *width as i32 * cw;
+        }
+        left - x
+    }
+
+    fn text_width(&mut self, text: &str) -> i32 {
+        clusters(text.chars(), usize::MAX).0.iter().map(|(_, w)| *w as i32).sum::<i32>() * self.metrics().width as i32
+    }
+
+    fn button(&mut self, frame: &mut Frame, right: i32, y: i32, text: &str, fill: Rgb, color: Rgb, pressed: bool, h: i32) -> i32 {
+        let s = self.scale;
+        let ch = self.metrics().height as i32;
+        let w = self.text_width(text) + (28.0 * s) as i32;
+        let fill = if pressed { fill.mix(Rgb::new(0, 0, 0), 0.3) } else { fill };
+        frame.rounded(right - w, y, w, h, 6.0 * s, fill, 1.0);
+        self.label(frame, right - w + (14.0 * s) as i32, y + (h - ch) / 2, w, text, color, false);
+        w
+    }
+
+    fn icon(&self, frame: &mut Frame, x: i32, y: i32, size: i32, folder: bool, palette: &Palette) {
+        let s = self.scale;
+        if folder {
+            let blue = Rgb::new(84, 166, 240);
+            frame.rounded(x, y + size / 6, size * 2 / 5, size / 4, 2.0 * s, blue.mix(Rgb::new(0, 0, 0), 0.15), 1.0);
+            frame.rounded(x, y + size / 4, size, size * 3 / 4, 2.0 * s, blue, 1.0);
+        } else {
+            frame.rounded(x + size / 8, y, size * 3 / 4, size, 2.0 * s, palette.dim, 1.0);
+            frame.rounded(x + size / 8 + (1.0 * s) as i32, y + (1.0 * s) as i32, size * 3 / 4 - (2.0 * s) as i32, size - (2.0 * s) as i32, 1.5 * s, Rgb::new(250, 250, 250), 1.0);
+        }
+    }
+
+    fn dialog(&mut self, frame: &mut Frame, dialog: &DialogView) {
+        let s = self.scale;
+        let m = self.metrics();
+        let (cw, ch) = (m.width as i32, m.height as i32);
+        let p = Palette::of(dialog);
+        let (fw, fh) = (frame.width as i32, frame.height as i32);
+        let margin = (14.0 * s) as i32;
+        let pad = (12.0 * s) as i32;
+        let row = ch * 3 / 2;
+        frame.fill(0, 0, fw, fh, Rgb::new(0, 0, 0), 0.3);
+        // Room is kept below it for the caption of the action that answers it.
+        let caption_h = ch + (22.0 * s) as i32;
+        let (w, h) = ((cw * 76).min(fw - 2 * margin), (row * 17).min(fh - 2 * margin - caption_h));
+        let x = (fw - w) / 2;
+        // A macOS sheet hangs from the top of the window; a GTK dialog sits in the middle.
+        let y = if dialog.mac { margin } else { (fh - caption_h - h) / 2 };
+        let radius = if dialog.mac { 10.0 } else { 12.0 } * s;
+        frame.rounded(x, y + (4.0 * s) as i32, w, h, radius, Rgb::new(0, 0, 0), 0.35);
+        frame.rounded(x, y, w, h, radius, p.window, 1.0);
+        let side_w = w * 26 / 100;
+        let button_h = ch + (10.0 * s) as i32;
+        let (top, bottom) = if dialog.mac {
+            frame.rounded(x, y, side_w, h, radius, p.side, 1.0);
+            frame.fill(x + side_w - radius as i32, y, radius as i32, h, p.side, 1.0);
+            let mut top = y + pad;
+            if !dialog.title.is_empty() {
+                self.label(frame, x + side_w + pad, top, w - side_w - 2 * pad, &dialog.title, p.text, true);
+                top += row;
+            }
+            let search_w = (cw * 18).min((w - side_w) / 3);
+            frame.rounded(x + w - pad - search_w, top - (3.0 * s) as i32, search_w, ch + (6.0 * s) as i32, 6.0 * s, p.hover, 1.0);
+            self.label(frame, x + w - pad - search_w + pad, top, search_w - 2 * pad, "Search", p.dim, false);
+            let arrows = self.label(frame, x + side_w + pad, top, cw * 4, "‹ ›", p.dim, false);
+            self.label(frame, x + side_w + pad + arrows + cw, top, w - side_w - search_w - 4 * pad - arrows, dialog.path.last().map_or("/", String::as_str), p.text, true);
+            top += row;
+            frame.fill(x + side_w, top, w - side_w, s.max(1.0) as i32, p.line, 1.0);
+            let bar_top = y + h - button_h - 2 * pad;
+            frame.fill(x + side_w, bar_top, w - side_w, s.max(1.0) as i32, p.line, 1.0);
+            let by = bar_top + pad;
+            let right = x + w - pad;
+            let accept = self.button(frame, right, by, dialog.accept, p.accent, Rgb::new(255, 255, 255), dialog.pressed == Some(true), button_h);
+            self.button(frame, right - accept - pad, by, "Cancel", p.button, p.text, dialog.pressed == Some(false), button_h);
+            (top + pad / 2, bar_top)
+        } else {
+            let bar_h = button_h + 2 * pad;
+            frame.rounded(x, y, w, bar_h + radius as i32, radius, p.bar, 1.0);
+            frame.fill(x, y + bar_h, w, radius as i32 + 1, p.window, 1.0);
+            frame.fill(x, y + bar_h, w, s.max(1.0) as i32, p.line, 1.0);
+            let cancel_w = self.text_width("Cancel") + (28.0 * s) as i32;
+            self.button(frame, x + pad + cancel_w, y + pad, "Cancel", p.button, p.text, dialog.pressed == Some(false), button_h);
+            let accept_w = self.button(frame, x + w - pad, y + pad, dialog.accept, p.accent, Rgb::new(255, 255, 255), dialog.pressed == Some(true), button_h);
+            let title_room = w - 2 * pad - cancel_w.max(accept_w) * 2;
+            let title_w = self.text_width(&dialog.title).min(title_room);
+            self.label(frame, x + (w - title_w) / 2, y + pad + (button_h - ch) / 2, title_room, &dialog.title, p.text, true);
+            frame.fill(x, y + bar_h, side_w, h - bar_h - radius as i32, p.side, 1.0);
+            frame.rounded(x, y + h - 2 * radius as i32, side_w, 2 * radius as i32, radius, p.side, 1.0);
+            frame.fill(x + side_w / 2, y + h - 2 * radius as i32, side_w / 2, 2 * radius as i32, p.side, 1.0);
+            frame.fill(x + side_w, y + bar_h, s.max(1.0) as i32, h - bar_h, p.line, 1.0);
+            let mut left = x + side_w + pad;
+            let crumb_y = y + bar_h + pad;
+            let last = dialog.path.len().saturating_sub(1);
+            // The current folder first, then as many of its parents as fit before it.
+            let room = x + w - pad - left;
+            let mut used = self.text_width(&dialog.path[last]) + pad;
+            let mut first = last;
+            while first > 0 && used + self.text_width(&dialog.path[first - 1]) + 2 * pad + cw <= room {
+                first -= 1;
+                used += self.text_width(&dialog.path[first]) + 2 * pad + cw;
+            }
+            for (i, part) in dialog.path.iter().enumerate().skip(first) {
+                let width = self.text_width(part).min(x + w - pad - left - pad);
+                if width <= 0 {
+                    break;
+                }
+                if i == last {
+                    frame.rounded(left - pad / 2, crumb_y - (4.0 * s) as i32, width + pad, ch + (8.0 * s) as i32, 6.0 * s, p.button, 1.0);
+                }
+                self.label(frame, left, crumb_y, width, part, if i == last { p.text } else { p.dim }, i == last);
+                left += width + pad;
+                if i != last {
+                    left += self.label(frame, left, crumb_y, cw, "›", p.dim, false) + pad;
+                }
+            }
+            (crumb_y + row, y + h - pad)
+        };
+        let mut place_y = if dialog.mac { y + pad } else { y + button_h + 3 * pad };
+        if dialog.mac {
+            self.label(frame, x + pad, place_y, side_w - 2 * pad, "Favorites", p.dim, true);
+            place_y += row;
+        }
+        for (name, current) in &dialog.places {
+            if place_y + row > y + h - pad {
+                break;
+            }
+            if *current {
+                frame.rounded(x + pad / 2, place_y, side_w - pad, row, 5.0 * s, p.hover, 1.0);
+            }
+            self.label(frame, x + pad, place_y + (row - ch) / 2, side_w - 2 * pad, name, p.text, false);
+            place_y += row;
+        }
+        let list_x = x + side_w + pad / 2;
+        let list_w = w - side_w - pad;
+        let rows = ((bottom - top) / row).max(0) as usize;
+        let first = dialog.selected.first().copied().unwrap_or(0);
+        let skip = if first >= rows { first + 1 - rows } else { 0 };
+        for (i, (name, folder, enabled)) in dialog.entries.iter().enumerate().skip(skip).take(rows) {
+            let ry = top + (i - skip) as i32 * row;
+            let selected = dialog.selected.contains(&i);
+            if selected {
+                frame.rounded(list_x, ry, list_w, row, if dialog.mac { 5.0 * s } else { 0.0 }, p.accent, 1.0);
+            }
+            self.icon(frame, list_x + pad / 2, ry + (row - ch) / 2, ch, *folder, &p);
+            let color = if selected { Rgb::new(255, 255, 255) } else if *enabled { p.text } else { p.dim };
+            self.label(frame, list_x + pad / 2 + ch + pad / 2, ry + (row - ch) / 2, list_w - ch - 2 * pad, name, color, false);
         }
     }
 }
