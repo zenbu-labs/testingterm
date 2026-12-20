@@ -875,7 +875,7 @@ test("dialog shows the file dialog the program opened, and choose and cancel ans
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-cli-dialog-"));
   fs.writeFileSync(path.join(dir, "Zork.ttf"), "");
   const fixture = path.join(import.meta.dirname, "fixtures", "dialogs.mjs");
-  const commands = [["zenity", "--file-selection", "--title=Add a font", "--file-filter=*.ttf"], ["kdialog", "--getexistingdirectory", dir]];
+  const commands = [["zenity", "--file-selection", "--title=Add a font", "--file-filter=*.ttf"], ["kdialog", "--getexistingdirectory", dir], ["kdialog", "--getsavefilename", dir]];
   const id = tt("new", "--size", "250x10", "--cwd", dir, "--", "node", fixture, JSON.stringify(commands)).split("\n")[0].trim();
   try {
     assert.equal(tt("dialog"), `dialog 1: open a file (zenity)\nprompt  "Add a font"\ntypes   *.ttf\nfolder  ${os.homedir()}\n`);
@@ -885,6 +885,10 @@ test("dialog shows the file dialog the program opened, and choose and cancel ans
     assert.deepEqual(JSON.parse(tt("dialog", "--json")), { id: 2, kind: "folder", tool: "kdialog", types: [], multiple: false, prompt: null, folder: dir });
     tt("dialog", "cancel");
     tt("wait", "--text", "#1 rc=1");
+    tt("wait", "--text", "#2 rc=1");
+    const refused = ttStatus("dialog");
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /unsupported kdialog option: --getsavefilename/);
     assert.match(ttStatus("dialog", "--timeout", "100").stderr, /timed out after \d+ms waiting for a file dialog to open/);
     assert.match(ttStatus("dialog", "cancel").stderr, /no file dialog is open/);
   } finally {

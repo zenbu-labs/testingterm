@@ -1586,7 +1586,6 @@ impl Engine {
         let title = self.terminal.title();
         let finished = self.finished();
         let exit = self.exit.clone();
-        let dialog = self.dialogs.waiting().map(|d| json!({ "dialog": d.json() }));
         let waits = std::mem::take(&mut self.waits);
         for wait in waits {
             if !checked(&wait) {
@@ -1648,7 +1647,14 @@ impl Engine {
                         found = Some(json!({ "title": title }));
                     }
                 }
-                Condition::Dialog => found = dialog.clone(),
+                Condition::Dialog => match self.dialogs.next() {
+                    Some(Ok(dialog)) => found = Some(json!({ "dialog": dialog })),
+                    Some(Err(error)) => {
+                        self.fail_with_screen(wait.client, wait.id, error);
+                        continue;
+                    }
+                    None => {}
+                },
                 Condition::Sent => found = Some(json!({})),
                 Condition::Changed { .. } => {}
             }
@@ -2158,6 +2164,16 @@ impl Engine {
                 }
                 Err(error) => Err(error),
             },
+            Some("unsupported") => {
+                // fixme: placeholder copy
+                let error = text_param(request, "error").unwrap_or_else(|| "unsupported file dialog".into());
+                if let Some(profile) = &mut self.profile {
+                    profile.instant(1, "file dialog", request.clone());
+                }
+                self.dialogs.refuse(error);
+                self.reply(client, id, Ok(json!({})));
+                return self.check_waits(now, Checking::All);
+            }
             Some("wait") => {
                 let timeout = param(request, "timeout").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_TIMEOUT);
                 self.waits.push(Wait { client, id, condition: Condition::Dialog, deadline: now + Duration::from_millis(timeout), started: now, scrollback: false });
@@ -2179,7 +2195,11 @@ impl Engine {
             // fixme: placeholder copy
             Some(wanted) => self.dialogs.list.iter().position(|d| d.id == wanted).ok_or_else(|| format!("file dialog {wanted} is closed"))?,
             // fixme: placeholder copy
-            None => self.dialogs.list.iter().position(|d| d.answer.is_none()).ok_or("no file dialog is open")?,
+            None => match self.dialogs.take_refusal() {
+                Some(error) => return Err(error),
+                // fixme: placeholder copy
+                None => self.dialogs.list.iter().position(|d| d.answer.is_none()).ok_or("no file dialog is open")?,
+            },
         };
         let paths = choose.then(|| crate::dialog::strings(request.get("paths")));
         let dialog = &mut self.dialogs.list[index];
@@ -3634,6 +3654,38 @@ mod tests {
         assert_eq!(test.take()[0]["dialog"]["id"], json!(2));
         engine.request(8, &json!({ "id": 5, "op": "dialog", "action": "choose", "dialog": 1, "paths": [] }).to_string());
         assert_eq!(test.take()[0]["error"], json!("file dialog 1 is closed"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_dialog_fails_the_wait_that_would_have_seen_it_in_order() {
+        let (mut engine, shim, test, dir) = dialog_engine();
+        let refuse = |engine: &mut Engine, error: &str| engine.request(9, &json!({ "id": 1, "op": "dialog", "action": "unsupported", "tool": "osascript", "error": error }).to_string());
+        let wait = |engine: &mut Engine, id: u64| engine.request(8, &json!({ "id": id, "op": "dialog", "action": "wait", "timeout": 1000 }).to_string());
+        engine.handle(Event::Connected(9, Box::new(Replies::default())));
+        wait(&mut engine, 1);
+        refuse(&mut engine, "unsupported choose file name script: choose file name");
+        let failed = test.take();
+        assert_eq!((failed[0]["ok"].clone(), failed[0]["error"].clone()), (json!(false), json!("unsupported choose file name script: choose file name")));
+        open_dialog(&mut engine, &dir, "osascript");
+        refuse(&mut engine, "unsupported kdialog option: --getsavefilename");
+        wait(&mut engine, 2);
+        assert_eq!(test.take()[0]["dialog"]["id"], json!(2), "the open dialog is older than the second refusal");
+        engine.request(8, &json!({ "id": 3, "op": "dialog", "action": "cancel" }).to_string());
+        assert_eq!(shim.take(), vec![json!({ "id": 1, "ok": true, "cancelled": true })]);
+        test.take();
+        wait(&mut engine, 4);
+        assert_eq!(test.take()[0]["error"], json!("unsupported kdialog option: --getsavefilename"));
+        wait(&mut engine, 5);
+        assert!(test.take().is_empty(), "a refusal is reported once");
+        refuse(&mut engine, "unsupported kdialog option: --getsaveurl");
+        assert_eq!(test.take()[0]["error"], json!("unsupported kdialog option: --getsaveurl"), "a waiting wait sees a new refusal");
+        refuse(&mut engine, "unsupported zenity --file-selection option: --save");
+        open_dialog(&mut engine, &dir, "zenity");
+        engine.request(8, &json!({ "id": 6, "op": "dialog", "action": "cancel" }).to_string());
+        assert_eq!(test.take().last().unwrap()["error"], json!("unsupported zenity --file-selection option: --save"), "choose and cancel see an older refusal first");
+        engine.request(8, &json!({ "id": 7, "op": "dialog", "action": "cancel" }).to_string());
+        assert_eq!(shim.take().last().unwrap()["cancelled"], json!(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

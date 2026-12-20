@@ -225,16 +225,21 @@ The terminal stands in for the system's open-file and choose-folder dialogs,
 the way it has its own clipboard: a program that runs osascript with a
 choose file or choose folder script, zenity --file-selection, or kdialog
 --getopenfilename or --getexistingdirectory gets this terminal's dialog
-instead of a window on the desktop, and waits until it is answered. Every
-other osascript, zenity or kdialog call goes to the real tool. The program
-finds them on its PATH; one that runs /usr/bin/osascript by its full path
-can use $TESTINGTERM_FILE_PICKER/osascript instead.
+instead of a window on the desktop, and waits until it is answered. A file
+dialog it can't answer never reaches the desktop either: a save dialog
+(choose file name, zenity --save, kdialog --getsavefilename), an option or
+a script construct the stand-in doesn't know exits 1 with "testingterm:
+unsupported ..." naming the part. Every osascript, zenity or kdialog call
+without a file dialog goes to the real tool. The program finds them on its
+PATH; one that runs /usr/bin/osascript by its full path can use
+$TESTINGTERM_FILE_PICKER/osascript instead.
 
 Without arguments, waits for a dialog (up to --timeout, default 5000ms) and
 prints the oldest open one: its id, kind (open or folder), the tool, the
 file types it asked for, whether it takes several paths, its prompt and the
 folder it opened in. --json prints them as { id, kind, tool, types,
-multiple, prompt, folder }.
+multiple, prompt, folder }. A refused dialog takes its place in that order
+and fails the command with its "unsupported ..." error.
 
 choose answers it with these paths (relative ones from the current
 directory): files for an open dialog, folders for a folder dialog, more

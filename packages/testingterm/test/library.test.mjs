@@ -1557,6 +1557,50 @@ test("file dialogs: osascript, zenity and kdialog come to the test, and everythi
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test("file dialogs: tell blocks are answered, and a file dialog the stand-in can't answer fails loudly instead of reaching the desktop", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-dialogs-"));
+  const real = fs.realpathSync(dir);
+  fs.writeFileSync(path.join(dir, "Zork.ttf"), "");
+  fs.mkdirSync(path.join(dir, "bin"));
+  // Stand-ins for the real tools that record being run; on macOS the sandbox also keeps /usr/bin/osascript from running.
+  for (const tool of ["osascript", "zenity", "kdialog"]) fs.writeFileSync(path.join(dir, "bin", tool), `#!/bin/sh\necho "${tool} $*" >>${dir}/ran\necho real ${tool}\n`, { mode: 0o755 });
+  const issue = `tell application (path to frontmost application as text)\n  set picked to choose file of type {"public.font"}\nend tell\nreturn POSIX path of picked`;
+  const commands = [
+    ["osascript", "-e", issue],
+    ["osascript", "-e", "tell (path to frontmost application) to activate", "-e", "POSIX path of (choose folder)"],
+    ["sh", "-c", `printf '%s\\n' 'tell app id "com.apple.Terminal"' 'return POSIX path of (choose file)' 'end tell' | osascript`],
+    ["osascript", "-e", "choose file name"],
+    ["osascript", "-e", "try", "-e", "choose file", "-e", "end try"],
+    ["zenity", "--file-selection", "--save"],
+    ["kdialog", "--getsavefilename", dir],
+    ["zenity", "--info", "--text=hi"],
+  ];
+  const program = ["node", path.join(fixtures, "dialogs.mjs"), JSON.stringify(commands)];
+  const sandbox = ["sandbox-exec", "-p", `(version 1)(allow default)(deny process-exec (literal "/usr/bin/osascript"))`];
+  const term = launch(process.platform === "darwin" ? [...sandbox, ...program] : program, { artifacts: out, cwd: dir, env: { HOME: dir, PATH: `${dir}/bin:${process.env.PATH}` }, cols: 300 });
+  const issued = await term.fileDialog();
+  assert.deepEqual([issued.tool, issued.kind, issued.types], ["osascript", "open", ["public.font"]]);
+  await issued.choose(path.join(dir, "Zork.ttf"));
+  await expect(term).toHaveText(`#0 rc=0 out="${real}/Zork.ttf\\n"`);
+  await (await term.fileDialog()).choose(dir);
+  await expect(term).toHaveText(`#1 rc=0 out="${real}/\\n"`);
+  await (await term.fileDialog()).choose(path.join(dir, "Zork.ttf"));
+  await expect(term).toHaveText(`#2 rc=0 out="${real}/Zork.ttf\\n"`);
+  await assert.rejects(term.fileDialog(), { message: "unsupported choose file name script: choose file name" });
+  await assert.rejects(term.fileDialog(), { message: "unsupported choose file script: try" });
+  await assert.rejects(term.fileDialog(), { message: "unsupported zenity --file-selection option: --save" });
+  await assert.rejects(term.fileDialog(), { message: "unsupported kdialog option: --getsavefilename" });
+  await expect(term).toHaveText(`#3 rc=1 out="" err="testingterm: unsupported choose file name script: choose file name"`);
+  await expect(term).toHaveText(`#4 rc=1 out="" err="testingterm: unsupported choose file script: try"`);
+  await expect(term).toHaveText(`#5 rc=1 out="" err="testingterm: unsupported zenity --file-selection option: --save"`);
+  await expect(term).toHaveText(`#6 rc=1 out="" err="testingterm: unsupported kdialog option: --getsavefilename"`);
+  await expect(term).toHaveText(`#7 rc=0 out="real zenity\\n"`);
+  assert.equal(fs.readFileSync(path.join(dir, "ran"), "utf8"), "zenity --info --text=hi\n", "only the call without a file dialog reaches the real tool");
+  await assert.rejects(term.fileDialog({ timeout: 100 }), /timed out after \d+ms waiting for a file dialog to open/);
+  await term.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test("file dialogs: the program's exit cancels an open dialog, and $TESTINGTERM_FILE_PICKER holds the stand-ins", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-dialogs-"));
   const result = path.join(dir, "result");

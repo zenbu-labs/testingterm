@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.48
+
+- An osascript file dialog wrapped in a `tell` block whatever it targets now comes to the test: `tell application (path to frontmost application as text)`, `tell (path to frontmost application)`, `tell application id "..."`, `tell app ...`, and the one-line `tell ... to ...` form, with `activate` before the dialog. Scripts read from a script file (also a compiled one) or standard input are answered too, not only `-e`. (#103)
+- A file dialog the stand-in can't answer no longer opens on the desktop. `choose file name` and any `choose file` / `choose folder` script it can't follow, an option like `-s`, `zenity --file-selection --save` or an unknown zenity option, and kdialog's save and URL dialogs exit 1 with `testingterm: unsupported ...` naming the part, and the next `fileDialog()` (or `testingterm dialog`) fails with that message. Calls without a file dialog still go to the real tool.
+
 ## 0.0.47
 
 - File dialogs. Like its clipboard, each terminal now stands in for the system's open-file and choose-folder dialogs, so a test can drive the step a user sees and a video shows it. A program that runs `osascript` with a `choose file` or `choose folder` script, `zenity --file-selection`, or `kdialog --getopenfilename` / `--getexistingdirectory` gets the terminal's dialog instead of a desktop window. `term.fileDialog()` waits for one and reports its `kind`, `tool`, `types`, `multiple`, `prompt` and `folder`; `choose(paths)` and `cancel()` answer it, and the program gets exactly what the real tool prints. Every other call to those tools goes to the real one. CLI: `testingterm dialog`, `dialog choose <path...>`, `dialog cancel`.

@@ -1,0 +1,121 @@
+---
+title: Keys, typing and mouse
+description: Send input the way a person would.
+---
+<!-- fixme: placeholder copy -->
+
+## Typing
+
+```js
+await term.type("hello world");
+await term.type("ls -la\n");
+await term.type("slowly", { delay: 50 });
+```
+
+`\n` presses Enter. With `delay`, characters go one at a time with that many milliseconds between them; the call resolves once the last one is sent, and the next input follows it after the usual 5ms. To give the program time after the last character, wait for what it does next. Text is encoded the way the program asked for it: plain bytes normally, or key events when it turned on the kitty keyboard protocol.
+
+## Keys
+
+```js
+await term.press("Enter");
+await term.press("ctrl+c");
+await term.press(["Down", "Down", "Enter"]);
+await term.press("j", { count: 5 });
+```
+
+Names: `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Insert`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `F1` to `F24`, `space`, and any single character. Modifiers: `ctrl`, `shift`, `alt` (or `option`), `cmd` (or `super`), combined like `ctrl+shift+a`.
+
+Each key is sent as its own write, a few milliseconds apart, so programs read one key at a time like they would from a person. After a lone `Escape` the gap is 60ms, so programs don't mistake Escape followed by another key for an alt sequence.
+
+## Pasting
+
+```js
+await term.paste("multi\nline\ntext");
+```
+
+Uses bracketed paste when the program enabled it, so editors and shells treat it as one paste.
+
+Without text, `paste()` presses the terminal's paste shortcut with whatever is on testingterm's clipboard. A program that turned on kitty paste events (mode 5522) gets a paste event and reads the types it wants, like an image; anything else gets the clipboard's text, or nothing when it holds none:
+
+```js
+await term.setClipboard({ "image/png": fs.readFileSync("shot.png"), "text/plain": "shot.png" });
+await term.paste();
+```
+
+See [kitty clipboard](capabilities#kitty-clipboard-osc-5522).
+
+## File dialogs
+
+Like the clipboard, each terminal stands in for the system's open-file and choose-folder dialogs, so a test can answer them and a video shows them. A program that runs one of these gets the terminal's dialog instead of a window on the desktop, and waits until the test answers it:
+
+- `osascript -e` with a script whose result is `choose file` or `choose folder` (with `with prompt`, `of type`, `default location`, `with multiple selections allowed`, `POSIX path of (...)`, `as text`, a `set` variable or a `tell application` block)
+- `zenity --file-selection` (with `--multiple`, `--separator`, `--directory`, `--file-filter`, `--filename`, `--title`)
+- `kdialog --getopenfilename` and `--getexistingdirectory` (with `--multiple`, `--separate-output`, a start folder and a filter)
+
+Every other `osascript`, `zenity` or `kdialog` call goes to the real tool, untouched. The three are on the program's PATH even where the real tool isn't installed (so a test on a CI machine without zenity can still drive its dialogs); there a call that isn't a file dialog fails with exit status 127, like a missing command. The stand-ins are first on the program's PATH; an app that runs `/usr/bin/osascript` by its full path can run `$TESTINGTERM_FILE_PICKER/osascript` instead.
+
+```js
+await term.getByText("Add font…").click();
+const dialog = await term.fileDialog();
+dialog.kind;     // "open" or "folder"
+dialog.types;    // what it asked for: ["public.font"], ["*.ttf", "*.otf"]
+dialog.multiple; // whether it takes several paths
+await dialog.choose("fixtures/Zork.ttf"); // or choose([a, b]), or cancel()
+await expect(term).toHaveText("font added");
+```
+
+`choose()` takes files for an open dialog and folders for a folder dialog, relative to the current directory, more than one only when `multiple`; it doesn't enforce the type filter. The program gets exactly what the real tool prints: osascript's alias, POSIX path or text form, zenity's separated list, kdialog's lines. `cancel()` presses Cancel: osascript fails with `User canceled. (-128)`, zenity and kdialog exit 1. A dialog nobody answers stays open; the program's exit or closing the terminal cancels it, and several open at once are answered oldest first.
+
+Videos and the [headed window](headed) draw the dialog over the terminal, a macOS-style sheet for osascript and a GTK-style dialog for zenity and kdialog, and play the answer out: the chosen file's folder, the chosen rows, the button press. Screenshots and `pixels()` never show it, and `overlay: false` turns it off. CLI: `testingterm dialog`, `testingterm dialog choose <path...>`, `testingterm dialog cancel`.
+
+## Mouse
+
+Mouse positions are **pixels in screenshot space**: read a point off a screenshot and click it. Or address a cell with `{ col, row }`.
+
+```js
+await term.click({ x: 412, y: 230 });
+await term.click({ col: 10, row: 4 });
+await term.click({ col: 10, row: 4 }, { button: "right", modifiers: ["shift"] });
+await term.dblclick({ col: 3, row: 2 });
+await term.move({ x: 100, y: 50 });
+await term.drag({ col: 2, row: 5 }, { col: 30, row: 5 });
+await term.drag({ col: 2, row: 5 }, { col: 30, row: 5 }, { steps: 30, duration: 500 });
+await term.wheel(3);
+```
+
+Every mouse event reaches the program as its own write, the way a real terminal delivers them: a click's press and release go 5ms apart, and `click(point, { count: 2 })` or `dblclick` presses the second click 50ms after the first one's release, well inside any double-click interval, so a program that reacts to double clicks sees one. The gaps hold even when the engine is busy: input written late pushes the next click, wheel notch or mouse request back rather than letting it follow at once (a drag keeps its own schedule). `wheel(3)` sends three notches, 5ms apart; `scroll(lines)` moves the terminal's history at once. `click` resolves once the last release is sent.
+
+`drag` presses, makes `steps` even moves (default 5, up to 10000) and releases. By default the moves go 5ms apart; `duration` (ms, up to 10 minutes) spreads them evenly over that time instead, like a person dragging, which matters for apps that do work on each pointer event. A `duration` shorter than `steps` × 5ms sends the moves faster than the default. Each move is placed when it is sent, so a `{ col, row }` drag still ends on its cell when `setFontSize` changes the cell size partway through.
+
+A drag only runs while whoever asked for it is there. When the `testingterm drag` command is stopped (Ctrl-C) or the terminal is closed mid-drag, the moves not sent yet are dropped and the button is released where the pointer is, so the program is not left with it held. The same goes for any input a client queued and then left behind, such as `type --delay` or the clicks of a `count`: what was already sent stays sent (a click whose press went out gets its release), the rest is dropped, and input from other commands moves up and is sent right away.
+
+A point past the grid (in the margin, outside the window, or a cell that no longer exists after a zoom) goes to the nearest edge cell, like a real pointer that can't leave the window, and videos and the headed window draw the pointer there too, so they show where the input actually went.
+
+Programs only receive clicks when they turned on mouse reporting. `click` returns `{ sent }` so you can tell, and `screen().mouseTracking` says whether reporting is on. When it is off, `wheel` scrolls the terminal's own history (or sends arrow keys in full screen apps), like a real terminal.
+
+## Clicking on text
+
+`getByText` finds text on the screen and acts on it:
+
+```js
+await term.getByText("Save").click();
+await term.getByText(/deploy \w+/).hover();
+await term.getByText("Delete").nth(1).click();
+```
+
+Locators wait for the text to appear, and they're strict: if `"Save"` is on screen twice, `click()` fails and lists both places. Pick one with `.first()`, `.last()` or `.nth(i)`. Add `{ exact: true }` to match whole words only.
+
+`term.find(text)` returns every match right now with cell and pixel positions, without waiting.
+
+## Other input
+
+```js
+await term.resize(120, 40);
+await term.setFontSize(9);
+await term.signal("SIGINT");
+await term.focus(false);
+await term.setVisible(false);
+await term.scroll(-10);
+```
+
+`resize` sends the program `SIGWINCH`. `setFontSize` zooms like cmd+plus/minus: the window keeps its pixel size, the cells get smaller or bigger, and the grid is recomputed to fit, so the program gets `SIGWINCH` with new cols/rows and a new cell pixel size (`TIOCGWINSZ`, `CSI 14t`/`16t`). Pixel-drawing programs like kitty graphics apps take a different path for that than for a resize. It returns `{ cols, rows, cellWidth, cellHeight }`. `focus` reports focus changes to programs that asked for them. `setVisible` hides or shows the terminal, like switching to another tab and back: programs that turned on visibility reports (mode 2033) get `CSI ? 999 ; 2 n` when it is hidden and `CSI ? 999 ; 1 n` when it is shown again, and `CSI ? 998 n` queries answer with the current state. Nothing is sent when the state doesn't change. `launch({ visible: false })` starts hidden, so the report a program gets when it turns the mode on already says hidden. Hiding only changes the reports: rendering, screenshots, recordings and focus stay the same, so call `focus(false)` too to imitate a background tab. `scroll` moves the terminal's own view into history and only changes what screenshots show.

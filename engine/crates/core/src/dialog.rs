@@ -214,6 +214,8 @@ impl Dialog {
 pub struct Dialogs {
     pub list: VecDeque<Dialog>,
     opened: u64,
+    // File dialogs the stand-in refused (picker.rs), numbered with the open ones so waits see them in order.
+    refused: VecDeque<(u64, String)>,
 }
 
 impl Dialogs {
@@ -223,8 +225,26 @@ impl Dialogs {
         Ok(())
     }
 
-    pub fn waiting(&self) -> Option<&Dialog> {
-        self.list.iter().find(|d| d.answer.is_none())
+    pub fn refuse(&mut self, error: String) {
+        self.opened += 1;
+        self.refused.push_back((self.opened, error));
+    }
+
+    // The error of the oldest refused dialog when it is older than every dialog waiting for an answer, taken.
+    pub fn take_refusal(&mut self) -> Option<String> {
+        let waiting = self.list.iter().find(|d| d.answer.is_none()).map(|d| d.id);
+        match (waiting, self.refused.front()) {
+            (Some(waiting), Some((refused, _))) if waiting < *refused => None,
+            _ => self.refused.pop_front().map(|(_, error)| error),
+        }
+    }
+
+    // The oldest dialog waiting for an answer, or the error of an older refused one, which this takes.
+    pub fn next(&mut self) -> Option<Result<Value, String>> {
+        if let Some(error) = self.take_refusal() {
+            return Some(Err(error));
+        }
+        self.list.iter().find(|d| d.answer.is_none()).map(|d| Ok(d.json()))
     }
 
     // The one being answered is drawn, else the oldest.
