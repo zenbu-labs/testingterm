@@ -159,10 +159,15 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   [--reports]`.
 - File dialogs: like the clipboard, each terminal stands in for the system's
   open-file and choose-folder dialogs. A program that runs `osascript` with a
-  `choose file` / `choose folder` script, `zenity --file-selection` or
+  `choose file` / `choose folder` script (from `-e`, a script file or stdin,
+  inside any `tell` block, `activate` allowed), `zenity --file-selection` or
   `kdialog --getopenfilename` / `--getexistingdirectory` waits for the test
-  instead of opening a desktop window; every other osascript, zenity or
-  kdialog call goes to the real tool. `const dialog = await term.fileDialog()`
+  instead of opening a desktop window. A file dialog the stand-in can't
+  answer (save dialogs: `choose file name`, `zenity --save`, `kdialog
+  --getsavefilename`; unknown options; script constructs like `try`) never
+  reaches the desktop: it exits 1 with `testingterm: unsupported ...` naming
+  the part, and the next `fileDialog()` rejects with that message. Calls
+  without a file dialog go to the real tool. `const dialog = await term.fileDialog()`
   waits for one (`dialog.kind`, `types`, `multiple`, `prompt`, `folder`,
   `tool`), then `await dialog.choose("fixtures/Zork.ttf")` (an array when
   `multiple`) or `await dialog.cancel()`; the program gets exactly what the

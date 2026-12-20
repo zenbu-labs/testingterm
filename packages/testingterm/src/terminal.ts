@@ -598,7 +598,9 @@ export class Terminal {
    * Wait for the program to open a file dialog, or return the oldest one already open. The terminal stands in for the
    * system's open-file and choose-folder dialogs: `osascript` scripts that `choose file` or `choose folder`,
    * `zenity --file-selection` and `kdialog --getopenfilename` / `--getexistingdirectory` come here instead of the desktop,
-   * and anything else they run goes to the real tool. Videos and the headed window draw the dialog; screenshots and
+   * and calls without a file dialog go to the real tool. A file dialog the stand-in can't answer (a save dialog, an
+   * unknown option, a script it can't follow) fails the program's call instead, and rejects this with its
+   * `unsupported ...` message in its place in the order. Videos and the headed window draw the dialog; screenshots and
    * `pixels()` don't.
    *
    * ```js

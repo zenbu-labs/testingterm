@@ -48,11 +48,11 @@ See [kitty clipboard](capabilities#kitty-clipboard-osc-5522).
 
 Like the clipboard, each terminal stands in for the system's open-file and choose-folder dialogs, so a test can answer them and a video shows them. A program that runs one of these gets the terminal's dialog instead of a window on the desktop, and waits until the test answers it:
 
-- `osascript -e` with a script whose result is `choose file` or `choose folder` (with `with prompt`, `of type`, `default location`, `with multiple selections allowed`, `POSIX path of (...)`, `as text`, a `set` variable or a `tell application` block)
+- `osascript` with a script, from `-e`, a script file or standard input, whose result is `choose file` or `choose folder` (with `with prompt`, `of type`, `default location`, `with multiple selections allowed`, `POSIX path of (...)`, `as text`, `set` variables, and `tell` blocks and `activate` around it, whatever they target: `tell application (path to frontmost application as text)` works)
 - `zenity --file-selection` (with `--multiple`, `--separator`, `--directory`, `--file-filter`, `--filename`, `--title`)
 - `kdialog --getopenfilename` and `--getexistingdirectory` (with `--multiple`, `--separate-output`, a start folder and a filter)
 
-Every other `osascript`, `zenity` or `kdialog` call goes to the real tool, untouched. The three are on the program's PATH even where the real tool isn't installed (so a test on a CI machine without zenity can still drive its dialogs); there a call that isn't a file dialog fails with exit status 127, like a missing command. The stand-ins are first on the program's PATH; an app that runs `/usr/bin/osascript` by its full path can run `$TESTINGTERM_FILE_PICKER/osascript` instead.
+A file dialog the terminal can't answer never reaches the desktop either. Save dialogs (`choose file name`, `zenity --file-selection --save`, `kdialog --getsavefilename`), an option the stand-in doesn't know, or a script around the dialog it can't follow (a `try` block, say) make the tool exit 1 with an error naming the part, such as `testingterm: unsupported choose file script: try`, and the next `fileDialog()` rejects with the same message, in order with the dialogs that did open. Every `osascript`, `zenity` or `kdialog` call without a file dialog goes to the real tool, untouched. The three are on the program's PATH even where the real tool isn't installed (so a test on a CI machine without zenity can still drive its dialogs); there a call that isn't a file dialog fails with exit status 127, like a missing command. The stand-ins are first on the program's PATH; an app that runs `/usr/bin/osascript` by its full path can run `$TESTINGTERM_FILE_PICKER/osascript` instead.
 
 ```js
 await term.getByText("Add font…").click();
