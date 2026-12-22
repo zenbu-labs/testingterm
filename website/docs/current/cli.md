@@ -19,7 +19,7 @@ Every command can be piped into a reader that stops early, like `head` or `grep 
 
 | Command | Description |
 | --- | --- |
-| `new [options] [-- command]` | Start a terminal and print its id. Options include `--hidden` (start hidden, see `visibility`), `--capabilities`, `--term` and `--xtversion <reply>` (its answer to XTVERSION, `""` for none); see [capabilities](capabilities) |
+| `new [options] [-- command]` | Start a terminal and print its id. Options include `--hidden` (start hidden, see `visibility`), `--capabilities`, `--term`, `--xtversion <reply>` (its answer to XTVERSION, `""` for none) and `--write-size <bytes>` (bytes per write to the program, `0` for whole writes); see [capabilities](capabilities) |
 | `ls` | List running terminals with the engine's pid and the pid the program started with |
 | `close [--all]` | Close a terminal, finishing any video or profile |
 | `resume` | Close a terminal like a terminal quits and start the program's OSC 7577 resume command in a new one (`new --enable program-resume`) |

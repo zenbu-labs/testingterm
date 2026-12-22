@@ -861,6 +861,24 @@ test("kitty clipboard: replies, small or 5MB, reach a program that stops reading
   }
 });
 
+test("writeSize: the terminal writes to the program in Ghostty's 64-byte pieces, or all at once with 0", async () => {
+  const text = "x".repeat(256 * 1024);
+  const reads = {};
+  for (const writeSize of [undefined, 0]) {
+    const term = launch(["node", path.join(fixtures, "paste-reads.mjs")], { artifacts: out, capabilities: { writeSize } });
+    await term.waitForText("ready");
+    await term.paste(text);
+    const line = await term.waitForText(/pasted \d+ bytes in \d+ reads/, { timeout: 20000 });
+    const [, bytes, count] = /pasted (\d+) bytes in (\d+) reads/.exec(line).map(Number);
+    assert.equal(bytes, text.length + 12);
+    reads[writeSize ?? "default"] = count;
+    await term.close();
+  }
+  // Reads can merge pieces when the program falls behind, so compare counts rather than expect one read per piece.
+  assert.ok(reads.default > 4 * reads[0], `64-byte writes took ${reads.default} reads, whole writes ${reads[0]}`);
+  assert.throws(() => launch("true", { capabilities: { writeSize: -1 } }), /capabilities\.writeSize must be a whole number of bytes/);
+});
+
 test("XTVERSION answers like the imitated terminal, or as set", async () => {
   const zon = fs.readFileSync(path.join(import.meta.dirname, "..", "..", "..", "engine", "vendor", "libghostty-vt", "build.zig.zon"), "utf8");
   const version = /\.version = "([^"]+)"/.exec(zon)[1];

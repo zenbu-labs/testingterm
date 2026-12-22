@@ -105,6 +105,13 @@ export interface Capabilities {
   // fixme: placeholder copy
   /** Grapheme clustering (mode 2027), which decides how wide emoji and combined characters are. */
   graphemes?: boolean;
+  // fixme: placeholder copy
+  /**
+   * The most bytes the terminal writes to the program's pty in one write(), so a big paste or clipboard reply arrives
+   * in as many reads as it would there. 0 writes everything at once. Default: 64 in full (Ghostty's), 128 in xterm,
+   * 16384 in tmux, 0 in the other presets.
+   */
+  writeSize?: number;
 }
 
 export type CapabilitiesOption = CapabilityPreset | Capabilities;

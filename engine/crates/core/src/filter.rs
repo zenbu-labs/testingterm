@@ -11,6 +11,9 @@ pub enum Colors {
     None,
 }
 
+// Ghostty's pty writes go out in 64-byte pieces (`buf: [64]u8` in src/termio/Exec.zig).
+pub const GHOSTTY_WRITE_SIZE: usize = 64;
+
 // libghostty formats `ESC P > | reply ESC \` plus a NUL into a 288-byte buffer and sends nothing if it doesn't fit.
 pub const MAX_XTVERSION_BYTES: usize = 288 - 4 - 2 - 1;
 
@@ -35,6 +38,7 @@ pub struct Capabilities {
     pub hyperlinks: Option<bool>,
     pub title: Option<bool>,
     pub graphemes: Option<bool>,
+    pub write_size: Option<usize>,
 }
 
 impl Capabilities {
@@ -118,6 +122,10 @@ impl Capabilities {
 
     pub fn program_status(&self) -> bool {
         Self::on(self.program_status)
+    }
+
+    pub fn write_size(&self) -> usize {
+        self.write_size.unwrap_or(GHOSTTY_WRITE_SIZE)
     }
 
     pub fn program_resume(&self) -> bool {
