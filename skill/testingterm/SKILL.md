@@ -137,7 +137,11 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   `--disable mouse,kitty-keyboard`, `--colors 16`, `--term xterm`. XTVERSION
   answers like the preset's terminal (`ghostty <version>` by default); set it
   with `capabilities: { xtversion: "kitty(0.42.1)" }` or `--xtversion`, `""`
-  for no answer.
+  for no answer. Everything the terminal sends the program (keys, pastes,
+  clipboard and query replies) goes out in the real terminal's write size:
+  64-byte writes like Ghostty in `full`, so a big paste takes as many reads (and
+  about as long) as there; `capabilities: { writeSize: 0 }` (`new --write-size
+  0`) writes each one whole.
 - Clipboard: each terminal has its own in-memory clipboard of MIME types, never
   the system one. `term.setClipboard("text")` or `term.setClipboard({
   "image/png": png, "text/plain": "shot.png" })` fills it; `term.paste()` with no

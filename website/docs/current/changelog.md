@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.49
+
+- The terminal now writes to the program the way the terminal it imitates does. Ghostty sends everything, typed keys, pastes, OSC 52 and OSC 5522 clipboard replies, answers to queries and mouse reports, in 64-byte writes, so `full` does too: a 2.6 MB kitty clipboard reply reaches a program in about 41,000 reads instead of 2,600, the same as in Ghostty, and a program that does work per read is as slow in a test as it is for users. Big pastes and clipboard replies take longer than before for the same reason (a 2.6 MB reply about 0.2 s instead of 0.13 s on a Mac mini; a test that waits for a 5 MB reply needs about a second). A bracketed paste's start and end markers are now their own writes, apart from the text, as Ghostty sends them. (#105)
+- New `writeSize` capability: the most bytes per write() to the program. `64` in `full`, `128` in `xterm` (xterm's own limit), `16384` in `tmux` (libevent's), and `0`, whole writes as before, in `apple-terminal`, `basic` and `dumb`. `capabilities: { writeSize: 0 }` or `testingterm new --write-size 0` brings back the old behavior.
+
 ## 0.0.48
 
 - An osascript file dialog wrapped in a `tell` block whatever it targets now comes to the test: `tell application (path to frontmost application as text)`, `tell (path to frontmost application)`, `tell application id "..."`, `tell app ...`, and the one-line `tell ... to ...` form, with `activate` before the dialog. Scripts read from a script file (also a compiled one) or standard input are answered too, not only `-e`. (#103)

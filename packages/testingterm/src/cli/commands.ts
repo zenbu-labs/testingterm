@@ -99,6 +99,8 @@ export function capabilitiesFrom(args: Args) {
   if (term) spec.term = term;
   const xtversion = args.value("--xtversion");
   if (xtversion !== undefined) spec.xtversion = xtversion;
+  const writeSize = args.number("--write-size");
+  if (writeSize !== undefined) spec.writeSize = writeSize;
   return resolveCapabilities(spec as Capabilities);
 }
 

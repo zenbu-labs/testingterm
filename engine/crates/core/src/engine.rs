@@ -968,18 +968,19 @@ impl Engine {
         self.answer(pending, result, now);
     }
 
-    fn encode_input(&mut self, input: Input) -> Result<(Vec<u8>, Option<Value>), String> {
+    // Each Vec is one write to the pty, as the real terminal queues them (a bracketed paste is its start marker, the text and its end marker).
+    fn encode_input(&mut self, input: Input) -> Result<(Vec<Vec<u8>>, Option<Value>), String> {
         match input {
             Input::None => Ok((Vec::new(), None)),
-            Input::Text(text) => Ok((self.encode_text(&text)?, None)),
-            Input::Key(key) => Ok((input::encode(&self.terminal, &mut self.keys, &key)?, None)),
+            Input::Text(text) => Ok((vec![self.encode_text(&text)?], None)),
+            Input::Key(key) => Ok((vec![input::encode(&self.terminal, &mut self.keys, &key)?], None)),
             Input::Paste(text) => {
                 let (bytes, bracketed) = self.encode_paste(&text);
                 Ok((bytes, Some(json!({ "bracketed": bracketed }))))
             }
             Input::PasteClipboard => {
                 if let Some(event) = self.terminal.paste_event().map_err(|e| e.to_string())? {
-                    return Ok((event, Some(json!({ "bracketed": false, "event": true }))));
+                    return Ok((vec![event], Some(json!({ "bracketed": false, "event": true }))));
                 }
                 let text = self.terminal.clipboard().map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
                 let (bytes, bracketed) = if text.is_empty() { (Vec::new(), false) } else { self.encode_paste(&text) };
@@ -988,7 +989,7 @@ impl Engine {
             Input::Mouse(request, along) => {
                 let (bytes, value) = self.perform_mouse(&request, along.as_ref())?;
                 self.progress.sent = Some(self.progress.sent.unwrap_or(false) || !bytes.is_empty());
-                Ok((bytes, Some(value)))
+                Ok((vec![bytes], Some(value)))
             }
         }
     }
@@ -1031,13 +1032,15 @@ impl Engine {
                 self.input_ready = self.input_ready.max(now + KEY_GAP);
             }
             match self.encode_input(queued.input) {
-                Ok((bytes, value)) => {
-                    self.pty.write(&bytes);
+                Ok((writes, value)) => {
+                    for bytes in &writes {
+                        self.pty.write(bytes);
+                    }
                     self.progress.written = true;
                     if value.is_some() {
                         self.progress.value = value;
                     }
-                    if bytes == b"\x1b" {
+                    if writes == [b"\x1b"] {
                         self.after_escape(now);
                     }
                 }
@@ -1167,14 +1170,14 @@ impl Engine {
         Ok((chunks, json!({})))
     }
 
-    fn encode_paste(&self, text: &str) -> (Vec<u8>, bool) {
+    fn encode_paste(&self, text: &str) -> (Vec<Vec<u8>>, bool) {
         let bracketed = self.terminal.mode_get(2004).unwrap_or(false);
-        let bytes = if bracketed {
-            [b"\x1b[200~".as_slice(), text.replace("\x1b[201~", "").as_bytes(), b"\x1b[201~"].concat()
+        let writes = if bracketed {
+            vec![b"\x1b[200~".to_vec(), text.replace("\x1b[201~", "").into_bytes(), b"\x1b[201~".to_vec()]
         } else {
-            text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+            vec![text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()]
         };
-        (bytes, bracketed)
+        (writes, bracketed)
     }
 
     fn paste(&mut self, request: &Value) -> Result<(Vec<Chunk>, Value), String> {
@@ -3100,11 +3103,12 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct Sent(Arc<std::sync::Mutex<Vec<u8>>>);
+    struct Sent(Arc<std::sync::Mutex<Vec<u8>>>, Arc<std::sync::Mutex<Vec<usize>>>);
 
     impl Write for Sent {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(bytes);
+            self.1.lock().unwrap().push(bytes.len());
             Ok(bytes.len())
         }
 
@@ -3450,6 +3454,26 @@ mod tests {
         engine.request(7, r#"{"id":1,"op":"drag","from":{"x":1,"y":0,"unit":"cell"},"to":{"x":4,"y":0,"unit":"cell"},"steps":6}"#);
         engine.tick(Instant::now() + Duration::from_millis(100));
         assert_eq!(sent.take(), "\x1b[<0;2;1M\x1b[<32;3;1M\x1b[<32;3;1M\x1b[<32;4;1M\x1b[<32;4;1M\x1b[<32;5;1M\x1b[<32;5;1M\x1b[<0;5;1m");
+    }
+
+    #[test]
+    fn everything_sent_to_the_program_goes_out_in_the_write_size_pieces() {
+        for (write_size, expected) in [(None, vec![6, 64, 64, 64, 8, 6, 4]), (Some(0), vec![6, 200, 6, 4]), (Some(100), vec![6, 100, 100, 6, 4])] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::mem::forget(rx);
+            let mut config = Config { command: vec!["/bin/sleep".into(), "30".into()], cols: 20, rows: 3, ..Config::default() };
+            config.capabilities.write_size = write_size;
+            let mut engine = Engine::new(config, Sender::new(tx, Arc::new(|| {}))).unwrap();
+            let sent = Sent::to_program(&engine);
+            output(&mut engine, "\x1b[?2004h");
+            engine.request(7, &json!({ "id": 1, "op": "paste", "text": "x".repeat(200) }).to_string());
+            while let Some(at) = engine.inputs.front().map(|q| q.at) {
+                engine.tick(at.max(Instant::now()));
+            }
+            output(&mut engine, "\x1b[5n");
+            assert_eq!(sent.take(), format!("\x1b[200~{}\x1b[201~\x1b[0n", "x".repeat(200)), "{write_size:?}");
+            assert_eq!(*sent.1.lock().unwrap(), expected, "{write_size:?}");
+        }
     }
 
     #[test]

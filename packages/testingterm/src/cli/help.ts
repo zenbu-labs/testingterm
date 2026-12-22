@@ -91,6 +91,10 @@ Options:
   --xtversion <reply>   The terminal's answer to XTVERSION (CSI > q), like
                         "kitty(0.42.1)"; "" for no answer (default: what the
                         preset's terminal answers, ghostty <version> for full)
+  --write-size <bytes>  The most bytes written to the program in one write(),
+                        so big pastes arrive in as many reads as in the real
+                        terminal; 0 writes everything at once (default: 64
+                        like Ghostty in full, 128 xterm, 16384 tmux, else 0)
   --json                Print the terminal's details as JSON
 
 Examples:
@@ -100,6 +104,7 @@ Examples:
   testingterm new --capabilities apple-terminal -- ./my-tui
   testingterm new --disable mouse,kitty-keyboard --colors 16 -- ./my-tui
   testingterm new --xtversion "kitty(0.42.1)" -- ./my-tui
+  testingterm new --write-size 0 -- ./my-tui
 `,
   },
   ls: {

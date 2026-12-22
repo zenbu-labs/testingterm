@@ -22,40 +22,58 @@ struct Queue {
 
 // Writes what the pty takes at once without blocking; a writer thread writes the rest (a clipboard reply can be
 // megabytes), so a program that reads its input slowly never stalls the engine. Bytes keep their order either way.
+// Each write is cut into `piece`-byte write() calls, like the real terminal's (Ghostty writes 64 bytes at a time), so
+// a program reads big input in as many small reads as it would there; 0 writes each one whole.
 #[derive(Clone)]
 pub struct Writer {
     pub sink: SharedWriter,
     // The pty's fd for the non-blocking first attempt, or -1 to write everything to `sink` (tests capture it).
     fd: Arc<AtomicI32>,
+    piece: usize,
     queue: Arc<(Mutex<Queue>, Condvar)>,
 }
 
+fn pieces(bytes: &[u8], piece: usize) -> std::slice::Chunks<'_, u8> {
+    bytes.chunks(if piece == 0 { bytes.len().max(1) } else { piece })
+}
+
 // The fd is shared with the pty reader, which only reads after poll says it can, so O_NONBLOCK is set just for this call.
-fn write_nonblocking(fd: i32, bytes: &[u8]) -> usize {
+// The pty took part of a piece: the rest of it is its own write, as the real terminal retries it.
+fn rest_of_piece(done: usize, piece: usize) -> usize {
+    if piece == 0 { 0 } else { (piece - done % piece) % piece }
+}
+
+fn write_nonblocking(fd: i32, bytes: &[u8], piece: usize) -> usize {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return 0;
     }
     let mut done = 0;
-    while done < bytes.len() {
-        let n = unsafe { libc::write(fd, bytes[done..].as_ptr().cast(), bytes.len() - done) };
-        if n > 0 {
-            done += n as usize;
-        } else if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-            continue;
-        } else {
-            break;
+    'pieces: for piece in pieces(bytes, piece) {
+        let mut written = 0;
+        while written < piece.len() {
+            let n = unsafe { libc::write(fd, piece[written..].as_ptr().cast(), piece.len() - written) };
+            if n > 0 {
+                written += n as usize;
+            } else if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            } else {
+                done += written;
+                break 'pieces;
+            }
         }
+        done += written;
     }
     unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
     done
 }
 
 impl Writer {
-    pub fn new(sink: Box<dyn Write + Send>, fd: Option<i32>) -> Writer {
+    pub fn new(sink: Box<dyn Write + Send>, fd: Option<i32>, piece: usize) -> Writer {
         Writer {
             sink: Arc::new(Mutex::new(sink)),
             fd: Arc::new(AtomicI32::new(fd.unwrap_or(-1))),
+            piece,
             queue: Arc::new((Mutex::new(Queue::default()), Condvar::new())),
         }
     }
@@ -77,14 +95,19 @@ impl Writer {
             let fd = self.fd.load(Ordering::Relaxed);
             if fd < 0 {
                 if let Ok(mut sink) = self.sink.lock() {
-                    let _ = sink.write_all(bytes);
-                    let _ = sink.flush();
+                    let _ = self.write_pieces(&mut **sink, bytes);
                 }
                 return;
             }
-            rest = &bytes[write_nonblocking(fd, bytes)..];
+            let done = write_nonblocking(fd, bytes, self.piece);
+            rest = &bytes[done..];
             if rest.is_empty() {
                 return;
+            }
+            let cut = rest_of_piece(done, self.piece);
+            if cut > 0 && cut < rest.len() {
+                queue.chunks.push_back(rest[..cut].to_vec());
+                rest = &rest[cut..];
             }
         }
         queue.chunks.push_back(rest.to_vec());
@@ -120,7 +143,7 @@ impl Writer {
                 queue.chunks.pop_front().unwrap()
             };
             let failed = match self.sink.lock() {
-                Ok(mut sink) => sink.write_all(&chunk).and_then(|_| sink.flush()).is_err(),
+                Ok(mut sink) => self.write_pieces(&mut **sink, &chunk).is_err(),
                 Err(_) => true,
             };
             // The pty is gone (the program exited): nothing queued can reach it.
@@ -130,6 +153,13 @@ impl Writer {
                 }
             }
         }
+    }
+
+    fn write_pieces(&self, sink: &mut dyn Write, bytes: &[u8]) -> std::io::Result<()> {
+        for piece in pieces(bytes, self.piece) {
+            sink.write_all(piece)?;
+        }
+        sink.flush()
     }
 }
 
@@ -352,7 +382,7 @@ impl Pty {
             })
             .map_err(|e| e.to_string())?;
 
-        Ok(Pty { master: pair.master, writer: Writer::new(writer, Some(master_fd)), killer, pid, program })
+        Ok(Pty { master: pair.master, writer: Writer::new(writer, Some(master_fd), config.capabilities.write_size()), killer, pid, program })
     }
 
     pub fn write(&self, bytes: &[u8]) {
@@ -402,4 +432,46 @@ impl Pty {
 
 fn default_shell() -> String {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::FromRawFd;
+
+    #[test]
+    fn a_write_bigger_than_the_pty_takes_keeps_its_bytes_and_order_in_pieces() {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let mut read = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let sink = unsafe { std::fs::File::from_raw_fd(fds[1]) };
+        let writer = Writer::new(Box::new(sink), Some(fds[1]), 64);
+        let first: Vec<u8> = (0..1_000_037u32).map(|i| (i % 251) as u8).collect();
+        writer.write(&first);
+        writer.write(b"after");
+        let mut got = vec![0; first.len() + 5];
+        read.read_exact(&mut got).unwrap();
+        assert!(got[..first.len()] == first[..]);
+        assert_eq!(&got[first.len()..], b"after");
+    }
+
+    #[test]
+    fn writes_are_cut_into_pieces_and_a_piece_the_pty_took_part_of_is_finished_on_its_own() {
+        #[derive(Clone, Default)]
+        struct Sizes(Arc<Mutex<Vec<usize>>>);
+        impl Write for Sizes {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().push(bytes.len());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sizes = Sizes::default();
+        let writer = Writer::new(Box::new(sizes.clone()), None, 64);
+        writer.write(&[b'x'; 150]);
+        assert_eq!(*sizes.0.lock().unwrap(), vec![64, 64, 22]);
+        assert_eq!((rest_of_piece(100, 64), rest_of_piece(128, 64), rest_of_piece(0, 64), rest_of_piece(100, 0)), (28, 0, 0, 0));
+    }
 }

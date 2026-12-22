@@ -21,6 +21,7 @@ A disabled feature behaves like a terminal that doesn't have it:
 - Lower color depths are approximated the way real terminals do it: truecolor becomes the nearest of 256, or of the 16 ANSI colors, or no color at all.
 - `TERM` and `COLORTERM` match: `COLORTERM=truecolor` only with truecolor, and `TERM` defaults to `xterm-256color`, `xterm` or `dumb` depending on colors.
 - XTVERSION (`CSI > q`), the query programs use to ask which terminal they run in, gets the answer the imitated terminal gives, or no answer from terminals that don't implement it.
+- Everything the terminal sends the program, typed keys, pastes, clipboard replies and answers to queries, goes to the pty in the imitated terminal's write size. Ghostty writes 64 bytes at a time, so in `full` a 2.6 MB clipboard reply reaches a program in about 41,000 reads, as it does in Ghostty, and code that does work per read is as slow as it is there. See [`writeSize`](#write-size).
 
 ## Presets
 
@@ -57,6 +58,20 @@ Presets are approximations of those terminals, good for catching programs that a
 | `hyperlinks` | `true` | OSC 8 links |
 | `title` | `true` | Setting the window title |
 | `graphemes` | `true` | Grapheme clustering (mode 2027), which decides emoji widths |
+| `writeSize` | `64` in `full` | The most bytes the terminal writes to the program in one write(). `0` writes everything at once. See [write size](#write-size) |
+
+## Write size
+
+A real terminal doesn't hand the pty a paste or a clipboard reply in one write. Ghostty copies what it sends into 64-byte buffers and makes one write() of each, so a program reading a big paste wakes up once per 64 bytes. testingterm does the same, from the same place every byte to the program goes through, so a program that is slow with many small reads is slow in tests too.
+
+| Preset | `writeSize` | From |
+| --- | --- | --- |
+| `full` | `64` | Ghostty's `queueWrite` (`src/termio/Exec.zig`, 1.3 and 1.4) |
+| `xterm` | `128` | xterm's `v_write` (`MAX_PTY_WRITE`, xterm 414) |
+| `tmux` | `16384` | tmux's pane writes through libevent, at most 16 KB per write |
+| `apple-terminal`, `basic`, `dumb` | `0` | Not known, so each write goes out whole |
+
+Order is kept, and the terminal never waits for a program that stops reading: what the pty doesn't take at once is written on a background thread. testingterm only matches the size of the writes, not how long the real terminal takes between them: Ghostty spends about 20µs per write in its event loop on a Mac mini, so a 2.6 MB reply that a fast reader gets in about 0.2 s under testingterm took 0.85 to 1.2 s in Ghostty. `writeSize: 0` (or `--write-size 0`) brings back whole writes, which the macOS pty hands to a reader about 1 KB at a time.
 
 ## Kitty clipboard (OSC 5522)
 
@@ -73,7 +88,7 @@ const copied = await term.clipboardData(); // { "image/png": Uint8Array, ... } a
 - A request for just the list of types is always answered. A data read with the paste event's one-time password (and a name) is answered once. Any other read that asks for data (even with the list) is answered with `clipboardRead: true` and refused with `EPERM` without it, as kitty refuses the whole request, so a test can cover both "the user allowed it" and "the user said no".
 - Writes replace the whole clipboard and are answered `DONE`, or `EPERM` with `clipboard: false`. The primary selection (`loc=primary`) gets `ENOSYS`.
 - `term.paste(text)` always pastes the text (bracketed when mode 2004 is on), like kitty and Ghostty do for text that doesn't come from the clipboard. `screen().pasteEvents` says whether mode 5522 is on.
-- Replies of at most 4096 bytes per packet stream without holding up the terminal: a 5 MB image reaches a program in about half a second on a Mac, as fast as the pty carries it, and reads, screenshots and input keep working while a program that stops reading has a reply waiting.
+- Replies of at most 4096 bytes per packet stream without holding up the terminal, in 64-byte writes like Ghostty's (see [write size](#write-size)): a 5 MB image reaches a program in under a second on a Mac, and reads, screenshots and input keep working while a program that stops reading has a reply waiting.
 
 CLI: `testingterm clipboard --mime image/png --file shot.png`, `testingterm paste`, `testingterm clipboard --mime image/png --out copied.png`, `testingterm clipboard --list`.
 
@@ -121,4 +136,4 @@ $ testingterm new --disable mouse,kitty-keyboard --colors 16 -- ./my-tui
 $ testingterm run tests/*.mjs --capabilities basic
 ```
 
-`--enable` turns features back on after a preset, `--enable clipboard-read` answers clipboard reads, `--disable kitty-clipboard` turns off OSC 5522 (`--enable kitty-clipboard` turns it on in other presets), `--enable program-resume` turns on OSC 7577 (`testingterm resume-record` and `testingterm resume`), and `--disable program-status` leaves the OSC 7501 support query unanswered; `--term` sets `TERM`, and `--xtversion <reply>` sets the XTVERSION answer (`--xtversion ""` for none). `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.
+`--enable` turns features back on after a preset, `--enable clipboard-read` answers clipboard reads, `--disable kitty-clipboard` turns off OSC 5522 (`--enable kitty-clipboard` turns it on in other presets), `--enable program-resume` turns on OSC 7577 (`testingterm resume-record` and `testingterm resume`), and `--disable program-status` leaves the OSC 7501 support query unanswered; `--term` sets `TERM`, `--xtversion <reply>` sets the XTVERSION answer (`--xtversion ""` for none), and `--write-size <bytes>` sets the write size (`--write-size 0` for whole writes). `TESTINGTERM_CAPABILITIES` sets a default preset for every terminal.
