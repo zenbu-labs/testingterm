@@ -93,6 +93,33 @@ test("types into a program and handles ctrl+c", async () => {
   await term.close();
 });
 
+test("compose: drawn at the cursor and never in text(), keys during it send nothing, type() commits, compose(\"\") ends it", async () => {
+  const term = launch(["node", path.join(fixtures, "prompt.mjs")], { artifacts: out, cols: 40, rows: 8 });
+  await expect(term).toHaveText("Enter sends");
+  await term.type("hi ");
+  await expect(term).toHaveText("> hi");
+  const plain = await term.pixels();
+  await term.compose("にほんご");
+  let screen = await term.screen();
+  assert.deepEqual(screen.composition, { col: 5, row: 1, text: "にほんご", width: 8 });
+  assert.equal(screen.text, "Enter sends the message\n> hi");
+  assert.equal(await term.getByText("にほんご").count(), 0);
+  assert.ok(!Buffer.from((await term.pixels()).rgba).equals(Buffer.from(plain.rgba)), "the composition is drawn");
+  await term.press("Enter");
+  await term.type("日本語");
+  await term.press("Enter");
+  await expect(term).toHaveText("sent: hi 日本語");
+  assert.doesNotMatch(await term.text(), /sent: hi\n/, "Enter during the composition sent nothing");
+  assert.equal((await term.screen()).composition, null, "type() committed");
+  await term.compose("か");
+  assert.deepEqual((await term.screen()).composition, { col: 2, row: 3, text: "か", width: 2 }, "it follows the cursor");
+  await term.compose("");
+  await term.type("x\n");
+  await expect(term).toHaveText("sent: x");
+  assert.doesNotMatch(await term.text(), /か/);
+  await term.close();
+});
+
 test("resizes and the program sees it", async () => {
   const term = launch(["sh", "-c", "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done"], { artifacts: out, cols: 80, rows: 24 });
   await expect(term).toHaveText("24 80");

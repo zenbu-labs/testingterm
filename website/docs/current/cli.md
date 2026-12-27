@@ -45,6 +45,7 @@ Every command can be piped into a reader that stops early, like `head` or `grep 
 | `type <text> [--delay ms]` | Type text; `\n` presses Enter; `--delay` goes between characters, not after the last |
 | `press <keys...> [--count n]` | Press keys |
 | `paste [text]` | Paste text. Without text, press the paste shortcut: a kitty paste event when the program turned on mode 5522, else the clipboard's text |
+| `compose <text>`, `compose --end` | Show an input method's uncommitted text at the cursor (the program gets nothing; `press` sends nothing while it lasts, `type` commits); `--end` ends it |
 | `click <x> <y>`, `click --cell <col> <row>`, `click --text <text>` | Click; `--right`, `--middle`, `--double`, `--nth` |
 | `move`, `drag`, `wheel` | Mouse movement; `drag --steps <n> --duration <ms>` spreads the moves evenly over that time (5ms apart without it); Ctrl-C stops it and releases the button |
 | `resize <cols> <rows>` | Resize |

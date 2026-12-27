@@ -471,6 +471,18 @@ export class Terminal {
     else await this.act("paste", { text }, `paste ${text.length} chars`);
   }
 
+  // fixme: placeholder copy
+  /**
+   * Stand in for an input method (Japanese, Chinese, Korean, dead keys) composing text: the terminal draws `text`
+   * underlined at the cursor and the program receives nothing. Call it again to replace the text; `""` ends the
+   * composition without sending anything. While it lasts, {@link press} sends what Ghostty sends for keys an input method
+   * holds (nothing, except plain modifiers in kitty's report-all mode), and {@link type} commits: it ends the
+   * composition and sends its text. A real input method usually commits on Enter, which a test does with `type()`.
+   */
+  async compose(text: string): Promise<void> {
+    await this.act("compose", { text }, text ? `compose ${JSON.stringify(text)}` : "end composition");
+  }
+
   private point(point: Point): Record<string, unknown> {
     return "col" in point ? { x: point.col, y: point.row, unit: "cell" } : { x: point.x, y: point.y };
   }

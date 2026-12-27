@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::config::Rgb;
 use crate::font::{Fonts, Metrics};
-use crate::screen::{CursorShape, Screen};
+use crate::screen::{Composition, CursorShape, Screen};
 
 #[derive(Clone)]
 pub struct Image {
@@ -377,19 +377,25 @@ impl Painter {
             }
             (fg, bg)
         };
+        // Like Ghostty, the composition's cells are left out entirely (background, text and decorations) and drawn on their own.
+        let composition = screen.composition.as_ref().filter(|c| !c.cells.is_empty());
+        let composed = |col: u16, row: u16| composition.is_some_and(|c| c.covers(col, row));
         for row in 0..screen.rows {
             for col in 0..screen.cols {
                 let cell = screen.cell(col, row);
                 if let (_, Some(bg)) = colors(cell) {
-                    let w = if cell.wide { 2 * cw } else { cw };
-                    frame.fill(pad + col as i32 * cw, pad + row as i32 * ch, w, ch, bg, 1.0);
+                    for half in 0..if cell.wide { 2 } else { 1 } {
+                        if !composed(col + half, row) {
+                            frame.fill(pad + (col + half) as i32 * cw, pad + row as i32 * ch, cw, ch, bg, 1.0);
+                        }
+                    }
                 }
             }
         }
         for image in layer(BELOW_BG, 0) {
             frame.image(image);
         }
-        let cursor = screen.cursor.filter(|c| c.visible && show_cursor);
+        let cursor = screen.cursor.filter(|c| c.visible && show_cursor && composition.is_none());
         let block = cursor.filter(|c| c.shape == CursorShape::Block);
         if let Some(c) = block {
             frame.fill(pad + c.col as i32 * cw, pad + c.row as i32 * ch, cw, ch, screen.cursor_color, 1.0);
@@ -398,7 +404,7 @@ impl Painter {
         for row in 0..screen.rows {
             for col in 0..screen.cols {
                 let cell = screen.cell(col, row);
-                if cell.spacer {
+                if cell.spacer || composed(col, row) {
                     continue;
                 }
                 let (mut fg, bg) = colors(cell);
@@ -407,7 +413,7 @@ impl Painter {
                 }
                 let x = pad + col as i32 * cw;
                 let y = pad + row as i32 * ch;
-                let w = if cell.wide { 2 * cw } else { cw };
+                let w = if cell.wide && !composed(col + 1, row) { 2 * cw } else { cw };
                 if !cell.invisible {
                     if let Some(c) = cell.text.chars().next().filter(|c| *c != ' ' && !(*c == KITTY_PLACEHOLDER && self.blank_kitty_placeholders)) {
                         let single = cell.text.chars().nth(1).is_none();
@@ -463,6 +469,9 @@ impl Painter {
                 }
             }
         }
+        if let Some(composition) = composition {
+            self.composition(&mut frame, composition, screen, thickness);
+        }
         if let Some(c) = cursor {
             let (x, y) = (pad + c.col as i32 * cw, pad + c.row as i32 * ch);
             let t = (2 * thickness).max(2);
@@ -485,6 +494,29 @@ impl Painter {
             self.overlay(&mut frame, overlay);
         }
         frame
+    }
+
+    // Ghostty's addPreeditCell: regular glyphs in the default foreground, each cell underlined.
+    fn composition(&mut self, frame: &mut Frame, composition: &Composition, screen: &Screen, thickness: i32) {
+        let pad = self.padding as i32;
+        let m = self.metrics();
+        let (cw, ch) = (m.width as i32, m.height as i32);
+        let fg = screen.foreground;
+        let y = pad + composition.row as i32 * ch;
+        let mut col = composition.col;
+        for &(c, wide) in &composition.cells {
+            let x = pad + col as i32 * cw;
+            if !box_drawing(frame, c, x, y, cw, ch, fg) {
+                let glyph = self.fonts().glyph(&c.to_string(), 0, wide);
+                match &glyph.color {
+                    Some(rgba) => frame.rgba(x + glyph.left, y + glyph.top, glyph.width, glyph.height, rgba),
+                    None => frame.mask(x + glyph.left, y + glyph.top, glyph.width, glyph.height, &glyph.coverage, fg),
+                }
+            }
+            let underlined = if wide && col + 1 < screen.cols { 2 } else { 1 };
+            frame.fill(x, y + m.baseline as i32 + thickness, underlined * cw, thickness, fg, 1.0);
+            col += if wide { 2 } else { 1 };
+        }
     }
 
     fn overlay(&mut self, frame: &mut Frame, overlay: &Overlay) {

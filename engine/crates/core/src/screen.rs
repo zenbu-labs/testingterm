@@ -58,6 +58,63 @@ pub struct Cursor {
     pub shape: CursorShape,
 }
 
+// Uncommitted input-method text, drawn at the cursor like Ghostty's preedit but never part of the cells.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Composition {
+    pub text: String,
+    pub col: u16,
+    pub row: u16,
+    pub width: u16,
+    pub cells: Vec<(char, bool)>,
+}
+
+impl Composition {
+    // Ghostty's Preedit.range: text running past the right edge shifts left, and text wider than the row keeps its end.
+    pub fn place(text: &str, codepoints: &[(char, bool)], cursor: Cursor, cols: u16) -> Composition {
+        let max = cols.saturating_sub(1);
+        let start = cursor.col.min(max);
+        let room = max - start + 1;
+        let mut width = 0u16;
+        let mut offset = 0;
+        for (i, (_, wide)) in codepoints.iter().enumerate().rev() {
+            width += if *wide { 2 } else { 1 };
+            if width > room {
+                offset = i;
+                break;
+            }
+        }
+        let end = if width > 0 { start + width - 1 } else { start };
+        let shift = end.saturating_sub(max);
+        let (col, end) = (start.saturating_sub(shift), end.saturating_sub(shift));
+        let mut cells = Vec::new();
+        let mut x = col;
+        for &(c, wide) in &codepoints[offset..] {
+            if x > max {
+                break;
+            }
+            cells.push((c, wide));
+            x += if wide { 2 } else { 1 };
+        }
+        let width = if cells.is_empty() { 0 } else { end.min(max) - col + 1 };
+        let text = if cells.len() == codepoints.len() { text.to_string() } else { cells.iter().map(|(c, _)| c).collect() };
+        Composition { text, col, row: cursor.row, width, cells }
+    }
+
+    pub fn covers(&self, col: u16, row: u16) -> bool {
+        row == self.row && col >= self.col && col < self.col + self.width
+    }
+}
+
+// Ghostty's preeditCallback: each codepoint takes its own width, and zero-width ones are dropped.
+pub fn composition_cells(text: &str) -> Vec<(char, bool)> {
+    text.chars()
+        .filter_map(|c| match ghostty_vt::unicode_codepoint_width(c as u32) {
+            0 => None,
+            width => Some((c, width >= 2)),
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Hash)]
 pub struct Screen {
     pub cols: u16,
@@ -68,6 +125,7 @@ pub struct Screen {
     pub foreground: Rgb,
     pub cursor_color: Rgb,
     pub cursor_text: Option<Rgb>,
+    pub composition: Option<Composition>,
 }
 
 impl Screen {
@@ -246,6 +304,28 @@ impl Reader {
             foreground,
             cursor_color: cursor_color.unwrap_or(foreground),
             cursor_text: None,
+            composition: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(text: &str, col: u16, cols: u16) -> (u16, u16, String) {
+        let cursor = Cursor { col, row: 0, visible: true, shape: CursorShape::Block };
+        let c = Composition::place(text, &composition_cells(text), cursor, cols);
+        (c.col, c.width, c.text)
+    }
+
+    // Ghostty's "preedit range covers exact cell width" and "preedit range shifts left at right edge" tests.
+    #[test]
+    fn placement_matches_ghosttys_preedit_range() {
+        assert_eq!(place("a", 2, 10), (2, 1, "a".into()));
+        assert_eq!(place("가", 2, 10), (2, 2, "가".into()));
+        assert_eq!(place("가", 9, 10), (8, 2, "가".into()));
+        assert_eq!(place("abcdefghijk", 0, 10), (0, 10, "abcdefghij".into()), "the codepoint that falls off the grid is not reported");
+        assert_eq!(place("e\u{301}", 0, 10), (0, 1, "e\u{301}".into()), "a zero-width codepoint is not drawn but stays in the text");
     }
 }

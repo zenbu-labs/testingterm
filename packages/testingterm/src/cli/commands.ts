@@ -252,6 +252,9 @@ function header(screen: Reply): string {
   const parts: string[] = [];
   const cursor = screen.cursor as { col: number; row: number; visible: boolean } | null;
   parts.push(cursor ? `cursor ${cursor.col},${cursor.row}${cursor.visible ? "" : " (hidden)"}` : "cursor off screen");
+  const composition = screen.composition as { text: string; col: number; row: number } | null;
+  // fixme: placeholder copy
+  if (composition) parts.push(`composing ${JSON.stringify(composition.text)} at ${composition.col},${composition.row}`);
   parts.push(`${screen.cols}x${screen.rows}`);
   if (screen.title) parts.push(`title ${JSON.stringify(screen.title)}`);
   if (screen.altScreen) parts.push("alt screen");
@@ -524,6 +527,15 @@ async function pressCommand(args: Args): Promise<number> {
 async function pasteCommand(args: Args): Promise<number> {
   const values = args.positional();
   await call(args, "paste", values.length ? { text: unescape(values.join(" ")) } : {});
+  return 0;
+}
+
+async function composeCommand(args: Args): Promise<number> {
+  const end = args.flag("--end");
+  const text = args.positional().join(" ");
+  // fixme: placeholder copy
+  if (end === Boolean(text)) throw new UsageError("needs the text to compose, or --end to end the composition");
+  await call(args, "compose", { text: end ? "" : unescape(text) });
   return 0;
 }
 
@@ -913,6 +925,7 @@ export const COMMANDS: Record<string, Handler> = {
   type: typeCommand,
   press: pressCommand,
   paste: pasteCommand,
+  compose: composeCommand,
   click: clickCommand,
   move: moveCommand,
   drag: dragCommand,
