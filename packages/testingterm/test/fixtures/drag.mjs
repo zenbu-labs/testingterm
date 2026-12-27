@@ -5,6 +5,7 @@ let start = 0;
 let last = 0;
 let from = "";
 let pressedAt = 0;
+let pasting = "";
 const gaps = [];
 const arrived = [];
 const pressed = (x, y) => {
@@ -35,8 +36,13 @@ process.stdin.on("data", (data) => {
       process.stdout.write(`\x1b[2;1H\x1b[Jmoves ${gaps.length} took ${Math.round(now - start)} from ${from} to ${x},${y} gaps ${gaps.join(",")}\r\n\x1b[6;1Harrived ${pressedAt} ${arrived.join(",")} up ${Date.now() - pressedAt}`);
     }
   }
-  const pasted = text.match(/\x1b\[200~(.*)\x1b\[201~/);
-  if (pasted) process.stdout.write(`\x1b[4;1Hbracketed paste: ${pasted[1]}\r\n`);
+  // A bracketed paste is three writes (marker, text, marker), which can arrive in separate reads.
+  pasting += text;
+  const pasted = pasting.match(/\x1b\[200~(.*)\x1b\[201~/);
+  if (pasted) {
+    pasting = "";
+    process.stdout.write(`\x1b[4;1Hbracketed paste: ${pasted[1]}\r\n`);
+  }
   if (data[0] === 3) process.exit(0);
   if (!text.includes("\x1b")) process.stdout.write(`\x1b[5;1Hkey ${text}\r\n`);
 });

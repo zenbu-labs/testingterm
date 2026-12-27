@@ -48,7 +48,7 @@ Reads return the screen as the terminal presents it: during a synchronized updat
 
 | Method | Returns |
 | --- | --- |
-| `screen()` | `{ text, lines, cols, rows, cursor, title, altScreen, mouseTracking, bracketedPaste, pasteEvents, kittyKeyboard, visibilityReports, exited, exitCode, signal }` |
+| `screen()` | `{ text, lines, cols, rows, cursor, composition, title, altScreen, mouseTracking, bracketedPaste, pasteEvents, kittyKeyboard, visibilityReports, exited, exitCode, signal }`; `composition` is `{ text, col, row, width }` while `compose()` text is showing, else null |
 | `text()` | The visible screen as text |
 | `scrollback()` | Everything printed, including lines scrolled away |
 | `styles()` | Rows of spans: `{ text, col, fg, bg, bold, italic, faint, underline, overline, strikethrough, inverse }` |
@@ -69,6 +69,7 @@ Reads return the screen as the terminal presents it: during a synchronized updat
 | `type(text, { delay })` | `\n` presses Enter; `delay` ms go between characters, not after the last |
 | `press(keys, { count })` | `"Enter"`, `"ctrl+c"`, or an array |
 | `paste(text?)` | Bracketed paste when enabled. Without text, press the paste shortcut: a kitty paste event (OSC 5522) when the program turned on mode 5522, else the clipboard's text, or nothing |
+| `compose(text)` | An input method's uncommitted text, drawn underlined at the cursor; the program gets nothing. `press()` sends nothing while it lasts (like Ghostty), `type()` commits, `compose("")` ends it. See [input methods](driving-the-terminal#input-methods) |
 | `click(point, { button, count, modifiers })` | Point is `{ x, y }` pixels or `{ col, row }`; returns `{ sent }`. Press and release are separate writes 5ms apart; each next click of `count` follows the last release after 50ms |
 | `dblclick(point)`, `move(point)`, `down(point)`, `up(point)` | `dblclick` is `click` with `count: 2` |
 | `drag(from, to, { steps, duration, button, modifiers })` | `steps` even moves (default 5), 5ms apart; `duration` ms spreads them evenly over that time instead, so one shorter than `steps` × 5ms is faster than the default |

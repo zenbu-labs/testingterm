@@ -308,6 +308,28 @@ listing the clipboard's MIME types and reads what it wants with OSC 5522;
 anything else gets the clipboard's text, or nothing when it has none.
 `,
   },
+  compose: {
+    summary: "Show uncommitted input method text at the cursor, or end it",
+    usage: "testingterm compose [--id <id>] <text>\n       testingterm compose [--id <id>] --end",
+    body: `
+Stands in for an input method (Japanese, Chinese, Korean, dead keys) in the
+middle of composing: the terminal draws the text underlined at the cursor,
+like Ghostty, and the program receives nothing. Running it again replaces the
+text; --end ends the composition without sending anything. testingterm screen
+shows it, but it is never part of the screen's text.
+
+While it lasts, press sends what Ghostty sends for keys the input method
+holds: nothing, except plain modifiers in kitty's report-all mode. type
+commits: it ends the composition and sends its text. A real input method
+usually commits on Enter, which you do with type.
+
+Examples:
+  testingterm compose にほんご
+  testingterm press Enter
+  testingterm type 日本語
+  testingterm compose --end
+`,
+  },
   click: {
     summary: "Click at a pixel, a cell, or on text",
     usage: "testingterm click [--id <id>] <x> <y> [options]\n       testingterm click [--id <id>] --text <text> [options]",

@@ -101,6 +101,25 @@ test("clipboard command reads and sets the in-memory clipboard", () => {
   }
 });
 
+test("compose shows uncommitted text in the screen header and --json, press sends nothing during it, --end ends it", () => {
+  const fixture = path.join(import.meta.dirname, "fixtures", "prompt.mjs");
+  const id = tt("new", "--", "node", fixture).split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "Enter sends");
+    tt("compose", "にほんご");
+    assert.match(tt("screen"), /composing "にほんご" at 2,1/);
+    assert.deepEqual(JSON.parse(tt("screen", "--json")).composition, { col: 2, row: 1, text: "にほんご", width: 8 });
+    tt("press", "Enter");
+    tt("compose", "--end");
+    tt("type", "ok\\n");
+    tt("wait", "--text", "sent: ok");
+    assert.doesNotMatch(tt("screen"), /composing|sent: \n/);
+    assert.equal(ttStatus("compose").status, 2);
+  } finally {
+    tt("close", "--id", id);
+  }
+});
+
 test("status prints the program's OSC 7501 records and every report", () => {
   const fixture = path.join(import.meta.dirname, "fixtures", "status.mjs");
   const id = tt("new", "--", "node", fixture).split("\n")[0].trim();

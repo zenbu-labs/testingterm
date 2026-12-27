@@ -139,7 +139,8 @@ pub fn parse_key(spec: &str) -> Result<Key, String> {
     }
 }
 
-pub fn encode(terminal: &Terminal, encoder: &mut KeyEncoder, key: &Key) -> Result<Vec<u8>, String> {
+// While an input method is composing, keys belong to it: Ghostty's encoder sends nothing then except plain modifiers.
+pub fn encode(terminal: &Terminal, encoder: &mut KeyEncoder, key: &Key, composing: bool) -> Result<Vec<u8>, String> {
     encoder.set_from_terminal(terminal);
     let mut bytes = Vec::new();
     for action in [ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS, ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_RELEASE] {
@@ -147,6 +148,7 @@ pub fn encode(terminal: &Terminal, encoder: &mut KeyEncoder, key: &Key) -> Resul
         event.set_action(action);
         event.set_key(key.key);
         event.set_mods(key.mods);
+        event.set_composing(composing);
         let ctrl_or_super = key.mods & (ffi::GHOSTTY_MODS_CTRL | ffi::GHOSTTY_MODS_SUPER) as u16 != 0;
         if let Some(text) = &key.text {
             if !ctrl_or_super || key.key == ffi::GhosttyKey_GHOSTTY_KEY_UNIDENTIFIED {
@@ -158,6 +160,9 @@ pub fn encode(terminal: &Terminal, encoder: &mut KeyEncoder, key: &Key) -> Resul
         }
         bytes.extend(encoder.encode(&event).map_err(|e| e.to_string())?);
     }
+    if composing {
+        return Ok(bytes);
+    }
     let alt_only = key.mods & ffi::GHOSTTY_MODS_ALT as u16 != 0 && key.mods & (ffi::GHOSTTY_MODS_CTRL | ffi::GHOSTTY_MODS_SUPER) as u16 == 0;
     if let Some(text) = &key.text {
         if bytes.is_empty() {
@@ -168,4 +173,18 @@ pub fn encode(terminal: &Terminal, encoder: &mut KeyEncoder, key: &Key) -> Resul
         }
     }
     Ok(bytes)
+}
+
+// Text an input method commits, sent like Ghostty's committedTextAction: one key event with the text and no key, so even kitty's report-all mode gets the plain text.
+pub fn commit(terminal: &Terminal, encoder: &mut KeyEncoder, text: &str) -> Result<Vec<u8>, String> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    encoder.set_from_terminal(terminal);
+    let mut event = KeyEvent::new().map_err(|e| e.to_string())?;
+    event.set_action(ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS);
+    event.set_key(ffi::GhosttyKey_GHOSTTY_KEY_UNIDENTIFIED);
+    event.set_utf8(text);
+    let bytes = encoder.encode(&event).map_err(|e| e.to_string())?;
+    Ok(if bytes.is_empty() { text.as_bytes().to_vec() } else { bytes })
 }

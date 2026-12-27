@@ -17,7 +17,7 @@ use crate::profile::Profile;
 use crate::pty::Pty;
 use crate::raster::{Caption, Frame, Image, Overlay, Painter};
 use crate::resume::{Host as _, Resume};
-use crate::screen::{Reader, Screen};
+use crate::screen::{composition_cells, Composition, Reader, Screen};
 use crate::usage;
 
 const DEFAULT_TIMEOUT: u64 = 5_000;
@@ -73,6 +73,7 @@ struct Presented {
     cursor: Option<Rgb>,
     graphics: Option<u64>,
     images: Vec<Image>,
+    composition: Option<(String, Vec<(char, bool)>)>,
 }
 
 struct Wait {
@@ -93,6 +94,7 @@ enum Input {
     // The user pressed the paste shortcut: a kitty paste event under mode 5522, otherwise the clipboard's text.
     PasteClipboard,
     Mouse(Value, Option<Along>),
+    Compose(String),
 }
 
 // A point in the unit the caller gave. Cells become pixels when the input is sent, at the cell size of that moment.
@@ -186,6 +188,10 @@ pub struct Engine {
     progress: Progress,
     exited_at: Option<Instant>,
     screen: Option<(u64, Arc<Screen>)>,
+    // The input method's uncommitted text (Ghostty's preedit) and its codepoints with their widths.
+    composition: Option<(String, Vec<(char, bool)>)>,
+    // The type request committing a composition: all its text goes out as committed text, not keys.
+    committing: Option<u64>,
     version: u64,
     hash: u64,
     last_output: Instant,
@@ -236,6 +242,7 @@ fn hash_screen(screen: &Screen, graphics: u64) -> u64 {
         (cell.bold, cell.italic, cell.inverse, cell.underline).hash(&mut hasher);
     }
     screen.cursor.map(|c| (c.col, c.row, c.visible)).hash(&mut hasher);
+    screen.composition.hash(&mut hasher);
     graphics.hash(&mut hasher);
     hasher.finish()
 }
@@ -395,6 +402,8 @@ impl Engine {
             progress: Progress::default(),
             exited_at: None,
             screen: None,
+            composition: None,
+            committing: None,
             version: 1,
             state: (0, 0),
             hash: 0,
@@ -561,10 +570,15 @@ impl Engine {
             "info" => Ok(self.info()),
             "processes" => Ok(self.processes()),
             "screen" | "scrollback" | "find" | "pixels" | "resume" | "clipboard" | "status" => return self.start_read(client, id, op, request, started),
-            "type" | "press" | "paste" | "mouse" | "drag" => {
+            "compose" if self.finished() => {
+                self.set_composition(&text_param(&request, "text").unwrap_or_default());
+                Ok(json!({}))
+            }
+            "type" | "press" | "paste" | "mouse" | "drag" | "compose" => {
                 let prepared = match self.exited_error() {
                     Some(error) => Err(error),
                     None => match op.as_str() {
+                        "compose" => Ok(Self::compose(&request)),
                         "type" => self.type_text(&request),
                         "press" => self.press(&request),
                         "paste" => self.paste(&request),
@@ -708,11 +722,11 @@ impl Engine {
         let presented = self.kept();
         let version = presented.map_or(self.version, |p| p.version);
         if self.screen.as_ref().is_none_or(|(v, _)| *v != version) {
-            let (updated, cursor, graphics) = match presented {
-                Some(p) => (Ok(()), p.cursor, p.graphics),
-                None => (self.reader.update(&self.terminal), self.cursor_color(), self.terminal.kitty_graphics_fingerprint().ok()),
+            let (updated, cursor, graphics, composition) = match presented {
+                Some(p) => (Ok(()), p.cursor, p.graphics, p.composition.clone()),
+                None => (self.reader.update(&self.terminal), self.cursor_color(), self.terminal.kitty_graphics_fingerprint().ok(), self.composition.clone()),
             };
-            let screen = updated.and_then(|_| self.reader.read(cursor)).unwrap_or_else(|_| Screen {
+            let mut screen = updated.and_then(|_| self.reader.read(cursor)).unwrap_or_else(|_| Screen {
                 cols: self.config.cols,
                 rows: self.config.rows,
                 cells: vec![Default::default(); self.config.cols as usize * self.config.rows as usize],
@@ -721,7 +735,11 @@ impl Engine {
                 foreground: self.theme.foreground,
                 cursor_color: self.theme.cursor,
                 cursor_text: None,
+                composition: None,
             });
+            if let (Some((text, cells)), Some(cursor)) = (&composition, screen.cursor) {
+                screen.composition = Some(Composition::place(text, cells, cursor, screen.cols));
+            }
             // A failed read keeps the last graphics hash so it does not look like a change.
             if let Some(graphics) = graphics {
                 self.graphics_hash = graphics;
@@ -731,7 +749,6 @@ impl Engine {
                 self.hash = hash;
                 self.last_change = Instant::now();
             }
-            let mut screen = screen;
             screen.cursor_text = self.theme.cursor_text;
             self.screen = Some((version, Arc::new(screen)));
         }
@@ -807,6 +824,7 @@ impl Engine {
             "cols": screen.cols,
             "rows": screen.rows,
             "cursor": screen.cursor.map(|c| json!({ "col": c.col, "row": c.row, "visible": c.visible })),
+            "composition": screen.composition.as_ref().map(|c| json!({ "text": c.text, "col": c.col, "row": c.row, "width": c.width })),
             "title": title,
             "altScreen": alt,
             "mouseTracking": mouse,
@@ -897,7 +915,7 @@ impl Engine {
         }
         let mut bytes = Vec::new();
         for c in text.chars() {
-            bytes.extend(input::encode(&self.terminal, &mut self.keys, &input::char_key(c))?);
+            bytes.extend(input::encode(&self.terminal, &mut self.keys, &input::char_key(c), false)?);
         }
         Ok(bytes)
     }
@@ -969,11 +987,32 @@ impl Engine {
     }
 
     // Each Vec is one write to the pty, as the real terminal queues them (a bracketed paste is its start marker, the text and its end marker).
-    fn encode_input(&mut self, input: Input) -> Result<(Vec<Vec<u8>>, Option<Value>), String> {
+    fn encode_input(&mut self, input: Input, request: u64) -> Result<(Vec<Vec<u8>>, Option<Value>), String> {
         match input {
             Input::None => Ok((Vec::new(), None)),
-            Input::Text(text) => Ok((vec![self.encode_text(&text)?], None)),
-            Input::Key(key) => Ok((vec![input::encode(&self.terminal, &mut self.keys, &key)?], None)),
+            Input::Text(text) => {
+                if self.composition.is_some() {
+                    self.committing = Some(request);
+                    self.set_composition("");
+                }
+                if self.committing == Some(request) {
+                    // A newline still presses Enter, after the text before it is committed.
+                    let mut bytes = Vec::new();
+                    for (i, part) in text.split('\n').enumerate() {
+                        if i > 0 {
+                            bytes.extend(self.encode_text("\n")?);
+                        }
+                        bytes.extend(input::commit(&self.terminal, &mut self.keys, part)?);
+                    }
+                    return Ok((vec![bytes], None));
+                }
+                Ok((vec![self.encode_text(&text)?], None))
+            }
+            Input::Key(key) => Ok((vec![input::encode(&self.terminal, &mut self.keys, &key, self.composition.is_some())?], None)),
+            Input::Compose(text) => {
+                self.set_composition(&text);
+                Ok((Vec::new(), None))
+            }
             Input::Paste(text) => {
                 let (bytes, bracketed) = self.encode_paste(&text);
                 Ok((bytes, Some(json!({ "bracketed": bracketed }))))
@@ -1031,7 +1070,7 @@ impl Engine {
             } else if now > queued.at && self.inputs.is_empty() {
                 self.input_ready = self.input_ready.max(now + KEY_GAP);
             }
-            match self.encode_input(queued.input) {
+            match self.encode_input(queued.input, request) {
                 Ok((writes, value)) => {
                     for bytes in &writes {
                         self.pty.write(bytes);
@@ -1147,6 +1186,24 @@ impl Engine {
             first.caption = Some(caption);
         }
         Ok((chunks, json!({})))
+    }
+
+    // Queued like other input, so a key pressed before it is encoded with the composition that was showing then.
+    fn compose(request: &Value) -> (Vec<Chunk>, Value) {
+        let text = text_param(request, "text").unwrap_or_default();
+        let caption = if text.is_empty() { Caption::new("", "end composition") } else { Caption::new("compose ", &text) };
+        (vec![Chunk { input: Input::Compose(text), gap: KEY_GAP, caption: Some(caption) }], json!({}))
+    }
+
+    // Like Ghostty's preeditCallback: replaces the uncommitted text, or ends it when empty, and redraws; inside a synchronized update it shows when the update ends, as Ghostty renders nothing until then.
+    fn set_composition(&mut self, text: &str) {
+        let composition = (!text.is_empty()).then(|| (text.to_string(), composition_cells(text)));
+        if composition == self.composition {
+            return;
+        }
+        self.composition = composition;
+        self.version += 1;
+        self.presented();
     }
 
     fn press(&mut self, request: &Value) -> Result<(Vec<Chunk>, Value), String> {
@@ -1386,7 +1443,7 @@ impl Engine {
                 } else if alt {
                     let key = input::parse_key(if delta < 0 { "Up" } else { "Down" })?;
                     for _ in 0..delta.unsigned_abs() {
-                        bytes.extend(input::encode(&self.terminal, &mut self.keys, &key)?);
+                        bytes.extend(input::encode(&self.terminal, &mut self.keys, &key, false)?);
                     }
                 } else {
                     self.terminal.scroll_viewport_delta(delta as isize);
@@ -1509,6 +1566,7 @@ impl Engine {
             cursor: self.cursor_color(),
             graphics: self.terminal.kitty_graphics_fingerprint().ok(),
             images: self.images(),
+            composition: self.composition.clone(),
         };
         if self.capture.as_ref().is_some_and(Capture::active) {
             self.capture_frame();
@@ -4118,5 +4176,222 @@ mod tests {
         engine.tick(late);
         assert_eq!(sent.take(), "\x1b[<0;1;1m");
         assert_eq!(engine.inputs.front().unwrap().at, late + KEY_GAP);
+    }
+
+    fn compose(engine: &mut Engine, text: &str) {
+        act(engine, json!({ "id": 1, "op": "compose", "text": text }));
+    }
+
+    fn act(engine: &mut Engine, request: Value) {
+        engine.request(7, &request.to_string());
+        while let Some(at) = engine.inputs.front().map(|q| q.at) {
+            engine.tick(at);
+        }
+    }
+
+    #[test]
+    fn keys_pressed_while_composing_send_nothing_paste_passes_through_and_type_commits() {
+        let mut engine = engine();
+        let sent = Sent::to_program(&engine);
+        compose(&mut engine, "にほんご");
+        act(&mut engine, json!({ "id": 2, "op": "press", "keys": ["Enter", "a", "shift+B", "ctrl+c", "alt+x", "Backspace", "Up"] }));
+        assert_eq!(sent.take(), "", "Ghostty's encoder sends nothing for keys an input method holds");
+        act(&mut engine, json!({ "id": 3, "op": "paste", "text": "p" }));
+        assert_eq!(sent.take(), "p");
+        assert!(engine.composition.is_some(), "a paste leaves the composition up");
+        act(&mut engine, json!({ "id": 4, "op": "type", "text": "日本語" }));
+        assert_eq!(sent.take(), "日本語");
+        assert!(engine.composition.is_none(), "typing commits");
+        act(&mut engine, json!({ "id": 5, "op": "press", "keys": ["Enter"] }));
+        assert_eq!(sent.take(), "\r");
+        compose(&mut engine, "か");
+        compose(&mut engine, "");
+        act(&mut engine, json!({ "id": 6, "op": "press", "keys": ["Enter"] }));
+        assert_eq!(sent.take(), "\r", "an empty composition ends it and sends nothing");
+    }
+
+    #[test]
+    fn while_composing_only_a_plain_modifier_is_encoded_and_only_in_kitty_report_all_mode() {
+        let mut engine = engine();
+        let shift = input::Key { key: ffi::GhosttyKey_GHOSTTY_KEY_SHIFT_LEFT, mods: ffi::GHOSTTY_MODS_SHIFT as u16, text: None, unshifted: 0 };
+        let letter = input::parse_key("a").unwrap();
+        let encode = |engine: &mut Engine, key: &input::Key, composing| input::encode(&engine.terminal, &mut engine.keys, key, composing).unwrap();
+        assert_eq!(encode(&mut engine, &shift, true), b"");
+        output(&mut engine, "\x1b[>9u");
+        assert_eq!(encode(&mut engine, &shift, true), b"\x1b[57441;2u");
+        assert_eq!(encode(&mut engine, &letter, true), b"");
+        assert_eq!(encode(&mut engine, &letter, false), b"\x1b[97u");
+    }
+
+    #[test]
+    fn the_composition_sits_at_the_cursor_even_hidden_shifts_left_at_the_edge_and_is_never_screen_text() {
+        let mut engine = engine();
+        output(&mut engine, "> ");
+        let version = engine.state_version();
+        compose(&mut engine, "にほんご");
+        assert_ne!(engine.state_version(), version, "held reads see a composition change");
+        let screen = engine.screen_json(&json!({}));
+        assert_eq!(screen["composition"], json!({ "text": "にほんご", "col": 2, "row": 0, "width": 8 }));
+        assert_eq!(screen["text"], ">");
+        assert_eq!(engine.find(&json!({ "text": "に" })).unwrap()["matches"], json!([]));
+        output(&mut engine, "\x1b[?25l\x1b[3;5H");
+        assert_eq!(engine.screen_json(&json!({}))["composition"], json!({ "text": "にほんご", "col": 4, "row": 2, "width": 8 }));
+        output(&mut engine, "\x1b[1;19H");
+        assert_eq!(engine.screen_json(&json!({}))["composition"], json!({ "text": "んご", "col": 16, "row": 0, "width": 4 }), "like Ghostty, what doesn't fit after the cursor drops its start");
+        compose(&mut engine, "abcdefghijklmnopqrstuvwxyz");
+        assert_eq!(engine.screen_json(&json!({}))["composition"], json!({ "text": "xyz", "col": 17, "row": 0, "width": 3 }));
+        output(&mut engine, "\x1b[1;1H");
+        assert_eq!(engine.screen_json(&json!({}))["composition"], json!({ "text": "fghijklmnopqrstuvwxy", "col": 0, "row": 0, "width": 20 }), "Ghostty's range() keeps one codepoint too many for a row and the last falls off the grid");
+        compose(&mut engine, "");
+        assert_eq!(engine.screen_json(&json!({}))["composition"], Value::Null);
+    }
+
+    fn changed_cells(engine: &mut Engine, a: &Frame, b: &Frame) -> Vec<(u32, u32)> {
+        let m = engine.painter.metrics();
+        let pad = engine.painter.padding;
+        let mut cells: Vec<(u32, u32)> = Vec::new();
+        for y in 0..a.height {
+            for x in 0..a.width {
+                let i = ((y * a.width + x) * 4) as usize;
+                if a.pixels[i..i + 3] != b.pixels[i..i + 3] {
+                    let cell = ((x.saturating_sub(pad)) / m.width, (y.saturating_sub(pad)) / m.height);
+                    if !cells.contains(&cell) {
+                        cells.push(cell);
+                    }
+                }
+            }
+        }
+        cells.sort();
+        cells
+    }
+
+    fn pixel(engine: &mut Engine, frame: &Frame, col: u32, row: u32, dx: u32, dy: u32) -> [u8; 3] {
+        let m = engine.painter.metrics();
+        let pad = engine.painter.padding;
+        let (x, y) = (pad + col * m.width + dx, pad + row * m.height + dy);
+        let i = ((y * frame.width + x) * 4) as usize;
+        [frame.pixels[i], frame.pixels[i + 1], frame.pixels[i + 2]]
+    }
+
+    #[test]
+    fn the_composition_is_drawn_underlined_at_the_cursor_in_place_of_the_cells_and_the_cursor() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[41mXYZ\x1b[0m\x1b[1;2H");
+        let before = engine.render(false, true);
+        compose(&mut engine, "日");
+        let after = engine.render(false, true);
+        assert_eq!(changed_cells(&mut engine, &before, &after), [(1, 0), (2, 0)], "only the two cells it covers change");
+        let background = engine.theme.background;
+        let foreground = engine.theme.foreground;
+        assert_eq!(pixel(&mut engine, &after, 1, 0, 0, 0), [background.r, background.g, background.b], "the red cell beneath is left out");
+        let red = pixel(&mut engine, &after, 0, 0, 0, 0);
+        assert_ne!(red, [background.r, background.g, background.b], "the cell before it keeps its background");
+        let m = engine.painter.metrics();
+        let thickness = ((m.height as f32) / 16.0).round().max(1.0) as u32;
+        let underline = m.baseline as u32 + thickness;
+        for col in [1, 2] {
+            assert_eq!(pixel(&mut engine, &after, col, 0, m.width / 2, underline), [foreground.r, foreground.g, foreground.b], "cell {col} is underlined");
+        }
+        engine.config.overlay = false;
+        assert_eq!(engine.render(true, true).pixels, after.pixels, "it is terminal output, not part of the overlay");
+        assert_eq!(engine.render(false, false).pixels, after.pixels, "the cursor is not drawn while composing");
+    }
+
+    #[test]
+    fn the_composition_is_drawn_at_a_hidden_cursor_and_shifted_left_at_the_right_edge() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?25l\x1b[2;5H");
+        let before = engine.render(false, true);
+        compose(&mut engine, "ab");
+        let after = engine.render(false, true);
+        assert_eq!(changed_cells(&mut engine, &before, &after), [(4, 1), (5, 1)]);
+        compose(&mut engine, "");
+        output(&mut engine, "\x1b[?25h\x1b[1;20H");
+        let before = engine.render(false, false);
+        compose(&mut engine, "日本");
+        let after = engine.render(false, false);
+        assert_eq!(changed_cells(&mut engine, &before, &after), [(18, 0), (19, 0)], "only 本 fits after the cursor, shifted one cell left");
+    }
+
+    #[test]
+    fn a_composition_set_inside_a_synchronized_update_shows_with_the_frame_that_ends_it() {
+        let mut engine = engine();
+        output(&mut engine, "> ");
+        output(&mut engine, &format!("{BSU}\x1b[2J\x1b[Hhalf"));
+        let version = engine.state_version();
+        compose(&mut engine, "か");
+        assert_eq!(engine.screen_json(&json!({}))["composition"], Value::Null, "Ghostty renders nothing while an update is open");
+        assert_eq!(engine.screen_json(&json!({}))["text"], ">");
+        assert_eq!(engine.state_version(), version);
+        output(&mut engine, &format!("done{ESU}"));
+        let screen = engine.screen_json(&json!({}));
+        assert_eq!(screen["text"], "halfdone");
+        assert_eq!(screen["composition"], json!({ "text": "か", "col": 8, "row": 0, "width": 2 }));
+    }
+
+    #[test]
+    fn a_commit_goes_out_as_plain_text_even_in_kitty_report_all_mode_and_even_typed_with_a_delay() {
+        let mut engine = engine();
+        let sent = Sent::to_program(&engine);
+        output(&mut engine, "\x1b[>9u");
+        compose(&mut engine, "にほんご");
+        act(&mut engine, json!({ "id": 2, "op": "type", "text": "日本語", "delay": 10 }));
+        assert_eq!(sent.take(), "日本語", "like Ghostty's committedTextAction: text with no key");
+        compose(&mut engine, "か");
+        act(&mut engine, json!({ "id": 4, "op": "type", "text": "日\n" }));
+        assert_eq!(sent.take(), "日\x1b[13u", "a newline in a commit still presses Enter");
+        act(&mut engine, json!({ "id": 3, "op": "type", "text": "a" }));
+        assert_eq!(sent.take(), "\x1b[97u", "typing after the commit is keys again");
+        output(&mut engine, "\x1b[<u");
+        compose(&mut engine, "か");
+        act(&mut engine, json!({ "id": 5, "op": "type", "text": "日\n本" }));
+        assert_eq!(sent.take(), "日\r本");
+    }
+
+    #[test]
+    fn type_with_no_text_ends_a_composition_and_sends_nothing() {
+        let mut engine = engine();
+        let sent = Sent::to_program(&engine);
+        compose(&mut engine, "か");
+        act(&mut engine, json!({ "id": 2, "op": "type", "text": "" }));
+        assert!(engine.composition.is_none());
+        assert_eq!(sent.take(), "");
+    }
+
+    #[test]
+    fn a_composition_follows_resizes_hides_while_scrolled_back_and_stays_after_the_program_exits() {
+        let mut engine = engine();
+        output(&mut engine, "1\r\n2\r\n3\r\n4\r\n5\r\n\x1b[3;19H");
+        compose(&mut engine, "ab");
+        assert_eq!(engine.screen_json(&json!({}))["composition"], json!({ "text": "ab", "col": 18, "row": 2, "width": 2 }));
+        engine.resize(&json!({ "cols": 10, "rows": 3 })).unwrap();
+        let composition = engine.screen_json(&json!({}))["composition"].clone();
+        assert!(composition["col"].as_u64().unwrap() + composition["width"].as_u64().unwrap() <= 10, "{composition}");
+        engine.request(7, r#"{"id":3,"op":"scroll","lines":-2}"#);
+        assert_eq!(engine.screen_json(&json!({}))["composition"], Value::Null, "the cursor is out of view, so Ghostty draws no composition");
+        engine.render(false, true);
+        engine.request(7, r#"{"id":4,"op":"scroll","lines":2}"#);
+        assert!(engine.screen_json(&json!({}))["composition"].is_object());
+        (engine.exit, engine.output_done) = (Some((Some(0), None)), true);
+        engine.request(7, r#"{"id":5,"op":"compose","text":"c"}"#);
+        assert_eq!(engine.screen_json(&json!({}))["composition"]["text"], "c", "the terminal still draws it after the program exits");
+    }
+
+    #[test]
+    fn images_above_text_cover_the_composition_and_images_below_text_do_not() {
+        let mut engine = engine();
+        let red = |z: i32| format!("\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,C=1,q=2,z={z};/wAA\x1b\\");
+        compose(&mut engine, "ab");
+        let m = engine.painter.metrics();
+        let thickness = ((m.height as f32) / 16.0).round().max(1.0) as u32;
+        let underline = m.baseline as u32 + thickness;
+        let fg = engine.theme.foreground;
+        output(&mut engine, &red(1));
+        let frame = engine.render(false, false);
+        assert_eq!(pixel(&mut engine, &frame, 0, 0, m.width / 2, underline), [255, 0, 0], "an image above text covers it");
+        output(&mut engine, &format!("\x1b_Ga=d,q=2\x1b\\{}", red(-1)));
+        let frame = engine.render(false, false);
+        assert_eq!(pixel(&mut engine, &frame, 0, 0, m.width / 2, underline), [fg.r, fg.g, fg.b], "an image below text does not");
+        assert_eq!(pixel(&mut engine, &frame, 0, 0, 1, 1), [255, 0, 0], "the image is drawn");
     }
 }

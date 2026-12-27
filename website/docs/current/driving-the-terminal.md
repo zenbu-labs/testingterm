@@ -44,6 +44,23 @@ await term.paste();
 
 See [kitty clipboard](capabilities#kitty-clipboard-osc-5522).
 
+## Input methods
+
+`compose()` stands in for an input method (Japanese, Chinese, Korean, dead keys) while it is still composing: the text a person has typed but not yet committed. The terminal draws it underlined at the cursor, the way Ghostty does, and the program receives nothing:
+
+```js
+await term.compose("にほんご");
+await term.press("Enter");     // sends nothing while composing
+await expect(term).not.toHaveText("sent");
+await term.screenshot();        // shows にほんご underlined at the prompt
+await term.type("日本語");       // commits: ends the composition and sends the text
+await term.press("Enter");
+```
+
+Like Ghostty, the composition sits at the cursor even when the cursor is hidden, so a program that leaves its hidden cursor somewhere else (after drawing an image, say) shows the composition there. Text that doesn't fit between the cursor and the right edge keeps its end and shifts left. It covers the cells under it, the cursor isn't drawn while it lasts, and kitty images placed above text cover it. A change made while the program has a synchronized update open shows when the update ends, as in Ghostty. Screenshots, `pixels()`, videos and the headed window show it, even with `overlay: false`, because it is part of what the terminal draws. `screen().composition` is `{ text, col, row, width }` (what is drawn and where), or null when nothing is composing; it is never part of `text()`, `find()` or locators, since the program didn't print it.
+
+While composing, `press()` sends what Ghostty's key encoder sends for keys an input method holds: nothing, except plain modifier keys in kitty's report-all mode. The composition stays up. `type()` commits it: the text goes out the way Ghostty sends committed text, as plain UTF-8 with no key event, even in kitty's report-all mode (`type("")` just ends it); `compose()` again replaces it, and `compose("")` ends it without sending anything. `paste()` and mouse input go through unchanged and leave it up, as in Ghostty. A real input method usually commits on Enter; a test does that with `type()`.
+
 ## File dialogs
 
 Like the clipboard, each terminal stands in for the system's open-file and choose-folder dialogs, so a test can answer them and a video shows them. A program that runs one of these gets the terminal's dialog instead of a window on the desktop, and waits until the test answers it:

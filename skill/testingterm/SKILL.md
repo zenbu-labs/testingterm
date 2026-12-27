@@ -83,6 +83,7 @@ testingterm status                              # what the program reports it is
 testingterm dialog                              # the file dialog the program opened (osascript, zenity, kdialog)
 testingterm dialog choose fixtures/logo.png     # answer it (or: testingterm dialog cancel)
 testingterm press Down Down Enter
+testingterm compose にほんご                     # input method text not yet committed (--end ends it)
 testingterm type "hello\n"
 testingterm click --text "Save"                 # waits for the text, clicks its center
 testingterm click 412 230                       # pixels, as measured on a screenshot
@@ -180,6 +181,16 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   "fake file pick" env vars. An app that runs `/usr/bin/osascript` by full
   path can use `${TESTINGTERM_FILE_PICKER}/osascript` instead. CLI:
   `testingterm dialog [--json]`, `dialog choose <path...>`, `dialog cancel`.
+- Input methods (Japanese, Chinese, Korean, dead keys): `await
+  term.compose("にほんご")` stands in for text still being composed. The
+  terminal draws it underlined at the cursor like Ghostty (even a hidden
+  cursor, so it shows where a program left it), and the program receives
+  nothing; `screen().composition` is `{ text, col, row, width }` or null, and
+  it is never in `text()` or locators. While it lasts, `press()` sends what
+  Ghostty sends for keys the input method holds (nothing, so `press("Enter")`
+  must not submit a half word), `type("日本語")` commits it, `compose("")`
+  ends it. A real input method usually commits on Enter: do that with
+  `type()`. CLI: `testingterm compose <text>`, `compose --end`.
 - Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`,
   `Home`, `End`, `PageUp`, `PageDown`, `F1`-`F12`, `space`, characters, and
   modifiers: `ctrl+c`, `shift+Tab`, `alt+x`, `cmd+s`.

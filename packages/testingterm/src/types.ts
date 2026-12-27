@@ -277,6 +277,20 @@ export interface Cursor {
   visible: boolean;
 }
 
+// fixme: placeholder copy
+/**
+ * Uncommitted input method text (set with {@link Terminal.compose}) where the terminal draws it: at the cursor, shifted
+ * left when it would run past the right edge.
+ */
+export interface Composition {
+  text: string;
+  col: number;
+  row: number;
+  // fixme: placeholder copy
+  /** Cells it covers on screen. */
+  width: number;
+}
+
 export interface Screen {
   // fixme: placeholder copy
   /** The visible screen as text, trailing blank lines removed. */
@@ -287,6 +301,12 @@ export interface Screen {
   cols: number;
   rows: number;
   cursor: Cursor | null;
+  // fixme: placeholder copy
+  /**
+   * The input method's uncommitted text, or null when nothing is composing (or the cursor is scrolled out of view,
+   * where the terminal doesn't draw it). It is never part of `text` or `lines`: the program didn't print it.
+   */
+  composition: Composition | null;
   title: string;
   // fixme: placeholder copy
   /** Whether the program switched to the alternate screen (full screen apps do). */
