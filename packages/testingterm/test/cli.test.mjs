@@ -101,6 +101,23 @@ test("clipboard command reads and sets the in-memory clipboard", () => {
   }
 });
 
+test("press --down holds a key across commands until --up", () => {
+  const id = tt("new", "--", "sh", "-c", "stty raw -echo; printf 'ready\\r\\n'; exec cat -v").split("\n")[0].trim();
+  try {
+    tt("wait", "--text", "ready");
+    tt("press", "shift", "--down");
+    tt("press", "a");
+    tt("press", "shift", "--up");
+    tt("press", "a");
+    tt("wait", "--text", "Aa");
+    assert.match(ttStatus("press", "shift", "--up").stderr, /not held down/);
+    assert.equal(ttStatus("press", "a", "--down", "--up").status, 2);
+    assert.equal(ttStatus("press", "a", "b", "--down").status, 2);
+  } finally {
+    tt("close", "--id", id);
+  }
+});
+
 test("compose shows uncommitted text in the screen header and --json, press sends nothing during it, --end ends it", () => {
   const fixture = path.join(import.meta.dirname, "fixtures", "prompt.mjs");
   const id = tt("new", "--", "node", fixture).split("\n")[0].trim();

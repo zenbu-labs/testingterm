@@ -68,6 +68,7 @@ Reads return the screen as the terminal presents it: during a synchronized updat
 | --- | --- |
 | `type(text, { delay })` | `\n` presses Enter; `delay` ms go between characters, not after the last |
 | `press(keys, { count })` | `"Enter"`, `"ctrl+c"`, or an array |
+| `keyDown(key)`, `keyUp(key)` | Hold one key or chord and release it later; the release is encoded with the modes in effect then. Held modifiers apply to `press()` and the mouse. See [holding a key](driving-the-terminal#holding-a-key) |
 | `paste(text?)` | Bracketed paste when enabled. Without text, press the paste shortcut: a kitty paste event (OSC 5522) when the program turned on mode 5522, else the clipboard's text, or nothing |
 | `compose(text)` | An input method's uncommitted text, drawn underlined at the cursor; the program gets nothing. `press()` sends nothing while it lasts (like Ghostty), `type()` commits, `compose("")` ends it. See [input methods](driving-the-terminal#input-methods) |
 | `click(point, { button, count, modifiers })` | Point is `{ x, y }` pixels or `{ col, row }`; returns `{ sent }`. Press and release are separate writes 5ms apart; each next click of `count` follows the last release after 50ms |

@@ -93,6 +93,21 @@ test("types into a program and handles ctrl+c", async () => {
   await term.close();
 });
 
+test("keyDown and keyUp: a program that quits while the key is held leaves the release to the shell only if it left kitty key events on", async () => {
+  for (const [mode, lands] of [["untidy", "^[[99;5:3u^[[57442;1:3u"], ["tidy", "typed"]]) {
+    const app = `node ${JSON.stringify(path.join(fixtures, "quits-held.mjs"))} ${mode}`;
+    const term = launch(["sh", "-c", `${app}; stty echo; echo shell; exec cat`], { artifacts: out, cols: 60, rows: 8 });
+    await expect(term).toHaveText("app running");
+    await term.keyDown("ctrl+c");
+    await expect(term).toHaveText("shell");
+    await term.keyUp("ctrl+c");
+    if (mode === "tidy") await term.type("typed");
+    await expect(term).toHaveText(`shell\n${lands}`);
+    await assert.rejects(term.keyUp("ctrl+c"), /"ctrl" is not held down/);
+    await term.close();
+  }
+});
+
 test("compose: drawn at the cursor and never in text(), keys during it send nothing, type() commits, compose(\"\") ends it", async () => {
   const term = launch(["node", path.join(fixtures, "prompt.mjs")], { artifacts: out, cols: 40, rows: 8 });
   await expect(term).toHaveText("Enter sends");

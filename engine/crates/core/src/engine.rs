@@ -89,12 +89,14 @@ struct Wait {
 enum Input {
     None,
     Text(String),
-    Key(input::Key),
+    Key(input::Key, String),
     Paste(String),
     // The user pressed the paste shortcut: a kitty paste event under mode 5522, otherwise the clipboard's text.
     PasteClipboard,
     Mouse(Value, Option<Along>),
     Compose(String),
+    KeyDown(input::Key, String),
+    KeyUp(input::Key, String),
 }
 
 // A point in the unit the caller gave. Cells become pixels when the input is sent, at the cell size of that moment.
@@ -110,6 +112,8 @@ struct Along {
     step: u64,
     steps: u64,
 }
+
+type KeyEncoding = fn(&Terminal, &mut KeyEncoder, &input::Key, bool) -> Result<Vec<u8>, String>;
 
 struct Chunk {
     input: Input,
@@ -208,6 +212,7 @@ pub struct Engine {
     parsing: Option<Duration>,
     pointer: Option<(f32, f32)>,
     held: Option<ffi::GhosttyMouseButton>,
+    held_keys: input::Held,
     // The button of a click between its press and release, apart from one held by `down` or a drag.
     clicking: Option<ffi::GhosttyMouseButton>,
     ripple: Option<(f32, f32, Instant)>,
@@ -420,6 +425,7 @@ impl Engine {
             parsing: None,
             pointer: None,
             held: None,
+            held_keys: input::Held::default(),
             clicking: None,
             ripple: None,
             caption: None,
@@ -574,13 +580,14 @@ impl Engine {
                 self.set_composition(&text_param(&request, "text").unwrap_or_default());
                 Ok(json!({}))
             }
-            "type" | "press" | "paste" | "mouse" | "drag" | "compose" => {
+            "type" | "press" | "paste" | "mouse" | "drag" | "compose" | "keyDown" | "keyUp" => {
                 let prepared = match self.exited_error() {
                     Some(error) => Err(error),
                     None => match op.as_str() {
                         "compose" => Ok(Self::compose(&request)),
                         "type" => self.type_text(&request),
                         "press" => self.press(&request),
+                        "keyDown" | "keyUp" => Self::hold_key(&request, op == "keyDown"),
                         "paste" => self.paste(&request),
                         "drag" => self.drag(&request),
                         _ => self.mouse_op(&request),
@@ -1008,7 +1015,18 @@ impl Engine {
                 }
                 Ok((vec![self.encode_text(&text)?], None))
             }
-            Input::Key(key) => Ok((vec![input::encode(&self.terminal, &mut self.keys, &key, self.composition.is_some())?], None)),
+            Input::Key(key, spec) => {
+                self.held_keys.check_free(&key, &spec)?;
+                Ok((vec![input::encode(&self.terminal, &mut self.keys, &key.with_mods(self.held_keys.mods()), self.composition.is_some())?], None))
+            }
+            Input::KeyDown(key, spec) => {
+                let events = self.held_keys.down(&key, &spec)?;
+                self.encode_keys(&events, input::encode_down)
+            }
+            Input::KeyUp(key, spec) => {
+                let events = self.held_keys.up(&key, &spec)?;
+                self.encode_keys(&events, input::encode_up)
+            }
             Input::Compose(text) => {
                 self.set_composition(&text);
                 Ok((Vec::new(), None))
@@ -1031,6 +1049,17 @@ impl Engine {
                 Ok((vec![bytes], Some(value)))
             }
         }
+    }
+
+    // Each event is its own write, and one the program didn't ask for writes nothing.
+    fn encode_keys(&mut self, events: &[input::Key], encode: KeyEncoding) -> Result<(Vec<Vec<u8>>, Option<Value>), String> {
+        let composing = self.composition.is_some();
+        let mut writes = Vec::new();
+        for key in events {
+            writes.push(encode(&self.terminal, &mut self.keys, key, composing)?);
+        }
+        writes.retain(|bytes| !bytes.is_empty());
+        Ok((writes, None))
     }
 
     fn flush_inputs(&mut self, now: Instant) {
@@ -1218,13 +1247,23 @@ impl Engine {
         for _ in 0..count {
             for key in &keys {
                 let parsed = input::parse_key(key)?;
-                chunks.push(Chunk::new(Input::Key(parsed), KEY_GAP));
+                chunks.push(Chunk::new(Input::Key(parsed, key.clone()), KEY_GAP));
             }
         }
         if let Some(first) = chunks.first_mut() {
             first.caption = Some(Caption::new("", &if count > 1 { format!("{} ×{count}", keys.join(" ")) } else { keys.join(" ") }));
         }
         Ok((chunks, json!({})))
+    }
+
+    fn hold_key(request: &Value, down: bool) -> Result<(Vec<Chunk>, Value), String> {
+        // fixme: placeholder copy
+        let spec = text_param(request, "key").ok_or("keyDown and keyUp need a key, like \"ctrl+c\" or \"shift\"")?;
+        let key = input::parse_key(&spec)?;
+        // fixme: placeholder copy
+        let caption = Some(Caption::new(if down { "hold " } else { "release " }, &spec));
+        let input = if down { Input::KeyDown(key, spec) } else { Input::KeyUp(key, spec) };
+        Ok((vec![Chunk { input, gap: KEY_GAP, caption }], json!({})))
     }
 
     fn encode_paste(&self, text: &str) -> (Vec<Vec<u8>>, bool) {
@@ -1324,7 +1363,7 @@ impl Engine {
             Some(b) => event.set_button(b),
             None => event.clear_button(),
         }
-        event.set_mods(mods);
+        event.set_mods(mods | self.held_keys.mods());
         event.set_position(x - pad, y - pad);
         self.mouse.encode(&event).map_err(|e| e.to_string())
     }
@@ -4208,6 +4247,94 @@ mod tests {
         compose(&mut engine, "");
         act(&mut engine, json!({ "id": 6, "op": "press", "keys": ["Enter"] }));
         assert_eq!(sent.take(), "\r", "an empty composition ends it and sends nothing");
+    }
+
+    #[test]
+    fn a_held_key_sends_its_press_and_its_release_apart_each_with_the_modes_of_that_moment() {
+        let mut engine = engine();
+        let sent = Sent::to_program(&engine);
+        output(&mut engine, "\x1b[>27u");
+        act(&mut engine, json!({ "id": 1, "op": "keyDown", "key": "ctrl+c" }));
+        assert_eq!(sent.take(), "\x1b[57442;5u\x1b[99;5u");
+        act(&mut engine, json!({ "id": 2, "op": "keyUp", "key": "ctrl+c" }));
+        assert_eq!(sent.take(), "\x1b[99;5:3u\x1b[57442;1:3u");
+        act(&mut engine, json!({ "id": 3, "op": "keyDown", "key": "ctrl+c" }));
+        sent.take();
+        act(&mut engine, json!({ "id": 4, "op": "keyUp", "key": "ctrl" }));
+        act(&mut engine, json!({ "id": 5, "op": "keyUp", "key": "c" }));
+        assert_eq!(sent.take(), "\x1b[57442;1:3u\x1b[99;1:3u", "released the other way round, c no longer carries ctrl");
+        act(&mut engine, json!({ "id": 6, "op": "keyDown", "key": "ctrl+c" }));
+        sent.take();
+        output(&mut engine, "\x1b[<u");
+        act(&mut engine, json!({ "id": 7, "op": "keyUp", "key": "ctrl+c" }));
+        assert_eq!(sent.take(), "", "the program turned event reporting off before the release");
+        act(&mut engine, json!({ "id": 8, "op": "keyDown", "key": "ctrl+c" }));
+        assert_eq!(sent.take(), "\x03");
+        act(&mut engine, json!({ "id": 9, "op": "keyUp", "key": "ctrl+c" }));
+        assert_eq!(sent.take(), "");
+    }
+
+    #[test]
+    fn held_modifiers_apply_to_presses_and_the_mouse_but_not_to_typed_text() {
+        let mut engine = engine();
+        output(&mut engine, "\x1b[?1000h\x1b[?1006h");
+        let sent = Sent::to_program(&engine);
+        act(&mut engine, json!({ "id": 1, "op": "keyDown", "key": "shift" }));
+        act(&mut engine, json!({ "id": 2, "op": "press", "keys": ["a", "1", "/", "Tab"] }));
+        assert_eq!(sent.take(), "A!?\x1b[Z");
+        act(&mut engine, json!({ "id": 3, "op": "type", "text": "a" }));
+        assert_eq!(sent.take(), "a");
+        act(&mut engine, json!({ "id": 4, "op": "mouse", "action": "down", "x": 0, "y": 0, "unit": "cell" }));
+        assert_eq!(sent.take(), "\x1b[<4;1;1M");
+        act(&mut engine, json!({ "id": 5, "op": "keyUp", "key": "shift" }));
+        act(&mut engine, json!({ "id": 6, "op": "press", "keys": ["a"] }));
+        assert_eq!(sent.take(), "a");
+    }
+
+    #[test]
+    fn chords_share_held_modifiers_and_holding_or_releasing_twice_fails() {
+        let mut engine = engine();
+        let sent = Sent::to_program(&engine);
+        let replies = Replies::connect(&mut engine);
+        output(&mut engine, "\x1b[>27u");
+        act(&mut engine, json!({ "id": 1, "op": "keyDown", "key": "ctrl" }));
+        act(&mut engine, json!({ "id": 2, "op": "keyDown", "key": "ctrl+shift+a" }));
+        assert_eq!(sent.take(), "\x1b[57442;5u\x1b[57441;6u\x1b[97;6u");
+        replies.take();
+        act(&mut engine, json!({ "id": 3, "op": "keyDown", "key": "a" }));
+        assert!(replies.take()[0].to_string().contains("already held down"));
+        act(&mut engine, json!({ "id": 4, "op": "keyUp", "key": "alt+a" }));
+        assert!(replies.take()[0].to_string().contains("not held down"));
+        assert_eq!(sent.take(), "", "a refused release releases nothing");
+        act(&mut engine, json!({ "id": 5, "op": "press", "keys": ["a"] }));
+        assert!(replies.take()[0].to_string().contains("already held down"));
+        act(&mut engine, json!({ "id": 5, "op": "keyUp", "key": "ctrl+A" }));
+        assert_eq!(sent.take(), "\x1b[97;6:3u\x1b[57441;5:3u", "ctrl was held on its own, so it stays down");
+        act(&mut engine, json!({ "id": 5, "op": "keyDown", "key": "ctrl+b" }));
+        act(&mut engine, json!({ "id": 5, "op": "keyUp", "key": "ctrl" }));
+        assert_eq!(sent.take(), "\x1b[98;5u\x1b[57442;1:3u");
+        act(&mut engine, json!({ "id": 5, "op": "keyUp", "key": "b" }));
+        assert_eq!(sent.take(), "\x1b[98;1:3u");
+        for key in ["ctrl+a", "ctrl+b"] {
+            act(&mut engine, json!({ "id": 5, "op": "keyDown", "key": key }));
+        }
+        sent.take();
+        act(&mut engine, json!({ "id": 5, "op": "keyUp", "key": "ctrl+b" }));
+        act(&mut engine, json!({ "id": 5, "op": "keyUp", "key": "ctrl+a" }));
+        assert_eq!(sent.take(), "\x1b[98;5:3u\x1b[97;5:3u\x1b[57442;1:3u", "ctrl comes up with the last chord that needs it");
+        for (op, key) in [("keyDown", "ctrl+a"), ("keyUp", "ctrl"), ("keyDown", "ctrl+b"), ("keyUp", "ctrl+b")] {
+            act(&mut engine, json!({ "id": 5, "op": op, "key": key }));
+        }
+        assert!(sent.take().ends_with("\x1b[98;5:3u\x1b[57442;1:3u"), "a no longer needs the ctrl released before");
+        act(&mut engine, json!({ "id": 5, "op": "keyUp", "key": "a" }));
+        assert_eq!(sent.take(), "\x1b[97;1:3u");
+        act(&mut engine, json!({ "id": 5, "op": "keyDown", "key": "ctrl+shift" }));
+        sent.take();
+        act(&mut engine, json!({ "id": 5, "op": "keyUp", "key": "shift+ctrl" }));
+        assert_eq!(sent.take(), "\x1b[57442;2:3u\x1b[57441;1:3u", "a chord of only modifiers releases them all, in either spelling");
+        act(&mut engine, json!({ "id": 6, "op": "keyDown", "key": "é" }));
+        act(&mut engine, json!({ "id": 7, "op": "keyUp", "key": "é" }));
+        assert_eq!(sent.take(), "\x1b[233;;233u\x1b[233;1:3u");
     }
 
     #[test]
