@@ -30,6 +30,7 @@ pub struct Writer {
     // The pty's fd for the non-blocking first attempt, or -1 to write everything to `sink` (tests capture it).
     fd: Arc<AtomicI32>,
     piece: usize,
+    closed: Arc<AtomicBool>,
     queue: Arc<(Mutex<Queue>, Condvar)>,
 }
 
@@ -74,6 +75,7 @@ impl Writer {
             sink: Arc::new(Mutex::new(sink)),
             fd: Arc::new(AtomicI32::new(fd.unwrap_or(-1))),
             piece,
+            closed: Arc::new(AtomicBool::new(false)),
             queue: Arc::new((Mutex::new(Queue::default()), Condvar::new())),
         }
     }
@@ -84,8 +86,13 @@ impl Writer {
         *self.sink.lock().unwrap() = sink;
     }
 
+    // Once the program is gone nothing reads its input, and on Linux the tty would echo it onto the final screen.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+    }
+
     pub fn write(&self, bytes: &[u8]) {
-        if bytes.is_empty() {
+        if bytes.is_empty() || self.closed.load(Ordering::Relaxed) {
             return;
         }
         let (lock, ready) = &*self.queue;
@@ -341,7 +348,7 @@ impl Pty {
                         match reader.read(&mut buffer) {
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                             Ok(0) | Err(_) => break,
-                            Ok(n) => output.send(Event::Output(buffer[..n].to_vec())),
+                            Ok(n) => output.send(Event::Output(Instant::now(), buffer[..n].to_vec())),
                         }
                         continue;
                     }
@@ -349,7 +356,7 @@ impl Pty {
                         while readable(master_fd, 2) {
                             match reader.read(&mut buffer) {
                                 Ok(0) | Err(_) => break,
-                                Ok(n) => output.send(Event::Output(buffer[..n].to_vec())),
+                                Ok(n) => output.send(Event::Output(Instant::now(), buffer[..n].to_vec())),
                             }
                         }
                         break;

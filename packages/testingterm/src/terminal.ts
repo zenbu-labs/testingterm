@@ -208,6 +208,7 @@ export class Terminal {
       cursor: options.cursor ?? true,
       title: options.name ? `testingterm — ${options.name}` : undefined,
       visible: options.visible ?? true,
+      outputDelay: options.outputDelay ?? 0,
       capabilities: this.capabilities,
     };
     const saved: Record<string, string | undefined> = {};
@@ -799,6 +800,17 @@ export class Terminal {
     // fixme: placeholder copy
     if (typeof visible !== "boolean") throw new Error(`setVisible takes true or false, got ${visible}`);
     await this.act("visibility", { visible }, visible ? "show" : "hide");
+  }
+
+  // fixme: placeholder copy
+  /**
+   * Put the terminal behind by `ms` milliseconds: the program's output is still read at once, so the program never blocks,
+   * but applied `ms` later, in order. The screen, modes and replies to queries are all late; input is not, and is encoded with
+   * the modes applied so far. A new delay also applies to output still held back, so 0 catches up at once.
+   * When the program exits or the terminal is closed, everything held back is applied.
+   */
+  async setOutputDelay(ms: number): Promise<void> {
+    await this.act("outputDelay", { ms }, `output delay ${ms}ms`);
   }
 
   // fixme: placeholder copy

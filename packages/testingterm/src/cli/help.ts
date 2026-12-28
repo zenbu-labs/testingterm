@@ -74,6 +74,8 @@ Options:
   --isolate             Give the program a fresh, empty HOME
   --hidden              Start hidden, like a background tab that was never
                         shown (see testingterm visibility)
+  --output-delay <ms>   Apply the program's output this much later than it is
+                        read (see testingterm output-delay)
   --capabilities <preset>
                         Imitate another terminal: full, xterm, apple-terminal,
                         tmux, basic, dumb (default full)
@@ -555,6 +557,23 @@ testingterm new --hidden.
 Examples:
   testingterm visibility hidden
   testingterm visibility visible
+`,
+  },
+  "output-delay": {
+    summary: "Put the terminal behind: apply the program's output later",
+    usage: "testingterm output-delay [--id <id>] <ms>",
+    body: `
+Imitates a terminal that is behind, because it is busy or at the end of a slow
+link. The program's output is still read at once, so the program never blocks,
+but applied that many milliseconds later, in order: the screen, the modes and
+the replies to queries are all late. Input is not delayed, and is encoded with
+the modes applied so far. 0 catches up at once. When the program exits,
+everything held back is applied. Start a terminal behind with
+testingterm new --output-delay <ms>.
+
+Examples:
+  testingterm output-delay 200
+  testingterm output-delay 0
 `,
   },
   signal: {

@@ -108,6 +108,37 @@ test("keyDown and keyUp: a program that quits while the key is held leaves the r
   }
 });
 
+test("setOutputDelay: a key released before the terminal applies the program's last output still sends its release", async () => {
+  for (const [delay, lands] of [[1500, "^[[99;5:3u^[[57442;1:3u"], [0, "typed"]]) {
+    const app = `node ${JSON.stringify(path.join(fixtures, "quits-held.mjs"))} tidy`;
+    const term = launch(["sh", "-c", `${app}; stty echo; echo shell; exec cat`], { artifacts: out, cols: 60, rows: 8 });
+    await expect(term).toHaveText("app running");
+    await term.setOutputDelay(delay);
+    await term.keyDown("ctrl+c");
+    while ((await term.processes()).some((p) => p.name.includes("node"))) await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    if (delay) assert.doesNotMatch(await term.text(), /app quit/);
+    await term.keyUp("ctrl+c");
+    if (!delay) await term.type("typed");
+    await expect(term).toHaveText(`shell\n${lands}`);
+    await term.close();
+  }
+});
+
+test("outputDelay: late query replies and a complete screen at exit", async () => {
+  const query = `process.stdin.setRawMode(true); const at = Date.now(); process.stdout.write("\\x1b[c"); process.stdin.once("data", () => { process.stdout.write("answered " + (Date.now() - at >= 290 ? "late" : "early")); process.exit(0); });`;
+  const term = launch(["node", "-e", query], { artifacts: out, cols: 60, rows: 8, outputDelay: 300 });
+  await term.waitForExit();
+  assert.match(await term.text(), /answered late/);
+  const leaves = `process.stdin.setRawMode(true); process.stdout.write("bye\\x1b[c"); setTimeout(() => { process.stdin.setRawMode(false); process.exit(0); }, 60);`;
+  const gone = launch(["node", "-e", leaves], { artifacts: out, cols: 60, rows: 8, outputDelay: 5000 });
+  await gone.waitForExit();
+  assert.equal(await gone.text(), "bye", "a reply to a program that has exited is not echoed onto the screen");
+  await gone.close();
+  await assert.rejects(term.setOutputDelay(-1), /output delay must be from 0 to 600000/);
+  await term.close();
+});
+
 test("compose: drawn at the cursor and never in text(), keys during it send nothing, type() commits, compose(\"\") ends it", async () => {
   const term = launch(["node", path.join(fixtures, "prompt.mjs")], { artifacts: out, cols: 40, rows: 8 });
   await expect(term).toHaveText("Enter sends");

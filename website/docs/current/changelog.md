@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.52
+
+- `term.setOutputDelay(ms)` puts the terminal behind: the program's output is read at once but applied `ms` later, in order, along with the modes it sets and the replies to its queries. Input is not delayed and is encoded with the modes applied so far. A test can now catch a program that quits on ctrl+c and leaves the key's release to the shell (with `keyDown()` and `keyUp()`), query timeouts at startup, and replies that arrive too late. `0` catches up, and `launch({ outputDelay: 200 })` starts behind. CLI: `testingterm output-delay <ms>`, `testingterm new --output-delay <ms>`. (#111)
+
 ## 0.0.51
 
 - `term.keyDown("ctrl+c")` and `term.keyUp("ctrl+c")` hold a key and release it later, so a test can check what happens in between: a program that quits before its key is released, push-to-talk, key-hold shortcuts. Modifiers go down first and come up last, as events of their own, and a release is encoded with the modes in effect when it is sent, so a program that has turned kitty event reporting off gets nothing. A modifier can be held alone, and applies to `press()` and the mouse until it is released. CLI: `testingterm press <key> --down` and `--up`. (#109)

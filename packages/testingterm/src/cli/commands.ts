@@ -129,6 +129,7 @@ async function newCommand(args: Args): Promise<number> {
   const profile = args.optional("--profile");
   const isolate = args.flag("--isolate");
   const hidden = args.flag("--hidden");
+  const outputDelay = args.number("--output-delay");
   const capabilities = capabilitiesFrom(args);
   const json = args.flag("--json");
   args.positional();
@@ -161,6 +162,7 @@ async function newCommand(args: Args): Promise<number> {
     cursor: true,
     title: name ? `testingterm — ${name}` : undefined,
     visible: !hidden,
+    outputDelay: outputDelay ?? 0,
     capabilities,
   };
   const label = command.length ? (command[0] === "/bin/sh" ? command[2].split(/\s+/)[0] : path.basename(command[0])) : "shell";
@@ -766,6 +768,14 @@ async function visibilityCommand(args: Args): Promise<number> {
   return 0;
 }
 
+async function outputDelayCommand(args: Args): Promise<number> {
+  const [ms, extra] = args.positional();
+  // fixme: placeholder copy
+  if (!/^\d+(\.\d*)?$/.test(ms ?? "") || extra !== undefined) throw new UsageError("needs a delay in milliseconds, like 200, or 0 for none");
+  await call(args, "outputDelay", { ms: Number(ms) });
+  return 0;
+}
+
 async function signalCommand(args: Args): Promise<number> {
   const [signal] = args.positional();
   // fixme: placeholder copy
@@ -946,6 +956,7 @@ export const COMMANDS: Record<string, Handler> = {
   resize: resizeCommand,
   "font-size": fontSizeCommand,
   visibility: visibilityCommand,
+  "output-delay": outputDelayCommand,
   signal: signalCommand,
   scroll: scrollCommand,
   close: closeCommand,

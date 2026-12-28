@@ -190,6 +190,7 @@ pub struct Config {
     pub cursor: bool,
     pub title: Option<String>,
     pub visible: bool,
+    pub output_delay: f64,
     pub capabilities: crate::filter::Capabilities,
 }
 
@@ -217,6 +218,7 @@ impl Default for Config {
             cursor: true,
             title: None,
             visible: true,
+            output_delay: 0.0,
             capabilities: Default::default(),
         }
     }
@@ -228,6 +230,14 @@ pub const MAX_FONT_SIZE: f64 = 96.0;
 pub fn font_size(points: Option<f64>, shown: impl std::fmt::Display) -> Result<f64, String> {
     // fixme: placeholder copy
     points.filter(|p| p.is_finite() && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(p)).ok_or_else(|| format!("font size must be a number of points from {MIN_FONT_SIZE} to {MAX_FONT_SIZE}, got {shown}"))
+}
+
+pub const MAX_OUTPUT_DELAY_MS: f64 = 600_000.0;
+
+pub fn output_delay(ms: Option<f64>, shown: impl std::fmt::Display) -> Result<std::time::Duration, String> {
+    // fixme: placeholder copy
+    let ms = ms.filter(|ms| (0.0..=MAX_OUTPUT_DELAY_MS).contains(ms)).ok_or_else(|| format!("output delay must be from 0 to {MAX_OUTPUT_DELAY_MS} milliseconds (10 minutes), got {shown}"))?;
+    Ok(std::time::Duration::from_secs_f64(ms / 1000.0))
 }
 
 #[cfg(test)]

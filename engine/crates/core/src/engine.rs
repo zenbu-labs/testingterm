@@ -160,6 +160,9 @@ const MAX_DELAY_MS: f64 = MAX_DRAG_DURATION_MS;
 const MAX_REPEAT: u64 = 1000;
 const MOUSE_ACTIONS: [&str; 6] = ["move", "down", "up", "click", "dblclick", "wheel"];
 
+// More output than this held back by the output delay is applied early, oldest first, so a program that prints without end can't use up the memory.
+const MAX_DELAYED_BYTES: usize = 64 * 1024 * 1024;
+
 const VISIBLE_REPORT: &[u8] = b"\x1b[?999;1n";
 const HIDDEN_REPORT: &[u8] = b"\x1b[?999;2n";
 
@@ -199,6 +202,10 @@ pub struct Engine {
     version: u64,
     hash: u64,
     last_output: Instant,
+    output_delay: Duration,
+    // Output read from the program but not applied yet, with when it was read. Empty unless there is an output delay.
+    delayed: std::collections::VecDeque<(Instant, Vec<u8>)>,
+    delayed_bytes: usize,
     last_change: Instant,
     graphics_hash: u64,
     output_done: bool,
@@ -334,6 +341,7 @@ impl Engine {
         let t0 = Instant::now();
         config.capabilities.validate()?;
         crate::config::font_size(Some(config.font_size), config.font_size)?;
+        let output_delay = crate::config::output_delay(Some(config.output_delay), config.output_delay)?;
         let mark = |label: &str| if debug { eprintln!("[engine] {label} {:.2}ms", t0.elapsed().as_secs_f64() * 1000.0) };
         let theme = config.theme.resolve()?;
         let mut painter = Painter::new(config.font_size as f32, config.scale, config.padding);
@@ -413,6 +421,9 @@ impl Engine {
             state: (0, 0),
             hash: 0,
             last_output: now,
+            output_delay,
+            delayed: std::collections::VecDeque::new(),
+            delayed_bytes: 0,
             last_change: now,
             graphics_hash: 0,
             output_done: false,
@@ -455,34 +466,77 @@ impl Engine {
         Ok(engine)
     }
 
-    pub fn handle(&mut self, event: Event) {
-        match event {
-            Event::Output(bytes) => {
-                let started = self.profile.is_some().then(Instant::now);
-                self.parsing = started.map(|_| Duration::ZERO);
-                match &mut self.filter {
-                    Some(filter) => {
-                        let mut out = Vec::with_capacity(bytes.len());
-                        let mut replies = Vec::new();
-                        filter.process(&bytes, &mut out, &mut replies);
-                        let received = std::mem::take(&mut filter.resume_reports);
-                        self.write_output(&out);
-                        self.pty.write(&replies);
-                        if let Some(resume) = &mut self.resume {
-                            for received in received {
-                                resume.receive(received, &crate::resume::System);
-                            }
-                        }
+    fn apply_output(&mut self, bytes: &[u8]) {
+        let started = self.profile.is_some().then(Instant::now);
+        self.parsing = started.map(|_| Duration::ZERO);
+        match &mut self.filter {
+            Some(filter) => {
+                let mut out = Vec::with_capacity(bytes.len());
+                let mut replies = Vec::new();
+                filter.process(bytes, &mut out, &mut replies);
+                let received = std::mem::take(&mut filter.resume_reports);
+                self.write_output(&out);
+                self.pty.write(&replies);
+                if let Some(resume) = &mut self.resume {
+                    for received in received {
+                        resume.receive(received, &crate::resume::System);
                     }
-                    None => self.write_output(&bytes),
-                }
-                self.last_output = Instant::now();
-                let parse = self.parsing.take();
-                if let (Some(profile), Some(started), Some(parse)) = (&mut self.profile, started, parse) {
-                    profile.output(bytes.len(), started, parse);
                 }
             }
+            None => self.write_output(bytes),
+        }
+        self.last_output = Instant::now();
+        let parse = self.parsing.take();
+        if let (Some(profile), Some(started), Some(parse)) = (&mut self.profile, started, parse) {
+            profile.output(bytes.len(), started, parse);
+        }
+    }
+
+    fn apply_delayed(&mut self, due: impl Fn(Instant) -> bool) {
+        while self.delayed.front().is_some_and(|(read, _)| due(*read)) {
+            self.apply_oldest();
+        }
+    }
+
+    fn apply_due_output(&mut self, now: Instant) {
+        let delay = self.output_delay;
+        self.apply_delayed(|read| read + delay <= now);
+    }
+
+    // A wait for `quiet` of quiet can't end before output read by the end of its first `quiet` is applied. Later output follows the wait's own rule, so a program that never stops printing doesn't hold it forever.
+    fn holds_output_for(&self, wait: &Wait, quiet: Duration) -> bool {
+        self.delayed.front().is_some_and(|(read, _)| *read <= wait.started + quiet)
+    }
+
+    fn hold_output(&mut self, read: Instant, bytes: Vec<u8>) {
+        self.delayed_bytes += bytes.len();
+        self.delayed.push_back((read, bytes));
+        while self.delayed_bytes > MAX_DELAYED_BYTES {
+            self.apply_oldest();
+        }
+    }
+
+    fn apply_oldest(&mut self) {
+        if let Some((_, bytes)) = self.delayed.pop_front() {
+            self.delayed_bytes -= bytes.len();
+            self.apply_output(&bytes);
+        }
+    }
+
+    fn set_output_delay(&mut self, request: &Value) -> Result<Value, String> {
+        self.output_delay = crate::config::output_delay(param(request, "ms").and_then(|v| v.as_f64()), request.get("ms").unwrap_or(&Value::Null))?;
+        self.apply_due_output(Instant::now());
+        Ok(json!({}))
+    }
+
+    pub fn handle(&mut self, event: Event) {
+        // A request must see every output that was due before it, even when the engine is late.
+        self.apply_due_output(Instant::now());
+        match event {
+            Event::Output(_, bytes) if self.output_delay.is_zero() || self.exit.is_some() => self.apply_output(&bytes),
+            Event::Output(read, bytes) => self.hold_output(read, bytes),
             Event::OutputEnd => {
+                self.apply_delayed(|_| true);
                 self.output_done = true;
                 if self.exit.is_some() {
                     self.status.drop_running();
@@ -494,6 +548,8 @@ impl Engine {
                 }
             }
             Event::Exited(code, signal) => {
+                self.pty.writer.close();
+                self.apply_delayed(|_| true);
                 if let (Some(resume), Some(pid)) = (&mut self.resume, self.pty.pid) {
                     resume.owner_exited(pid as i32);
                 }
@@ -618,6 +674,7 @@ impl Engine {
                 Ok(json!({}))
             }
             "visibility" => self.set_visible(&request),
+            "outputDelay" => self.set_output_delay(&request),
             "signal" => self.pty.signal(&text_param(&request, "signal").unwrap_or_else(|| "INT".into())).map(|_| json!({})),
             "wait" => return self.start_wait(client, id, &request),
             "dialog" => return self.dialog_op(client, id, &request),
@@ -1724,6 +1781,7 @@ impl Engine {
                         found = Some(json!({ "match": m.as_str() }));
                     }
                 }
+                Condition::Idle(d) | Condition::Stable(d) if self.holds_output_for(&wait, *d) => {}
                 Condition::Idle(d) => {
                     if now.duration_since(self.last_output) >= *d && now.duration_since(wait.started) >= *d.min(&Duration::from_millis(0)) {
                         found = Some(json!({}));
@@ -2382,6 +2440,7 @@ impl Engine {
     }
 
     pub fn shutdown(&mut self) -> Value {
+        self.apply_delayed(|_| true);
         self.abandon_inputs(|_| true);
         self.end_dialogs();
         let mut summary = json!({});
@@ -2434,6 +2493,7 @@ impl Engine {
     }
 
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+        self.apply_due_output(now);
         self.flush_inputs(now);
         self.advance_dialogs(now);
         if let Some(resume) = self.resume.as_mut().filter(|r| r.has_record()) {
@@ -2498,10 +2558,14 @@ impl Engine {
         for wait in &self.waits {
             next.push(wait.deadline);
             match wait.condition {
+                Condition::Idle(d) | Condition::Stable(d) if self.holds_output_for(wait, d) => {}
                 Condition::Idle(d) => next.push(self.last_output + d),
                 Condition::Stable(d) => next.push(self.last_change + d),
                 _ => {}
             }
+        }
+        if let Some((read, _)) = self.delayed.front() {
+            next.push(*read + self.output_delay);
         }
         if let Some(queued) = self.inputs.front() {
             next.push(queued.at);
@@ -2637,7 +2701,7 @@ mod tests {
     }
 
     fn output(engine: &mut Engine, bytes: &str) {
-        engine.handle(Event::Output(bytes.as_bytes().to_vec()));
+        engine.handle(Event::Output(Instant::now(), bytes.as_bytes().to_vec()));
     }
 
     fn texts(engine: &mut Engine) -> Vec<String> {
@@ -4335,6 +4399,109 @@ mod tests {
         act(&mut engine, json!({ "id": 6, "op": "keyDown", "key": "é" }));
         act(&mut engine, json!({ "id": 7, "op": "keyUp", "key": "é" }));
         assert_eq!(sent.take(), "\x1b[233;;233u\x1b[233;1:3u");
+    }
+
+    fn delay_output(engine: &mut Engine, ms: u64) {
+        engine.request(7, &json!({ "id": 1, "op": "outputDelay", "ms": ms }).to_string());
+    }
+
+    #[test]
+    fn delayed_output_is_applied_later_in_order_with_its_replies_while_input_uses_the_modes_applied_so_far() {
+        let mut engine = engine();
+        let sent = Sent::to_program(&engine);
+        output(&mut engine, "\x1b[>27u");
+        delay_output(&mut engine, 60_000);
+        output(&mut engine, "\x1b[<uone");
+        output(&mut engine, " two\x1b[5n");
+        assert_eq!(engine.screen_json(&json!({}))["text"], "");
+        let next = engine.tick(Instant::now()).unwrap();
+        assert!(next > Instant::now() + Duration::from_secs(50), "the engine sleeps until the output is due");
+        act(&mut engine, json!({ "id": 2, "op": "press", "keys": ["a"] }));
+        assert_eq!(sent.take(), "\x1b[97;;97u\x1b[97;1:3u", "the program turned key events off, but the terminal hasn't got to it");
+        engine.tick(Instant::now() + Duration::from_secs(60));
+        assert_eq!(engine.screen_json(&json!({}))["text"], "one two");
+        assert_eq!(sent.take(), "\x1b[0n");
+        act(&mut engine, json!({ "id": 3, "op": "press", "keys": ["a"] }));
+        assert_eq!(sent.take(), "a");
+    }
+
+    #[test]
+    fn a_new_output_delay_applies_to_output_already_held_and_zero_catches_up() {
+        let mut engine = engine();
+        delay_output(&mut engine, 60_000);
+        output(&mut engine, "one");
+        delay_output(&mut engine, 30_000);
+        output(&mut engine, " two");
+        engine.tick(Instant::now() + Duration::from_secs(30));
+        assert_eq!(engine.screen_json(&json!({}))["text"], "one two");
+        engine.handle(Event::Output(Instant::now() - Duration::from_secs(40), b"!".to_vec()));
+        engine.tick(Instant::now());
+        assert_eq!(engine.screen_json(&json!({}))["text"], "one two!", "the delay counts from when the output was read, not from when a busy engine got to it");
+        output(&mut engine, " three");
+        delay_output(&mut engine, 0);
+        output(&mut engine, " four");
+        assert_eq!(engine.screen_json(&json!({}))["text"], "one two! three four");
+        let replies = Replies::connect(&mut engine);
+        for bad in [json!(-1), json!(600_001), json!("5"), Value::Null] {
+            engine.request(7, &json!({ "id": 2, "op": "outputDelay", "ms": bad }).to_string());
+            assert!(replies.take()[0]["error"].as_str().unwrap().contains("output delay must be from 0 to 600000"));
+        }
+    }
+
+    #[test]
+    fn output_held_back_is_applied_when_the_program_exits_and_quiet_waits_wait_for_it() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        delay_output(&mut engine, 60_000);
+        let sent = Sent::to_program(&engine);
+        output(&mut engine, "last\x1b[c");
+        replies.take();
+        engine.request(7, r#"{"id":2,"op":"wait","idle":1,"timeout":60000}"#);
+        engine.request(7, r#"{"id":3,"op":"wait","stable":1,"timeout":60000}"#);
+        engine.tick(Instant::now() + Duration::from_secs(1));
+        assert!(replies.take().is_empty());
+        engine.handle(Event::Exited(Some(0), None));
+        assert_eq!(engine.screen_json(&json!({}))["text"], "last");
+        assert_eq!(sent.take(), "", "nobody is left to read the reply to its query");
+        output(&mut engine, " words");
+        engine.handle(Event::OutputEnd);
+        assert_eq!(engine.screen_json(&json!({}))["text"], "last words");
+        engine.tick(Instant::now() + Duration::from_secs(1));
+        assert_eq!(replies.take().iter().filter(|r| r["ok"] == json!(true)).count(), 2);
+    }
+
+    #[test]
+    fn a_program_that_prints_more_often_than_the_delay_still_goes_quiet() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        delay_output(&mut engine, 60_000);
+        output(&mut engine, "before");
+        replies.take();
+        engine.request(7, r#"{"id":2,"op":"wait","idle":1000,"timeout":600000}"#);
+        output(&mut engine, " soon");
+        engine.handle(Event::Output(Instant::now() + Duration::from_secs(3), b" after".to_vec()));
+        let later = Instant::now() + Duration::from_secs(5);
+        engine.tick(later);
+        assert!(replies.take().is_empty(), "output from before the wait is still held back");
+        engine.apply_oldest();
+        engine.tick(Instant::now() + Duration::from_secs(5));
+        assert!(replies.take().is_empty(), "so is output from its first second");
+        engine.apply_oldest();
+        assert!(!engine.delayed.is_empty());
+        engine.tick(Instant::now() + Duration::from_secs(5));
+        assert_eq!(replies.take()[0]["ok"], json!(true), "later output is not waited for");
+    }
+
+    #[test]
+    fn output_held_back_is_applied_on_close_and_early_past_the_limit() {
+        let mut engine = engine();
+        delay_output(&mut engine, 60_000);
+        output(&mut engine, "first");
+        engine.handle(Event::Output(Instant::now(), vec![0; MAX_DELAYED_BYTES]));
+        assert_eq!(engine.screen_json(&json!({}))["text"], "first", "the oldest output makes room");
+        output(&mut engine, " last");
+        engine.shutdown();
+        assert_eq!(engine.screen_json(&json!({}))["text"], "first last");
     }
 
     #[test]

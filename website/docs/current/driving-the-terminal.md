@@ -139,6 +139,22 @@ Locators wait for the text to appear, and they're strict: if `"Save"` is on scre
 
 `term.find(text)` returns every match right now with cell and pixel positions, without waiting.
 
+## A terminal that is behind
+
+A real terminal can be behind: it has read a program's output but not acted on it yet, because it is busy, is decoding a large image, or sits at the end of a slow link. Some bugs only show then. `setOutputDelay(ms)` applies output that much later than it is read:
+
+```js
+await term.setOutputDelay(500);
+await term.keyDown("ctrl+c");   // the program turns key events off and quits
+await new Promise((resolve) => setTimeout(resolve, 200));
+await term.keyUp("ctrl+c");     // the terminal hasn't seen that yet, so it still sends the release
+await term.setOutputDelay(0);   // catch up
+```
+
+The program's output is still read at once, so a program that drains its output doesn't block. Everything that follows from applying it is late: the screen, the modes, and replies to queries, which also makes this a way to test query timeouts at startup with `launch(command, { outputDelay: 500 })`. Input is not delayed and is encoded with the modes applied so far. Order is kept. A new delay also applies to output still held back, so `0` catches up at once, and when the program exits or the terminal is closed everything held back is applied, so the final screen is complete. At most 64 MB is held back; past that the oldest output is applied early.
+
+Waits see the screen as it is applied, so leave room for the delay in their timeouts; `waitForIdle` and `waitForStable` also wait for output that is held back when they start or read during their first quiet period. CLI: `testingterm output-delay 500`, `testingterm new --output-delay 500`.
+
 ## Other input
 
 ```js

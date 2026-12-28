@@ -187,6 +187,9 @@ export interface LaunchOptions {
   // fixme: placeholder copy
   /** Start hidden, like a background tab that was never shown: visibility reports (mode 2033) say hidden until `setVisible(true)`. Only the reports change; rendering, screenshots and focus don't. Default: true. */
   visible?: boolean;
+  // fixme: placeholder copy
+  /** Apply the program's output this many milliseconds after reading it, like a terminal that is behind. See {@link Terminal.setOutputDelay}. Default: 0. */
+  outputDelay?: number;
 }
 
 // fixme: placeholder copy

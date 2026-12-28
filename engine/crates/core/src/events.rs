@@ -1,10 +1,12 @@
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::time::Instant;
 
 pub type ClientId = u64;
 
 pub enum Event {
-    Output(Vec<u8>),
+    // What the program wrote, and when it was read.
+    Output(Instant, Vec<u8>),
     OutputEnd,
     Exited(Option<i32>, Option<String>),
     Request(ClientId, String),
