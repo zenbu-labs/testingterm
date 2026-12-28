@@ -284,17 +284,25 @@ Examples:
   },
   press: {
     summary: "Press keys",
-    usage: "testingterm press [--id <id>] <key...> [--count <n>]",
+    usage: "testingterm press [--id <id>] <key...> [--count <n>]\n       testingterm press [--id <id>] <key> --down | --up",
     body: `
 Presses each key in order. Keys: Enter, Tab, Escape, Backspace, Up, Down,
 Left, Right, Home, End, PageUp, PageDown, F1-F12, space, or a character,
 with modifiers like ctrl+c, shift+Tab, alt+x, cmd+s.
+
+--down presses one key and keeps it held, --up releases it, so the program can
+change state in between. A modifier alone works too (shift --down), and applies
+to press and the mouse until it is released. Only a program that turned on
+kitty key event reporting receives releases, and the release is encoded with
+the modes in effect when it is sent. Held keys don't repeat.
 
 Examples:
   testingterm press Enter
   testingterm press Down Down Enter
   testingterm press ctrl+c
   testingterm press j --count 5
+  testingterm press ctrl+c --down
+  testingterm press ctrl+c --up
 `,
   },
   paste: {

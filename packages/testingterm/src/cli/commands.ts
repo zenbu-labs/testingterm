@@ -517,9 +517,17 @@ async function typeCommand(args: Args): Promise<number> {
 
 async function pressCommand(args: Args): Promise<number> {
   const count = args.number("--count");
+  const down = args.flag("--down");
+  const up = args.flag("--up");
   const keys = args.positional();
   // fixme: placeholder copy
   if (!keys.length) throw new UsageError("needs at least one key, like Enter or ctrl+c");
+  if (down || up) {
+    // fixme: placeholder copy
+    if (down === up || keys.length > 1 || count !== undefined) throw new UsageError("--down and --up take one key, without --count or each other");
+    await call(args, down ? "keyDown" : "keyUp", { key: keys[0] });
+    return 0;
+  }
   await call(args, "press", { keys, count });
   return 0;
 }

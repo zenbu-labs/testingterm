@@ -27,6 +27,21 @@ Names: `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Insert`, `Up`, `Down`, 
 
 Each key is sent as its own write, a few milliseconds apart, so programs read one key at a time like they would from a person. After a lone `Escape` the gap is 60ms, so programs don't mistake Escape followed by another key for an alt sequence.
 
+## Holding a key
+
+`press()` sends a key's press and release together. A person holds a key for tens of milliseconds, so a program that quits on ctrl+c can be gone before the release arrives, and if it left kitty key event reporting on, the release lands in the shell as junk. `keyDown()` and `keyUp()` put a gap between the two that can wait for anything:
+
+```js
+await term.keyDown("ctrl+c");   // ctrl down, then c down
+await term.waitForText("$ ");
+await term.keyUp("ctrl+c");     // c up, then ctrl up
+await expect(term).not.toHaveText(";1:3u");
+```
+
+The release is encoded with the modes in effect at `keyUp()`: when nothing has kitty event reporting on by then, nothing is sent. Modifiers get events of their own, which programs see in kitty's report-all mode, and every event is its own write. To release in another order, release the keys one by one: `keyUp("ctrl")`, then `keyUp("c")`.
+
+A modifier can be held alone, `keyDown("shift")`, and applies to `press()` and mouse input until it is released, but not to `type()`. Two chords that share a modifier share the one key, which comes up with the last of them, and a modifier held alone stays down until it is released by name: `keyUp("shift")`, or `keyUp("ctrl+shift")`, which releases both. Holding or pressing a key that is already held, or releasing one that isn't, fails. Held keys don't repeat. CLI: `testingterm press ctrl+c --down`, `testingterm press ctrl+c --up`.
+
 ## Pasting
 
 ```js

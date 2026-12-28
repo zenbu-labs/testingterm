@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.51
+
+- `term.keyDown("ctrl+c")` and `term.keyUp("ctrl+c")` hold a key and release it later, so a test can check what happens in between: a program that quits before its key is released, push-to-talk, key-hold shortcuts. Modifiers go down first and come up last, as events of their own, and a release is encoded with the modes in effect when it is sent, so a program that has turned kitty event reporting off gets nothing. A modifier can be held alone, and applies to `press()` and the mouse until it is released. CLI: `testingterm press <key> --down` and `--up`. (#109)
+- `press("shift+1")` types `!`, and the same for the other digits and punctuation, as on a US keyboard. It typed `1`.
+
 ## 0.0.50
 
 - Input methods. `term.compose("にほんご")` stands in for a Japanese, Chinese or Korean input method (or a dead key) in the middle of composing, so a test can check what people who type those languages see. The terminal draws the uncommitted text underlined at the cursor, exactly where Ghostty does: at the cursor even when it is hidden, shifted left at the right edge, over the cells beneath, with no cursor drawn. Screenshots, `pixels()`, videos and the headed window show it. `screen().composition` gives `{ text, col, row, width }`, and the text is never part of `text()` or locators. (#107)

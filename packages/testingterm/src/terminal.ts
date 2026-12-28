@@ -462,6 +462,26 @@ export class Terminal {
 
   // fixme: placeholder copy
   /**
+   * Press a key and keep it held until {@link keyUp}: "c", "ctrl+c", or a modifier alone, "shift". A chord's modifiers go
+   * down first, each as its own event. Modifiers held this way also apply to {@link press} and the mouse, not to {@link type}.
+   * The key does not repeat while held.
+   */
+  async keyDown(key: string): Promise<void> {
+    await this.act("keyDown", { key }, `hold ${key}`);
+  }
+
+  // fixme: placeholder copy
+  /**
+   * Release a key held with {@link keyDown}, then the chord's modifiers that no other held key needs. The release is encoded with the modes in effect
+   * now: only a program that has kitty key event reporting on receives it. To release in another order, release the keys
+   * one by one: `keyUp("ctrl")`, then `keyUp("c")`.
+   */
+  async keyUp(key: string): Promise<void> {
+    await this.act("keyUp", { key }, `release ${key}`);
+  }
+
+  // fixme: placeholder copy
+  /**
    * Paste text, wrapped in bracketed paste when the program asked for it. Without text, press the terminal's paste
    * shortcut: a program that turned on kitty paste events (mode 5522) gets a paste event listing the clipboard's MIME
    * types, anything else gets the clipboard's text (nothing when it has none).

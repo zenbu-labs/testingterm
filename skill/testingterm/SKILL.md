@@ -83,6 +83,7 @@ testingterm status                              # what the program reports it is
 testingterm dialog                              # the file dialog the program opened (osascript, zenity, kdialog)
 testingterm dialog choose fixtures/logo.png     # answer it (or: testingterm dialog cancel)
 testingterm press Down Down Enter
+testingterm press ctrl+c --down                 # hold a key; --up releases it
 testingterm compose にほんご                     # input method text not yet committed (--end ends it)
 testingterm type "hello\n"
 testingterm click --text "Save"                 # waits for the text, clicks its center
@@ -194,6 +195,14 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 - Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Up`, `Down`, `Left`, `Right`,
   `Home`, `End`, `PageUp`, `PageDown`, `F1`-`F12`, `space`, characters, and
   modifiers: `ctrl+c`, `shift+Tab`, `alt+x`, `cmd+s`.
+- Holding a key: `await term.keyDown("ctrl+c")`, wait for something, `await
+  term.keyUp("ctrl+c")`. `press()` sends a key's press and release together;
+  a person holds it for tens of milliseconds, long enough for a program to quit
+  in between and leave the release to the shell. The release is encoded with
+  the modes in effect at `keyUp()`, so nothing is sent unless kitty key event
+  reporting is on then. A modifier alone works (`keyDown("shift")`) and
+  applies to `press()` and the mouse until released. No key repeat. CLI:
+  `testingterm press <key> --down`, `--up`.
 - Reads, waits, screenshots and videos see what a real terminal shows: while
   a program has a synchronized update (mode 2026) open they see the frame from
   before it, so `waitForText` never resolves on a half-drawn screen. An update
