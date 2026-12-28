@@ -37,6 +37,7 @@ launch(command?: string | string[] | LaunchOptions, options?: LaunchOptions): Te
 | `name` | program name | Used in file names and `testingterm ls` |
 | `cursor` | `true` | Draw the cursor in screenshots |
 | `visible` | `true` | `false` starts hidden, like a background tab that was never shown: visibility reports (mode 2033) say hidden until `setVisible(true)` |
+| `outputDelay` | `0` | Apply the program's output this many milliseconds after reading it; see `setOutputDelay` |
 | `headed` | `false` | Show a window ([headed mode](headed)) |
 | `slowMo` | `0` | Milliseconds to wait after each action |
 
@@ -78,6 +79,7 @@ Reads return the screen as the terminal presents it: during a synchronized updat
 | `resize(cols, rows)`, `signal(name)`, `focus(bool)`, `scroll(lines)` | |
 | `setFontSize(points)` | Zoom like cmd+plus/minus (4 to 96 points; the launch font size is 13 unless set): the window keeps its pixel size, the cells change size and the grid is recomputed, and the program gets `SIGWINCH` with the new cell pixel size. Returns `{ cols, rows, cellWidth, cellHeight }` |
 | `setVisible(bool)` | Show or hide the terminal for programs that asked for visibility reports (mode 2033). Only the reports change; see [other input](driving-the-terminal#other-input) |
+| `setOutputDelay(ms)` | Apply the program's output `ms` later than it is read, like a terminal that is behind; `0` catches up. See [a terminal that is behind](driving-the-terminal#a-terminal-that-is-behind) |
 | `setTheme(theme)` | Switch theme live |
 | `setClipboard(contents)` | Replace the in-memory clipboard: a string is text/plain, `{ "image/png": bytes, "text/plain": "shot.png" }` holds several MIME types. Programs read it with OSC 52 (text, needs `capabilities: { clipboardRead: true }`) or OSC 5522, and `paste()` pastes it |
 | `fileDialog({ timeout })` | Wait for the program to open a file dialog (or take the oldest one open): `{ id, kind, tool, types, multiple, prompt, folder, choose(paths), cancel() }`. See [file dialogs](driving-the-terminal#file-dialogs) |

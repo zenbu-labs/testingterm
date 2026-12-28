@@ -28,6 +28,7 @@ export interface EngineConfig {
   cursor: boolean;
   title?: string;
   visible?: boolean;
+  outputDelay?: number;
   capabilities?: unknown;
 }
 

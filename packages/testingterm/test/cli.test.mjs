@@ -118,6 +118,19 @@ test("press --down holds a key across commands until --up", () => {
   }
 });
 
+test("output-delay holds output back until 0 catches up", () => {
+  const id = tt("new", "--output-delay", "600000", "--", "sh", "-c", "printf ready; exec cat").split("\n")[0].trim();
+  try {
+    assert.doesNotMatch(tt("screen"), /ready/);
+    tt("output-delay", "0");
+    tt("wait", "--text", "ready");
+    assert.equal(ttStatus("output-delay").status, 2);
+    assert.equal(ttStatus("output-delay", "soon").status, 2);
+  } finally {
+    tt("close", "--id", id);
+  }
+});
+
 test("compose shows uncommitted text in the screen header and --json, press sends nothing during it, --end ends it", () => {
   const fixture = path.join(import.meta.dirname, "fixtures", "prompt.mjs");
   const id = tt("new", "--", "node", fixture).split("\n")[0].trim();

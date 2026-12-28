@@ -131,6 +131,13 @@ With one terminal running, commands use it; with several, pass `--id <id>`
   reports (mode 2033); `launch({ visible: false })` starts hidden. Only the
   reports change, not rendering or focus. CLI: `testingterm visibility
   <visible|hidden>`, `new --hidden`.
+- `term.setOutputDelay(200)` puts the terminal behind, like a busy terminal or a
+  slow link: output is read at once but applied 200ms later, in order, with its
+  modes and query replies. Input isn't delayed and uses the modes applied so
+  far. With `keyDown()`/`keyUp()` it catches a program that quits on ctrl+c and
+  leaves the key's release to the shell; at startup it tests query timeouts.
+  `0` catches up; `launch({ outputDelay: 200 })` starts behind. CLI:
+  `testingterm output-delay <ms>`, `new --output-delay <ms>`.
 - Capabilities: test how a program behaves in other terminals with
   `capabilities: "apple-terminal"` (or `xterm`, `tmux`, `basic`, `dumb`) or
   individual features like `{ mouse: false, colors: 256, kittyKeyboard: false }`.
