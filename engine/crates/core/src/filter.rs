@@ -11,6 +11,9 @@ pub enum Colors {
     None,
 }
 
+// An answer the filter gives itself, and how much of its output comes before it.
+pub type Reply = (usize, Vec<u8>);
+
 // Ghostty's pty writes go out in 64-byte pieces (`buf: [64]u8` in src/termio/Exec.zig).
 pub const GHOSTTY_WRITE_SIZE: usize = 64;
 
@@ -231,7 +234,7 @@ impl Filter {
         Some(Filter { caps, colors, state: State::Ground, sequence: Vec::new(), after_escape: false, resume, resume_overflow: false, resume_reports: Vec::new() })
     }
 
-    pub fn process(&mut self, input: &[u8], out: &mut Vec<u8>, replies: &mut Vec<u8>) {
+    pub fn process(&mut self, input: &[u8], out: &mut Vec<u8>, replies: &mut Vec<Reply>) {
         for &byte in input {
             self.step(byte, out, replies);
         }
@@ -241,7 +244,7 @@ impl Filter {
         self.resume && self.sequence.starts_with(PREFIX)
     }
 
-    fn step(&mut self, byte: u8, out: &mut Vec<u8>, replies: &mut Vec<u8>) {
+    fn step(&mut self, byte: u8, out: &mut Vec<u8>, replies: &mut Vec<Reply>) {
         match self.state {
             State::Ground => {
                 if byte == 0x1b {
@@ -396,7 +399,7 @@ impl Filter {
         self.osc_kind_allowed(body)
     }
 
-    fn csi(&mut self, sequence: &[u8], out: &mut Vec<u8>, replies: &mut Vec<u8>) {
+    fn csi(&mut self, sequence: &[u8], out: &mut Vec<u8>, replies: &mut Vec<Reply>) {
         let body = &sequence[2..sequence.len() - 1];
         let last = *sequence.last().unwrap();
         let prefix = body.first().copied().filter(|b| matches!(b, b'?' | b'>' | b'<' | b'='));
@@ -411,7 +414,7 @@ impl Filter {
                 }
             }
             (Some(b'?'), b"$", b'p') => match params.parse::<u32>() {
-                Ok(mode) if !self.caps.mode_allowed(mode) => replies.extend_from_slice(format!("\x1b[?{mode};0$y").as_bytes()),
+                Ok(mode) if !self.caps.mode_allowed(mode) => replies.push((out.len(), format!("\x1b[?{mode};0$y").into_bytes())),
                 _ => out.extend_from_slice(sequence),
             },
             (Some(b'>' | b'<' | b'=' | b'?'), b"", b'u') if !Capabilities::on(self.caps.kitty_keyboard) => {}
@@ -626,7 +629,7 @@ mod tests {
         let mut out = Vec::new();
         filter.process(b"a\x1b]5522;type=read;Lg==\x1b\\b\x1b[?2004;5522h\x1b[?5522$p", &mut out, &mut replies);
         assert_eq!(out, b"ab\x1b[?2004h");
-        assert_eq!(replies, b"\x1b[?5522;0$y");
+        assert_eq!(replies, [(out.len(), b"\x1b[?5522;0$y".to_vec())]);
     }
 
     #[test]

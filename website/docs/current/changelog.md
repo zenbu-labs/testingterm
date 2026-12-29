@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.61
+
+- With a feature switched off through `capabilities`, the terminal answers questions about its mode (`CSI ? n $ p`) in the order they were asked. That answer used to come after the ones to later questions, so a program that stops reading at the device attributes could miss it. (#127)
+
 ## 0.0.60
 
 - CLI commands always exit once they are done. `testingterm new` was once seen hanging after its terminal had started, because its connection to the terminal never finished closing. (#124)
