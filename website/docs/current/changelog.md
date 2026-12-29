@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.59
+
+- On macOS, `launch` tries again for a moment when the system refuses a terminal device ("failed to openpty: Device not configured"), which can happen when many terminals start and close at once. (#123)
+- `testingterm new` and `resume` report a terminal that failed just after the command connected to it, instead of printing an id for it.
+
 ## 0.0.58
 
 - Screenshots and video frames of programs that draw their screen as one kitty image are drawn faster. An opaque image shown at its own size is copied row by row instead of pixel by pixel. (#121)

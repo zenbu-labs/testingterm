@@ -220,8 +220,11 @@ async function start(id: string, name: string, config: EngineConfig, json: boole
   }
   try {
     // A slow answer only costs the program pid in the instance record, never the start.
-    const info = connection.request("info").then((reply) => (reply.programPid as number | null) ?? null, () => null);
+    const info = connection.request("info").then((reply) => (reply.programPid as number | null) ?? null);
     programPid = await Promise.race([info, sleep(Math.max(0, deadline - Date.now()), null, { ref: false })]);
+  } catch {
+    // The engine listens before it starts the program, so it can still fail after this command connected.
+    throw await notStarted(false);
   } finally {
     connection.close();
   }
