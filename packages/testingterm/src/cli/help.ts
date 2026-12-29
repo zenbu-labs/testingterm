@@ -268,7 +268,8 @@ Examples:
     usage: "testingterm find [--id <id>] <text> [--regex]",
     body: `
 Prints each match with its row, column and the pixel center you can pass to
-testingterm click.
+testingterm click. --regex takes a JavaScript regex; start it with (?i) to
+ignore case.
 `,
   },
   type: {
@@ -405,7 +406,8 @@ it ends, or after 1 second if the program leaves it open.
 
 Conditions:
   --text <text>         The text is on screen
-  --regex <pattern>     A regex matches the screen
+  --regex <pattern>     A JavaScript regex matches the screen; (?i) at its
+                        start sets a flag (i, m, s, u or v)
   --gone <text>         The text is no longer on screen
   --idle <ms>           The program printed nothing for this long
   --stable <ms>         The screen, including images, did not change for this long

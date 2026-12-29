@@ -36,7 +36,7 @@ They don't poll. An assertion checks again each time something it reads changes:
 
 `toHaveStatus({ id, state, kind, progress, app, title, msg })` waits until the program has an OSC 7501 status record ([Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status), what pixel's `setStatus` sends) with every field you pass, compared exactly; `title` and `msg` are the decoded text. Leave `id` out to check the root record, the one sent without an id; pass `id: "agents/a1"` for another. `.not.toHaveStatus({ state: "working" })` waits until the record is not working (or is gone). A failure shows every record and what happened to the last report, such as `ignored: unknown state: busy`. `term.statusReports()` has the whole history, to check that a program went through `blocked` before `done`. The program's exit drops `working` and `blocked` records, as the protocol says, so check those before it exits.
 
-Regex flags work as in JavaScript: `/^ok$/m` matches a whole line, `/ok/i` ignores case.
+Regexes work as in JavaScript, lookaheads, lookbehinds, backreferences and flags included: `/^ok$/m` matches a whole line, `/ok/i` ignores case.
 
 `expect(value)` with anything other than a terminal or locator checks once: `toBe`, `toEqual`, `toBeTruthy`, `toContain`, `toMatch`, `toBeGreaterThan`, `toBeLessThan`, and `.not`.
 

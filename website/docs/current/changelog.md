@@ -4,6 +4,12 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.53
+
+- Regexes are matched by JavaScript itself everywhere: `toHaveText`, `waitForText`, `find`, `getByText`, and `--regex` in `testingterm wait` and `find`. Lookaheads, lookbehinds, backreferences and the `v` flag used to be rejected by the engine, and `toHaveText` reported that at once as text missing from the screen. The CLI's `--regex` takes JavaScript syntax too, and flags still go at its start, like `(?i)` or `(?mu)`. (#113)
+- In `find`, `getByText` and `testingterm find --regex`, a line ends at the last cell the program wrote, so `$` matches there. It used to match only at the right edge of the grid, and a pattern could match the empty cells after the text.
+- `toHaveText` and `toBeVisible` pass on errors that aren't about the screen, like a terminal that was already closed, instead of saying the text wasn't there.
+
 ## 0.0.52
 
 - `term.setOutputDelay(ms)` puts the terminal behind: the program's output is read at once but applied `ms` later, in order, along with the modes it sets and the replies to its queries. Input is not delayed and is encoded with the modes applied so far. A test can now catch a program that quits on ctrl+c and leaves the key's release to the shell (with `keyDown()` and `keyUp()`), query timeouts at startup, and replies that arrive too late. `0` catches up, and `launch({ outputDelay: 200 })` starts behind. CLI: `testingterm output-delay <ms>`, `testingterm new --output-delay <ms>`. (#111)

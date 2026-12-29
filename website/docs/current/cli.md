@@ -34,7 +34,7 @@ Every command can be piped into a reader that stops early, like `head` or `grep 
 | `resume-record [--reports] [--json]` | The program's OSC 7577 resume record (exit 1 if none), or every report with its verdict |
 | `status [--reports] [--json]` | What the program reports it is doing with OSC 7501, one record per line, root first, with title and msg decoded (exit 1 if none), or every report with its time and verdict |
 | `dialog [--json] [--timeout <ms>]`, `dialog choose <path...>`, `dialog cancel` | Wait for and show the file dialog the program opened (osascript, zenity, kdialog), or answer it. See [file dialogs](driving-the-terminal#file-dialogs) |
-| `find <text> [--regex]` | Positions in cells and pixels |
+| `find <text> [--regex]` | Positions in cells and pixels; `--regex` takes a JavaScript regex, with flags (`i`, `m`, `s`, `u`, `v`) at its start, like `(?i)` |
 | `info` | JSON with the engine's `pid`, the program's `programPid` (`null` once it exited), sizes and recording state |
 | `processes [--json]` | The program and its live descendants, one `pid ppid name` row each, program first |
 

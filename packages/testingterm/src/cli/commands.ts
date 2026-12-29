@@ -9,7 +9,8 @@ import { connectSocket, engineFailure, readEngineLog, type Connection, type Engi
 import { DESCRIBE_HEADER, connectInstance, describe, findInstance, listInstances, forgetInstance, logPath, newId, pruneLogs, removeInstance, socketPath, writeInstance, type InstanceRecord } from "../instances.ts";
 import { LOGS_DIR, engineBinary } from "../paths.ts";
 import { resolveCapabilities } from "../capabilities.ts";
-import { lastReport } from "../observe.ts";
+import { boxes, findParams } from "../find.ts";
+import { lastReport, waitForMatch } from "../observe.ts";
 import { resumeTarget, type ResumeState } from "../resume.ts";
 import { syncTheme } from "../sync.ts";
 import type { Capabilities, FileDialog, ResumeRecord, ResumeReport, StatusRecord, StatusReport } from "../types.ts";
@@ -39,6 +40,15 @@ async function call(args: Args, op: string, params: Record<string, unknown> = {}
     return await connection.request(op, params);
   } finally {
     connection.close();
+  }
+}
+
+function pattern(source: string): RegExp {
+  try {
+    const [prefix = "", flags] = /^\(\?([imsuv]+)\)/.exec(source) ?? [];
+    return new RegExp(source.slice(prefix.length), flags);
+  } catch (error) {
+    throw new UsageError((error as Error).message);
   }
 }
 
@@ -496,8 +506,8 @@ async function findCommand(args: Args): Promise<number> {
   const [text] = args.positional();
   // fixme: placeholder copy
   if (!text) throw new UsageError("needs the text to find");
-  const reply = await call(args, "find", regex ? { regex: text } : { text });
-  const matches = reply.matches as Array<{ row: number; col: number; width: number; text: string; center: { x: number; y: number } }>;
+  const query = regex ? pattern(text) : text;
+  const matches = boxes(await call(args, "find", findParams(query)), query);
   if (json) print(matches);
   // fixme: placeholder copy
   else print(matches.length ? matches.map((m) => `row ${m.row} col ${m.col} (${m.width} cells)  center ${Math.round(m.center.x)},${Math.round(m.center.y)}  ${JSON.stringify(m.text)}`).join("\n") : "not on screen");
@@ -608,6 +618,18 @@ async function wheelCommand(args: Args): Promise<number> {
   return 0;
 }
 
+async function waitForRegex(args: Args, regex: RegExp, options: { timeout: number; scrollback: boolean }): Promise<number> {
+  const { connection } = await open(args);
+  try {
+    const { match, elapsedMs } = await waitForMatch(connection, regex, options);
+    // fixme: placeholder copy
+    print(`ok after ${elapsedMs}ms${match ? `: ${JSON.stringify(match)}` : ""}`);
+    return 0;
+  } finally {
+    connection.close();
+  }
+}
+
 async function waitCommand(args: Args): Promise<number> {
   const timeout = args.number("--timeout") ?? 5000;
   const scrollback = args.flag("--scrollback");
@@ -621,7 +643,7 @@ async function waitCommand(args: Args): Promise<number> {
   const exit = args.flag("--exit");
   const positional = args.positional();
   if (text !== undefined) params.text = text;
-  else if (regex !== undefined) params.regex = regex;
+  else if (regex !== undefined) return waitForRegex(args, pattern(regex), { timeout, scrollback });
   else if (gone !== undefined) params.gone = gone;
   else if (idle !== undefined) params.idle = idle;
   else if (stable !== undefined) params.stable = stable;
@@ -633,7 +655,7 @@ async function waitCommand(args: Args): Promise<number> {
   const reply = await call(args, "wait", params);
   // fixme: placeholder copy
   if (exit) print(`exited with code ${reply.exitCode ?? "?"}${reply.signal ? ` (${reply.signal})` : ""} after ${reply.elapsedMs}ms`);
-  else print(`ok after ${reply.elapsedMs}ms${reply.match ? `: ${JSON.stringify(reply.match)}` : ""}`);
+  else print(`ok after ${reply.elapsedMs}ms`);
   return 0;
 }
 

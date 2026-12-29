@@ -139,6 +139,54 @@ test("outputDelay: late query replies and a complete screen at exit", async () =
   await term.close();
 });
 
+test("regexes match the screen as they match its text in JavaScript, and an error that isn't a missed wait is passed on", async () => {
+  const term = launch(["sh", "-c", "printf ' alpha bravo\\n echo\\n india\\n'; exec cat"], { artifacts: out, cols: 40, rows: 6 });
+  await term.waitForText("india");
+  const { text } = await term.screen();
+  for (const re of [/^.*alpha/m, /alpha(?! india)/, /^(?!zzz).*alpha/m, /^(?=.*alpha).*bravo/m, /(?<=alpha )bravo/, /(\w)\w+\1(?!\w)/, /ALPHA/i, /bravo\n echo/, /\p{L}+$/u, /alpha.*india/s, /[\w--a]cho/v]) {
+    assert.match(text, re);
+    assert.equal(await term.waitForText(re, { timeout: 300 }), re.exec(text)[0], String(re));
+    await expect(term).toHaveText(re, { timeout: 300 });
+  }
+  await expect(term.getByText(/a\w+(?= bravo)/)).toBeVisible();
+  await expect(term.getByText(/bravo$/)).toBeVisible();
+  const started = performance.now();
+  await assert.rejects(expect(term).toHaveText(/alpha(?! bravo)/, { timeout: 300 }), /expected the terminal to show .* within 300ms/);
+  assert.ok(performance.now() - started >= 290, "a regex that doesn't match waits for the whole timeout");
+  await term.close();
+  await assert.rejects(expect(term).toHaveText("nowhere", { timeout: 300 }), (error) => !/expected the terminal to show/.test(error.message));
+});
+
+test("regexes on a prompt that ends in a space, wide text, and the g and y flags", async () => {
+  const term = launch(["sh", "-c", "printf '\u{1f680} Caf\u00e9 \u65e5\u672c 42\\nName: '; exec cat"], { artifacts: out, cols: 40, rows: 6 });
+  await expect(term.getByText(/Name: /)).toBeVisible();
+  await expect(term.getByText(/Name: $/)).toBeVisible();
+  await expect(term.getByText(/42$/)).toBeVisible();
+  for (const text of ["\u{1f680}", "\u65e5\u672c", "42", "Name"]) {
+    assert.deepEqual(await term.find(new RegExp(text)), await term.find(text), text);
+  }
+  assert.equal((await term.find(/^../))[0].text, "\u{1f680}", "without u, an emoji is two characters, as in JavaScript");
+  assert.equal((await term.find(/^../u))[0].text, "\u{1f680} ");
+  assert.equal(await term.getByText(/a/g).count(), 2);
+  await assert.rejects(expect(term).toHaveText(/Name/y, { timeout: 100 }), /expected the terminal to show/);
+  await expect(term).not.toHaveText(/Name/y, { timeout: 100 });
+  await term.close();
+});
+
+test("a regex sees screens that are shown for a moment, and a slow one doesn't hold up the terminal", async () => {
+  const frames = Array.from({ length: 30 }, (_, i) => `\x1b[?2026h\x1b[Hframe ${String(i).padStart(2, "0")}\x1b[?2026l`).join("");
+  const term = launch(["node", "-e", `process.stdin.once("data", () => { process.stdout.write(${JSON.stringify(frames)}); setInterval(() => {}, 1000); }); process.stdin.setRawMode(true); process.stdout.write("ready\\r\\n\\r\\n" + "a".repeat(22) + "!")`], { artifacts: out, cols: 40, rows: 6 });
+  await term.waitForText("ready");
+  const brief = [term.waitForText(/frame 0[37]/), term.waitForText(/frame 1(?=2)/)];
+  await term.press("x");
+  assert.deepEqual(await Promise.all(brief), ["frame 03", "frame 1"]);
+  await assert.rejects(term.waitForText(/(a+)+$/, { timeout: 100 }), /timed out after \d+ms waiting for \/\(a\+\)\+\$\//);
+  const started = performance.now();
+  await term.waitForText("frame 29");
+  assert.ok(performance.now() - started < 1000, "the engine was never busy matching");
+  await term.close();
+});
+
 test("compose: drawn at the cursor and never in text(), keys during it send nothing, type() commits, compose(\"\") ends it", async () => {
   const term = launch(["node", path.join(fixtures, "prompt.mjs")], { artifacts: out, cols: 40, rows: 8 });
   await expect(term).toHaveText("Enter sends");
