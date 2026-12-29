@@ -1,7 +1,7 @@
 import { isDeepStrictEqual, inspect } from "node:util";
 
-import { Locator, findParams, type TextQuery } from "./locator.ts";
-import { endedByExit, lastReport, until, waitedFor, type Read } from "./observe.ts";
+import { Locator, untilMatches, type TextQuery } from "./locator.ts";
+import { endedByExit, lastReport, missed, until, waitedFor, type Read } from "./observe.ts";
 import { Terminal } from "./terminal.ts";
 import type { Point, ResumeRecord, ResumeReport, Screen, StatusRecord, StatusReport } from "./types.ts";
 
@@ -113,6 +113,7 @@ function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAsser
         try {
           await terminal.waitForText(text, { timeout, scrollback: options?.scrollback });
         } catch (error) {
+          if (!missed(error)) throw error;
           // fixme: placeholder copy
           fail(`expected the terminal to show ${show(text)} ${waitedFor(timeout, endedByExit(error))}`, (error as { screen?: string }).screen ?? (await terminal.text()));
         }
@@ -240,15 +241,16 @@ function locatorAssertions(locator: Locator, negated: boolean): LocatorAssertion
       try {
         await locator.waitFor({ state: negated ? "hidden" : "visible", timeout });
       } catch (error) {
+        if (!missed(error)) throw error;
         // fixme: placeholder copy
         fail(`expected ${locator} ${negated ? "not " : ""}to be visible ${waitedFor(timeout, endedByExit(error))}`, (error as { screen?: string }).screen ?? (await locator.terminal.text()));
       }
     },
     async toHaveCount(count, options) {
       const timeout = timeoutOf(options);
-      const { passed, reply } = await until(locator.terminal, "find", findParams(locator), (r) => ((r.matches as unknown[]).length === count) !== negated, timeout);
+      const { passed, boxes, exited } = await untilMatches(locator, (boxes) => (boxes.length === count) !== negated, timeout);
       // fixme: placeholder copy
-      if (!passed) fail(`expected ${locator} ${negated ? "not " : ""}to match ${count} places ${waitedFor(timeout, reply.exited === true)}, found ${(reply.matches as unknown[]).length}`, await locator.terminal.text());
+      if (!passed) fail(`expected ${locator} ${negated ? "not " : ""}to match ${count} places ${waitedFor(timeout, exited)}, found ${boxes.length}`, await locator.terminal.text());
     },
   };
 }

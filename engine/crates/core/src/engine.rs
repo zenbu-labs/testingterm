@@ -36,16 +36,31 @@ enum Checking {
 enum Condition {
     Text(String),
     Gone(String),
-    Regex(regex_lite::Regex),
+    // The next texts of the client's watch with this id, which is waiting for the pattern shown.
+    Watch(u64, String),
     Idle(Duration),
     Stable(Duration),
     Exit,
     Title(String),
     Dialog,
-    Sent,
     // A read deferred until what tests can read has changed since `after`, answered then or at the deadline.
     Changed { after: u64, op: String, request: Value },
 }
+
+// The screens (or history) a client is matching against its own pattern. They are kept while the client is busy with earlier ones, so a frame followed by another right away is still seen.
+struct Watch {
+    client: ClientId,
+    id: u64,
+    scrollback: bool,
+    started: Instant,
+    deadline: Instant,
+    unseen: std::collections::VecDeque<String>,
+    last: Option<String>,
+    over: bool,
+}
+
+// A client that falls further behind than this loses the oldest texts, but never the last one.
+const WATCHED_BYTES: usize = 16 * 1024 * 1024;
 
 struct Recording {
     recorder: Recorder,
@@ -187,6 +202,7 @@ pub struct Engine {
     mouse: MouseEncoder,
     clients: HashMap<ClientId, Box<dyn Write + Send>>,
     waits: Vec<Wait>,
+    watches: Vec<Watch>,
     inputs: std::collections::VecDeque<Queued>,
     input_ready: Instant,
     // The earliest the next request's input may follow the last input written.
@@ -266,12 +282,7 @@ fn set_color(terminal: &Terminal, option: ffi::GhosttyTerminalOption, color: Rgb
     }
 }
 
-fn pattern(source: String, flags: &str) -> Result<regex_lite::Regex, String> {
-    let inline: String = flags.chars().filter(|c| matches!(c, 'i' | 'm' | 's')).collect();
-    let source = if inline.is_empty() { source } else { format!("(?{inline}){source}") };
-    regex_lite::Regex::new(&source).map_err(|e| format!("bad regex: {e}"))
-}
-
+// Compiled with JavaScript's syntax and rules, so a test's RegExp matches here exactly when it matches the text it reads.
 fn apply_theme(terminal: &mut Terminal, theme: &Theme) -> Option<ColorScheme> {
     let mut palette = ghostty_vt::default_palette();
     for (slot, color) in palette.iter_mut().zip(&theme.palette) {
@@ -408,6 +419,7 @@ impl Engine {
             visible,
             clients: HashMap::new(),
             waits: Vec::new(),
+            watches: Vec::new(),
             inputs: std::collections::VecDeque::new(),
             input_ready: now,
             quiet_until: now,
@@ -572,6 +584,7 @@ impl Engine {
             Event::Disconnected(id) => {
                 self.clients.remove(&id);
                 self.waits.retain(|w| w.client != id);
+                self.watches.retain(|w| w.client != id);
                 self.abandon_inputs(|q| q.client == id);
                 self.drop_dialogs(id);
                 if id == 0 && !self.config.keep_alive {
@@ -907,13 +920,12 @@ impl Engine {
     }
 
     fn find(&mut self, request: &Value) -> Result<Value, String> {
-        let regex = match (text_param(request, "regex"), text_param(request, "text")) {
-            (Some(source), _) => self::pattern(source, &text_param(request, "flags").unwrap_or_default())?,
-            (None, Some(text)) => regex_lite::Regex::new(&regex_lite::escape(&text)).map_err(|e| e.to_string())?,
+        let text = text_param(request, "text");
+        let Some(text) = text else {
             // fixme: placeholder copy
-            (None, None) => return Err("find needs text or regex".into()),
+            return if param(request, "rows").is_some() { Ok(self.rows()) } else { Err("find needs text or rows".into()) };
         };
-        let exact = text_param(request, "text").is_some() && param(request, "exact").and_then(|v| v.as_bool()).unwrap_or(false);
+        let exact = param(request, "exact").and_then(|v| v.as_bool()).unwrap_or(false);
         let metrics = self.painter.metrics();
         let pad = self.painter.padding as f64;
         let screen = self.screen();
@@ -930,15 +942,12 @@ impl Engine {
                 if cell.text.is_empty() { line.push(' ') } else { line.push_str(&cell.text) }
             }
             let column_at = |byte: usize| columns.iter().rev().find(|(b, _)| *b <= byte).map_or(0, |(_, c)| *c);
-            for m in regex.find_iter(&line) {
-                if m.as_str().is_empty() {
+            for m in line.match_indices(text.as_str()).map(|(at, text)| at..at + text.len()).filter(|m| !m.is_empty()) {
+                if exact && !(line[..m.start].chars().next_back().is_none_or(char::is_whitespace) && line[m.end..].chars().next().is_none_or(char::is_whitespace)) {
                     continue;
                 }
-                if exact && !(line[..m.start()].chars().next_back().is_none_or(char::is_whitespace) && line[m.end()..].chars().next().is_none_or(char::is_whitespace)) {
-                    continue;
-                }
-                let start = column_at(m.start());
-                let last = column_at(m.end() - 1);
+                let start = column_at(m.start);
+                let last = column_at(m.end - 1);
                 let end = last + if screen.cell(last, row).wide { 2 } else { 1 };
                 let width = end - start;
                 let x = pad + start as f64 * metrics.width as f64;
@@ -946,7 +955,7 @@ impl Engine {
                 let w = width as f64 * metrics.width as f64;
                 let h = metrics.height as f64;
                 matches.push(json!({
-                    "text": m.as_str(),
+                    "text": &line[m],
                     "row": row,
                     "col": start,
                     "width": width,
@@ -956,6 +965,31 @@ impl Engine {
             }
         }
         Ok(json!({ "matches": matches }))
+    }
+
+    // Each row up to the last cell the program wrote, for clients that match patterns themselves. `cells` has every cell's length in UTF-16 units, column and width, and is left out when they are all 1 and the column is the index.
+    fn rows(&mut self) -> Value {
+        let metrics = self.painter.metrics();
+        let pad = self.painter.padding;
+        let screen = self.screen();
+        let mut rows = Vec::new();
+        for row in 0..screen.rows {
+            let Some(end) = (0..screen.cols).rev().find(|col| !screen.cell(*col, row).text.is_empty()) else { continue };
+            let mut line = String::new();
+            let mut cells = Vec::new();
+            for col in 0..=end {
+                let cell = screen.cell(col, row);
+                if cell.spacer {
+                    continue;
+                }
+                let text = if cell.text.is_empty() { " " } else { &cell.text };
+                line.push_str(text);
+                cells.push((text.encode_utf16().count(), col, if cell.wide { 2 } else { 1 }));
+            }
+            let plain = cells.iter().enumerate().all(|(at, cell)| *cell == (1, at as u16, 1));
+            rows.push(if plain { json!({ "row": row, "text": line }) } else { json!({ "row": row, "text": line, "cells": cells }) });
+        }
+        json!({ "rows": rows, "cell": { "width": metrics.width, "height": metrics.height }, "padding": pad })
     }
 
     fn scrollback(&mut self) -> Result<String, String> {
@@ -1673,16 +1707,14 @@ impl Engine {
 
     fn start_wait(&mut self, client: ClientId, id: Value, request: &Value) {
         let timeout = param(request, "timeout").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_TIMEOUT);
+        if let Some(watch) = param(request, "watch").and_then(|v| v.as_u64()) {
+            return self.watch(client, id, watch, Duration::from_millis(timeout), request);
+        }
         let ms = |key: &str| param(request, key).and_then(|v| v.as_u64()).map(Duration::from_millis);
         let condition = if let Some(text) = text_param(request, "text") {
             Condition::Text(text)
         } else if let Some(text) = text_param(request, "gone") {
             Condition::Gone(text)
-        } else if let Some(pattern) = text_param(request, "regex") {
-            match self::pattern(pattern, &text_param(request, "flags").unwrap_or_default()) {
-                Ok(regex) => Condition::Regex(regex),
-                Err(error) => return self.reply(client, id, Err(error)),
-            }
         } else if let Some(idle) = ms("idle") {
             Condition::Idle(idle)
         } else if let Some(stable) = ms("stable") {
@@ -1692,7 +1724,8 @@ impl Engine {
         } else if let Some(title) = text_param(request, "title") {
             Condition::Title(title)
         } else {
-            Condition::Sent
+            // fixme: placeholder copy
+            return self.reply(client, id, Err("wait has no condition this engine knows".into()));
         };
         let now = Instant::now();
         let scrollback = param(request, "scrollback").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1700,18 +1733,70 @@ impl Engine {
         self.check_waits(now, Checking::All);
     }
 
+    // The first request starts the watch and its timeout, each one after it asks for the texts since, and `end` says that one matched.
+    fn watch(&mut self, client: ClientId, id: Value, watch: u64, timeout: Duration, request: &Value) {
+        let now = Instant::now();
+        let shown = text_param(request, "shown").unwrap_or_default();
+        let known = self.watches.iter().position(|w| w.client == client && w.id == watch);
+        if param(request, "end").and_then(|v| v.as_bool()) == Some(true) {
+            let started = known.map_or(now, |at| self.watches.remove(at).started);
+            if let Some(profile) = &mut self.profile {
+                profile.span(1, &format!("wait for {shown}"), started, now, json!({}));
+            }
+            return self.reply(client, id, Ok(json!({})));
+        }
+        let at = known.unwrap_or_else(|| {
+            let scrollback = param(request, "scrollback").and_then(|v| v.as_bool()).unwrap_or(false);
+            self.watches.push(Watch { client, id: watch, scrollback, started: now, deadline: now + timeout, unseen: Default::default(), last: None, over: false });
+            self.watches.len() - 1
+        });
+        let Watch { started, deadline, .. } = self.watches[at];
+        self.waits.push(Wait { client, id, condition: Condition::Watch(watch, shown), deadline, started, scrollback: false });
+        self.check_waits(now, Checking::All);
+    }
+
+    fn fill_watches(&mut self, now: Instant, checking: Checking) {
+        let holding = self.updating();
+        let wanted = |w: &Watch| match checking {
+            Checking::All => !w.over && !(w.scrollback && holding),
+            Checking::Frame => !w.over && !w.scrollback,
+            Checking::Status => false,
+        };
+        if !self.watches.iter().any(wanted) {
+            return;
+        }
+        let text = self.watches.iter().any(|w| wanted(w) && !w.scrollback).then(|| self.screen().text());
+        let history = if self.watches.iter().any(|w| wanted(w) && w.scrollback) { self.scrollback().ok() } else { None };
+        for watch in self.watches.iter_mut().filter(|w| wanted(w)) {
+            // Like any wait, one that is checked late still counts what is on the screen then, but only once.
+            watch.over = now >= watch.deadline;
+            let Some(current) = (if watch.scrollback { &history } else { &text }) else { continue };
+            if watch.last.as_ref() == Some(current) {
+                continue;
+            }
+            // History that only grew still has everything the last text had.
+            if watch.scrollback && watch.unseen.back().is_some_and(|unseen| current.starts_with(unseen.as_str())) {
+                watch.unseen.pop_back();
+            }
+            watch.unseen.push_back(current.clone());
+            while watch.unseen.len() > 1 && watch.unseen.iter().map(String::len).sum::<usize>() > WATCHED_BYTES {
+                watch.unseen.pop_front();
+            }
+            watch.last = Some(current.clone());
+        }
+    }
+
     fn describe(condition: &Condition) -> String {
         match condition {
             Condition::Text(t) => format!("text {t:?}"),
             Condition::Gone(t) => format!("text {t:?} to disappear"),
-            Condition::Regex(r) => format!("/{}/", r.as_str()),
+            Condition::Watch(_, shown) => shown.clone(),
             Condition::Idle(d) => format!("{}ms without output", d.as_millis()),
             Condition::Stable(d) => format!("the screen to stay unchanged for {}ms", d.as_millis()),
             Condition::Exit => "the program to exit".into(),
             Condition::Title(t) => format!("title {t:?}"),
             // fixme: placeholder copy
             Condition::Dialog => "a file dialog to open".into(),
-            Condition::Sent => "nothing".into(),
             // fixme: placeholder copy
             Condition::Changed { .. } => "a change".into(),
         }
@@ -1720,20 +1805,22 @@ impl Engine {
     // `Frame` checks only the waits that look at frames, right as one is presented, so a frame followed by another in the same batch of output is still seen.
     // `Status` checks only held status reads, right after a report in the middle of a batch.
     fn check_waits(&mut self, now: Instant, checking: Checking) {
+        self.fill_watches(now, checking);
         let presenting = checking != Checking::All;
         // Pixels reads render the frame, so they wait for the tick rather than slow down output.
         let checked = |w: &Wait| match (checking, &w.condition) {
             (Checking::All, _) => true,
             (Checking::Status, Condition::Changed { op, .. }) => op == "status",
             (Checking::Status, _) => false,
-            (Checking::Frame, Condition::Text(_) | Condition::Gone(_) | Condition::Regex(_)) => !w.scrollback,
+            (Checking::Frame, Condition::Text(_) | Condition::Gone(_)) => !w.scrollback,
+            (Checking::Frame, Condition::Watch(..)) => true,
             (Checking::Frame, Condition::Changed { op, .. }) => op != "pixels" && op != "scrollback",
             (Checking::Frame, _) => false,
         };
         if !self.waits.iter().any(checked) {
             return;
         }
-        let needs_screen = self.waits.iter().filter(|w| checked(w)).any(|w| !matches!(w.condition, Condition::Idle(_) | Condition::Exit | Condition::Sent | Condition::Dialog | Condition::Changed { .. }));
+        let needs_screen = self.waits.iter().filter(|w| checked(w)).any(|w| !matches!(w.condition, Condition::Idle(_) | Condition::Exit | Condition::Dialog | Condition::Watch(..) | Condition::Changed { .. }));
         let state = self.waits.iter().any(|w| matches!(w.condition, Condition::Changed { .. })).then(|| self.state_version());
         let text = if needs_screen { Some(self.screen().text()) } else { None };
         // The history can't be read as it was before an open update, so scrollback waits check again once it is presented.
@@ -1765,7 +1852,7 @@ impl Engine {
             let haystack = if wait.scrollback { history.as_deref() } else { text.as_deref() }.unwrap_or("");
             let mut found: Option<Value> = None;
             match &wait.condition {
-                Condition::Text(_) | Condition::Gone(_) | Condition::Regex(_) if wait.scrollback && holding => {}
+                Condition::Text(_) | Condition::Gone(_) if wait.scrollback && holding => {}
                 Condition::Text(t) => {
                     if haystack.contains(t.as_str()) {
                         found = Some(json!({}));
@@ -1776,9 +1863,12 @@ impl Engine {
                         found = Some(json!({}));
                     }
                 }
-                Condition::Regex(r) => {
-                    if let Some(m) = r.find(haystack) {
-                        found = Some(json!({ "match": m.as_str() }));
+                Condition::Watch(id, _) => {
+                    let watch = self.watches.iter_mut().find(|w| w.client == wait.client && w.id == *id);
+                    if let Some(watch) = watch.filter(|w| !w.unseen.is_empty()) {
+                        let texts = std::mem::take(&mut watch.unseen);
+                        self.reply(wait.client, wait.id, Ok(json!({ "texts": texts })));
+                        continue;
                     }
                 }
                 Condition::Idle(d) | Condition::Stable(d) if self.holds_output_for(&wait, *d) => {}
@@ -1813,7 +1903,6 @@ impl Engine {
                     }
                     None => {}
                 },
-                Condition::Sent => found = Some(json!({})),
                 Condition::Changed { .. } => {}
             }
             let elapsed = now.duration_since(wait.started).as_millis() as u64;
@@ -1825,7 +1914,7 @@ impl Engine {
                 self.reply(wait.client, wait.id, Ok(value));
                 continue;
             }
-            let gives_up_on_exit = finished && matches!(wait.condition, Condition::Text(_) | Condition::Gone(_) | Condition::Regex(_) | Condition::Title(_) | Condition::Dialog);
+            let gives_up_on_exit = finished && matches!(wait.condition, Condition::Text(_) | Condition::Gone(_) | Condition::Watch(..) | Condition::Title(_) | Condition::Dialog);
             if !presenting && (now >= wait.deadline || gives_up_on_exit) {
                 let reason = if gives_up_on_exit {
                     let code = exit.as_ref().and_then(|e| e.0).map_or("unknown".into(), |c| c.to_string());
@@ -1835,6 +1924,9 @@ impl Engine {
                     // fixme: placeholder copy
                     format!("timed out after {elapsed}ms waiting for {}", Self::describe(&wait.condition))
                 };
+                if let Condition::Watch(id, _) = wait.condition {
+                    self.watches.retain(|w| w.client != wait.client || w.id != id);
+                }
                 self.fail_with_screen(wait.client, wait.id, reason);
                 continue;
             }
@@ -3012,10 +3104,12 @@ mod tests {
         let mut engine = engine();
         let replies = Replies::connect(&mut engine);
         output(&mut engine, &format!("{BSU}\x1b[Hdone"));
-        let waits = [(1, r#""text":"done""#), (2, r#""regex":"d.ne""#), (3, r#""text":"done","scrollback":true"#)];
+        let waits = [(1, r#""text":"done""#), (2, r#""watch":1,"shown":"/d.ne/""#), (3, r#""text":"done","scrollback":true"#)];
         for (id, wait) in &waits[..2] {
             engine.request(7, &format!(r#"{{"id":{id},"op":"wait",{wait}}}"#));
         }
+        assert_eq!(replies.take()[0]["texts"], json!([""]), "a watch starts with the screen as it is");
+        engine.request(7, &format!(r#"{{"id":2,"op":"wait",{}}}"#, waits[1].1));
         engine.handle(Event::Exited(Some(0), None));
         engine.handle(Event::OutputEnd);
         let (id, wait) = waits[2];
@@ -4502,6 +4596,73 @@ mod tests {
         output(&mut engine, " last");
         engine.shutdown();
         assert_eq!(engine.screen_json(&json!({}))["text"], "first last");
+    }
+
+    #[test]
+    fn a_watch_hands_over_every_screen_until_it_ends_or_runs_out() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        let next = r#"{"id":1,"op":"wait","watch":4,"shown":"/x/","timeout":60000}"#;
+        engine.request(7, next);
+        assert_eq!(replies.take()[0]["texts"], json!([""]));
+        output(&mut engine, &format!("{BSU}\x1b[Hone{ESU}{BSU}\x1b[Htwo{ESU}{BSU}\x1b[Hred{ESU}"));
+        engine.request(7, next);
+        assert_eq!(replies.take()[0]["texts"], json!(["one", "two", "red"]), "screens shown while the client was busy are kept");
+        engine.request(7, next);
+        engine.tick(Instant::now());
+        assert!(replies.take().is_empty(), "an unchanged screen is not sent again");
+        output(&mut engine, "\x1b[Hsix");
+        engine.tick(Instant::now());
+        assert_eq!(replies.take()[0]["texts"], json!(["six"]));
+        engine.request(7, r#"{"id":2,"op":"wait","watch":4,"shown":"/x/","end":true}"#);
+        assert_eq!(replies.take()[0]["ok"], json!(true));
+        assert!(engine.watches.is_empty());
+        engine.request(7, r#"{"id":2,"op":"wait","regex":"x"}"#);
+        assert!(replies.take()[0]["error"].is_string(), "a condition from another version doesn't pass");
+        let late = r#"{"id":3,"op":"wait","watch":5,"shown":"/x/","timeout":0}"#;
+        engine.request(7, late);
+        assert_eq!(replies.take()[0]["texts"], json!(["six"]), "what is there already counts, even without time to wait");
+        output(&mut engine, "\x1b[Hten");
+        engine.request(7, late);
+        assert!(replies.take()[0]["error"].as_str().unwrap().contains("waiting for /x/"), "a screen that keeps changing doesn't keep the watch alive");
+        assert!(engine.watches.is_empty());
+    }
+
+    #[test]
+    fn a_watch_on_the_history_keeps_text_that_was_cleared_before_the_client_asked() {
+        let mut engine = engine();
+        let replies = Replies::connect(&mut engine);
+        let next = r#"{"id":1,"op":"wait","watch":1,"shown":"/x/","scrollback":true,"timeout":60000}"#;
+        engine.request(7, next);
+        replies.take();
+        for text in ["one", " two", "\x1b[2J\x1b[3J\x1b[Hthree"] {
+            output(&mut engine, text);
+            engine.tick(Instant::now());
+        }
+        engine.request(7, next);
+        let texts = replies.take()[0]["texts"].as_array().unwrap().iter().map(|t| t.as_str().unwrap().trim().to_string()).collect::<Vec<_>>();
+        assert!(texts.contains(&"one two".into()) && !texts.contains(&"one".into()), "{texts:?}");
+        assert!(texts.last().unwrap().ends_with("three"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_watch_that_falls_far_behind_keeps_the_newest_texts() {
+        let mut engine = engine();
+        output(&mut engine, "last");
+        let text = "x".repeat(WATCHED_BYTES / 2 - 1);
+        let now = Instant::now();
+        engine.watches.push(Watch { client: 7, id: 1, scrollback: false, started: now, deadline: now + Duration::from_secs(60), unseen: ["first".to_string(), text.clone(), text.clone()].into(), last: None, over: false });
+        engine.fill_watches(now, Checking::All);
+        assert_eq!(engine.watches[0].unseen.iter().map(String::len).collect::<Vec<_>>(), [text.len(), 4]);
+    }
+
+    #[test]
+    fn rows_end_at_the_last_cell_written_and_map_text_to_columns() {
+        let mut engine = engine();
+        output(&mut engine, "Name: \r\n\r\n\u{1f680} Caf\u{e9}");
+        let rows = engine.find(&json!({ "rows": true })).unwrap()["rows"].clone();
+        assert_eq!(rows[0], json!({ "row": 0, "text": "Name: " }));
+        assert_eq!(rows[1], json!({ "row": 2, "text": "\u{1f680} Caf\u{e9}", "cells": [[2, 0, 2], [1, 2, 1], [1, 3, 1], [1, 4, 1], [1, 5, 1], [1, 6, 1]] }));
     }
 
     #[test]

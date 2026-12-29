@@ -1,5 +1,6 @@
 import { shareInstanceof } from "./context.ts";
-import { read, regexParams, until, waitedFor } from "./observe.ts";
+import { boxes, findParams } from "./find.ts";
+import { read, until, waitedFor } from "./observe.ts";
 import type { Terminal } from "./terminal.ts";
 import type { Box, ClickOptions } from "./types.ts";
 
@@ -14,8 +15,8 @@ export class LocatorError extends Error {
   }
 }
 
-// What the engine's find takes for a locator; a module function so it stays out of the public API.
-export let findParams: (locator: Locator) => Record<string, unknown>;
+// A locator's matches; a module function so it stays out of the public API.
+export let untilMatches: (locator: Locator, pass: (boxes: Box[]) => boolean, timeout: number) => Promise<{ passed: boolean; boxes: Box[]; exited: boolean }>;
 
 export class Locator {
   readonly terminal: Terminal;
@@ -24,7 +25,10 @@ export class Locator {
   private readonly index: number | null;
 
   static {
-    findParams = (locator) => (locator.query instanceof RegExp ? regexParams(locator.query) : { ...regexParams(locator.query), exact: locator.exact });
+    untilMatches = async (locator, pass, timeout) => {
+      const { passed, reply } = await until(locator.terminal, "find", findParams(locator.query, locator.exact), (r) => pass(boxes(r, locator.query)), timeout);
+      return { passed, boxes: boxes(reply, locator.query), exited: reply.exited === true };
+    };
   }
 
   constructor(terminal: Terminal, query: TextQuery, exact: boolean, index: number | null) {
@@ -60,7 +64,7 @@ export class Locator {
   // fixme: placeholder copy
   /** Every current match, without waiting. */
   async all(): Promise<Box[]> {
-    return (await read(this.terminal, "find", findParams(this))).matches as Box[];
+    return boxes(await read(this.terminal, "find", findParams(this.query, this.exact)), this.query);
   }
 
   // fixme: placeholder copy
@@ -85,16 +89,15 @@ export class Locator {
   /** Wait for the text, then return where it is on screen. Errors if several places match and no index was chosen. */
   async box(options: { timeout?: number } = {}): Promise<Box> {
     const timeout = options.timeout ?? this.terminal.timeout;
-    const { reply } = await until(this.terminal, "find", findParams(this), (r) => this.pick(r.matches as Box[]) !== null, timeout);
-    const boxes = reply.matches as Box[];
+    const { boxes, exited } = await untilMatches(this, (boxes) => this.pick(boxes) !== null, timeout);
     const picked = this.pick(boxes);
     if (picked === "ambiguous") {
       const places = boxes.map((b) => `  row ${b.row}, col ${b.col}: ${JSON.stringify(b.text)}`).join("\n");
       // fixme: placeholder copy
-      throw await this.failure(`matched ${boxes.length} places; use .first(), .last() or .nth(i) to pick one:\n${places}`, reply.exited === true);
+      throw await this.failure(`matched ${boxes.length} places; use .first(), .last() or .nth(i) to pick one:\n${places}`, exited);
     }
     // fixme: placeholder copy
-    if (!picked) throw await this.failure(`did not appear ${waitedFor(timeout, reply.exited === true)}`, reply.exited === true);
+    if (!picked) throw await this.failure(`did not appear ${waitedFor(timeout, exited)}`, exited);
     return picked;
   }
 
@@ -115,9 +118,9 @@ export class Locator {
       await this.terminal.waitForGone(this.query, { timeout });
       return;
     }
-    const { passed, reply } = await until(this.terminal, "find", findParams(this), (r) => (r.matches as Box[]).length === 0, timeout);
+    const { passed, exited } = await untilMatches(this, (boxes) => boxes.length === 0, timeout);
     // fixme: placeholder copy
-    if (!passed) throw await this.failure(`did not go away ${waitedFor(timeout, reply.exited === true)}`, reply.exited === true);
+    if (!passed) throw await this.failure(`did not go away ${waitedFor(timeout, exited)}`, exited);
   }
 
   // fixme: placeholder copy

@@ -9,7 +9,8 @@ import { resolveCapabilities } from "./capabilities.ts";
 import { resumeTarget, type ResumeState } from "./resume.ts";
 import { syncTheme } from "./sync.ts";
 import { Locator, type TextQuery } from "./locator.ts";
-import { internals, regexParams, type Read } from "./observe.ts";
+import { boxes, findParams } from "./find.ts";
+import { internals, waitForMatch, type Read } from "./observe.ts";
 import type {
   Box,
   CapabilitiesOption,
@@ -579,8 +580,7 @@ export class Terminal {
   // fixme: placeholder copy
   /** Every place `text` appears on the screen right now, with pixel and cell positions. */
   async find(text: TextQuery): Promise<Box[]> {
-    const reply = await this.connection.request<{ matches: Box[] }>("find", regexParams(text));
-    return reply.matches;
+    return boxes(await this.connection.request("find", findParams(text)), text);
   }
 
   private wait(params: Record<string, unknown>, options: WaitOptions, action: string): Promise<Reply> {
@@ -591,8 +591,13 @@ export class Terminal {
   // fixme: placeholder copy
   /** Wait until the text (or a regex match) is on the screen. Resolves with the matched text. */
   async waitForText(text: TextQuery, options: WaitOptions = {}): Promise<string> {
-    const reply = await this.wait(regexParams(text), options, `wait for ${String(text)}`);
-    return (reply.match as string | undefined) ?? String(text);
+    const action = `wait for ${String(text)}`;
+    if (text instanceof RegExp) {
+      this.step(action);
+      return (await this.tag(waitForMatch(this.connection, text, { timeout: options.timeout ?? this.timeout, scrollback: options.scrollback ?? false }))).match;
+    }
+    await this.wait({ text }, options, action);
+    return String(text);
   }
 
   // fixme: placeholder copy

@@ -1,5 +1,4 @@
-import type { Reply } from "./engine.ts";
-import type { TextQuery } from "./locator.ts";
+import type { Connection, Reply } from "./engine.ts";
 import type { Terminal } from "./terminal.ts";
 
 // A read's reply, with the engine's state version at the time of the read. A closed terminal's cached state has none.
@@ -27,14 +26,34 @@ export async function until(terminal: Terminal, op: string, params: Record<strin
   }
 }
 
-export function regexParams(query: TextQuery, key: "text" | "gone" = "text"): Record<string, unknown> {
-  if (query instanceof RegExp) return { regex: query.source, flags: query.flags };
-  return { [key]: query };
+let watches = 0;
+
+// Waits until `regex` matches the screen, or the history with `scrollback`. The engine hands over every screen it shows and also ends the wait, at the timeout or when the program exits.
+export async function waitForMatch(connection: Connection, regex: RegExp, options: { timeout: number; scrollback: boolean }): Promise<{ match: string; elapsedMs: number }> {
+  const started = performance.now();
+  const own = new RegExp(regex);
+  const watch = { watch: ++watches, shown: String(regex) };
+  for (;;) {
+    const { texts } = await connection.request<Reply & { texts: string[] }>("wait", { ...watch, ...options });
+    for (const text of texts) {
+      own.lastIndex = 0;
+      const match = own.exec(text)?.[0];
+      if (match === undefined) continue;
+      // It matched, whatever becomes of the terminal now.
+      connection.request("wait", { ...watch, end: true }).catch(() => {});
+      return { match, elapsedMs: Math.round(performance.now() - started) };
+    }
+  }
 }
 
 // Whether a failed wait ended because the program had exited: engine wait failures and locator failures carry `exited`.
 export function endedByExit(error: unknown): boolean {
   return (error as { exited?: boolean }).exited === true;
+}
+
+// A wait that ran out, or ended with the program, carries the screen it ended on. Any other error (the engine is gone, say) says nothing about the screen.
+export function missed(error: unknown): boolean {
+  return (error as { screen?: string }).screen !== undefined;
 }
 
 // What the terminal did with a program's last OSC report (resume or status), for messages that say why nothing matched.
