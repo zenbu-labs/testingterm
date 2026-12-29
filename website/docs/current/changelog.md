@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.60
+
+- CLI commands always exit once they are done. `testingterm new` was once seen hanging after its terminal had started, because its connection to the terminal never finished closing. (#124)
+
 ## 0.0.59
 
 - On macOS, `launch` tries again for a moment when the system refuses a terminal device ("failed to openpty: Device not configured"), which can happen when many terminals start and close at once. (#123)

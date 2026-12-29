@@ -847,6 +847,20 @@ test("new stops an engine that never says it is listening, and says why it did n
   fs.rmSync(sockets, { recursive: true, force: true });
 });
 
+test("new exits when the engine never closes its side of the connection", () => {
+  const pidFile = path.join(state, "holding.pid");
+  const own = fs.mkdtempSync(path.join(os.tmpdir(), "tt-hold-"));
+  const holding = { ...env, TESTINGTERM_ENGINE: path.join(import.meta.dirname, "fixtures", "holding-engine.mjs"), TESTINGTERM_SOCKETS_DIR: own, TESTINGTERM_STATE_DIR: path.join(own, "state"), PID_OUT: pidFile };
+  try {
+    const started = spawnSync(process.execPath, [cli, "new", "--", "true"], { env: holding, encoding: "utf8", timeout: 10_000 });
+    assert.equal(started.status, 0, `${started.signal} ${started.stderr}`);
+    assert.match(started.stdout, /^\w{4}\n/);
+  } finally {
+    process.kill(Number(fs.readFileSync(pidFile, "utf8")));
+    fs.rmSync(own, { recursive: true, force: true });
+  }
+});
+
 test("new says why the terminal did not start when its engine fails after the command connected", () => {
   const sockets = fs.mkdtempSync(path.join(os.tmpdir(), "tt-sock-"));
   const failing = { ...env, TESTINGTERM_ENGINE: path.join(import.meta.dirname, "fixtures", "failing-engine.mjs"), TESTINGTERM_SOCKETS_DIR: sockets };
