@@ -3657,9 +3657,8 @@ mod tests {
         assert!(engine.input_ready >= before + ESCAPE_GAP);
         engine.input_ready = Instant::now();
         output(&mut engine, "\x1b[>1u");
-        let before = Instant::now();
         engine.request(7, r#"{"id":3,"op":"press","keys":["Escape","a"]}"#);
-        assert!(engine.inputs.front().unwrap().at < before + Duration::from_millis(30));
+        assert!(engine.inputs.front().unwrap().at <= Instant::now() + KEY_GAP);
     }
 
     #[test]
@@ -3882,9 +3881,11 @@ mod tests {
     fn a_disconnect_keeps_other_clients_input_and_its_pace() {
         let mut engine = engine();
         let sent = Sent::to_program(&engine);
+        hold_inputs(&mut engine);
         engine.request(8, r#"{"id":1,"op":"type","text":"abc","delay":100}"#);
         engine.request(7, r#"{"id":1,"op":"type","text":"dropped","delay":100}"#);
         engine.request(8, r#"{"id":2,"op":"type","text":"d"}"#);
+        tick_next(&mut engine);
         let next = engine.inputs.front().unwrap().at;
         engine.handle(Event::Disconnected(7));
         assert_eq!(ms(engine.inputs.iter().map(|q| q.at - next)), [0.0, 100.0, 105.0]);
@@ -4241,6 +4242,15 @@ mod tests {
         assert!(engine.ripple.unwrap().2 > first);
     }
 
+    // Input goes out only when a test ticks to it, however long the test itself takes.
+    fn hold_inputs(engine: &mut Engine) {
+        engine.input_ready = Instant::now() + Duration::from_secs(60);
+    }
+
+    fn tick_next(engine: &mut Engine) {
+        engine.tick(engine.inputs.front().unwrap().at);
+    }
+
     #[test]
     fn a_client_that_leaves_mid_click_gets_its_button_released_and_its_other_clicks_dropped() {
         let mut engine = engine();
@@ -4249,8 +4259,10 @@ mod tests {
         Replies::connect(&mut engine);
         let other = Replies::default();
         engine.handle(Event::Connected(8, Box::new(other.clone())));
+        hold_inputs(&mut engine);
         engine.request(7, r#"{"id":1,"op":"mouse","action":"click","x":4,"y":0,"unit":"cell","count":2,"mods":["shift"]}"#);
         engine.request(8, r#"{"id":1,"op":"press","keys":["x"]}"#);
+        tick_next(&mut engine);
         assert_eq!(sent.take(), "\x1b[<4;5;1M");
         assert!(engine.clicking.is_some());
         engine.handle(Event::Disconnected(7));
@@ -4304,8 +4316,7 @@ mod tests {
         engine.request(7, r#"{"id":1,"op":"mouse","action":"down","x":0,"y":0,"unit":"cell"}"#);
         engine.request(7, r#"{"id":2,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell","button":"right"}"#);
         engine.request(7, r#"{"id":3,"op":"mouse","action":"move","x":1,"y":0,"unit":"cell"}"#);
-        for _ in 0..3 {
-            let at = engine.inputs.front().unwrap().at;
+        while let Some(at) = engine.inputs.front().map(|q| q.at) {
             engine.tick(at);
         }
         assert_eq!(sent.take(), "\x1b[<0;1;1M\x1b[<2;1;1M\x1b[<2;1;1m\x1b[<32;2;1M", "the move still reports the left button held");
@@ -4397,8 +4408,10 @@ mod tests {
         output(&mut engine, "\x1b[?1000h\x1b[?1006h");
         let sent = Sent::to_program(&engine);
         Replies::connect(&mut engine);
+        hold_inputs(&mut engine);
         engine.request(7, r#"{"id":1,"op":"press","keys":["a","b"]}"#);
         engine.request(7, r#"{"id":2,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell"}"#);
+        tick_next(&mut engine);
         assert_eq!(sent.take(), "a");
         let now = engine.inputs.back().unwrap().at + Duration::from_millis(30);
         engine.tick(now);
@@ -4412,7 +4425,9 @@ mod tests {
         output(&mut engine, "\x1b[?1000h\x1b[?1006h");
         let sent = Sent::to_program(&engine);
         Replies::connect(&mut engine);
+        hold_inputs(&mut engine);
         engine.request(7, r#"{"id":1,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell"}"#);
+        tick_next(&mut engine);
         let late = engine.inputs.front().unwrap().at + Duration::from_millis(20);
         engine.tick(late);
         sent.take();
@@ -4427,8 +4442,10 @@ mod tests {
         output(&mut engine, "\x1b[?1000h\x1b[?1006h");
         let sent = Sent::to_program(&engine);
         Replies::connect(&mut engine);
+        hold_inputs(&mut engine);
         engine.request(7, r#"{"id":1,"op":"mouse","action":"click","x":0,"y":0,"unit":"cell"}"#);
         engine.request(7, r#"{"id":2,"op":"press","keys":["x"]}"#);
+        tick_next(&mut engine);
         sent.take();
         let late = engine.inputs.back().unwrap().at + Duration::from_millis(20);
         engine.tick(late);

@@ -27,6 +27,23 @@ test("waits for exit and reports the code", async () => {
   await term.close();
 });
 
+test("a missing program says command not found and exits with 127", async () => {
+  for (const program of ["no-such-program", "/no/such/program"]) {
+    const term = launch([program], { artifacts: out });
+    assert.equal((await term.waitForExit()).exitCode, 127);
+    assert.equal((await term.text()).trim(), `${program}: command not found`);
+    await term.close();
+  }
+});
+
+test("a program behind something that is not a folder shows the real error, not command not found", async () => {
+  const file = path.join(out, "not-a-folder");
+  fs.writeFileSync(file, "");
+  const term = launch([path.join(file, "tool")], { artifacts: out });
+  await assert.rejects(term.waitForExit(), (error) => error.message.includes("could not start") && error.message.includes("Not a directory"));
+  await term.close().catch(() => {});
+});
+
 test("fails a wait with the screen attached", async () => {
   const term = launch("echo nope; sleep 5", { artifacts: out, timeout: 200 });
   await assert.rejects(term.waitForText("never"), (error) => error.message.includes("timed out") && error.screen.includes("nope"));
