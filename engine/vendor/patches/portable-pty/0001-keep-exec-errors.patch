@@ -1,0 +1,12 @@
+--- a/src/unix.rs
++++ b/src/unix.rs
+@@ -170,7 +170,8 @@
+         }
+         for fd in fds {
+             unsafe {
+-                libc::close(fd);
++                // Closed by exec instead of here: std reports a failed exec through one of them.
++                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+             }
+         }
+     }

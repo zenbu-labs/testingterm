@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -42,6 +43,40 @@ test("a program behind something that is not a folder shows the real error, not 
   const term = launch([path.join(file, "tool")], { artifacts: out });
   await assert.rejects(term.waitForExit(), (error) => error.message.includes("could not start") && error.message.includes("Not a directory"));
   await term.close().catch(() => {});
+});
+
+test("a script whose interpreter is missing names it and exits with 127", async () => {
+  const dir = path.join(out, "broken-scripts");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "broken-tool"), "#!/no/such/interpreter -x\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "windows.sh"), "#!/bin/sh\r\necho hi\r\n", { mode: 0o755 });
+  for (const [program, interpreter] of [
+    [path.join(dir, "broken-tool"), "/no/such/interpreter"],
+    ["broken-tool", "/no/such/interpreter"],
+    ["./windows.sh", "/bin/sh\\r"],
+  ]) {
+    const term = launch([program], { artifacts: out, cols: 300, cwd: dir, env: { PATH: `${dir}:${process.env.PATH}` } });
+    assert.deepEqual(await term.waitForExit(), { exitCode: 127, signal: null });
+    assert.equal((await term.text()).trim(), `could not start ${program}: its interpreter ${interpreter} does not exist`);
+    await term.close();
+  }
+});
+
+test("a named pipe as the program fails instead of hanging", async () => {
+  const pipe = path.join(out, "pipe");
+  execFileSync("mkfifo", ["-m", "755", pipe]);
+  const term = launch([pipe], { artifacts: out });
+  await assert.rejects(term.waitForExit(), (error) => error.message.includes(`could not start ${pipe}: Permission denied`));
+  await term.close().catch(() => {});
+});
+
+test("a program starts with no files open but its terminal", async () => {
+  const term = launch(["/bin/sh", "-c", "for fd in /dev/fd/*; do echo \"open ${fd##*/}\"; done; echo done"], { artifacts: out });
+  await expect(term).toHaveText("done");
+  const open = [...(await term.text()).matchAll(/open (\d+)/g)].map((match) => Number(match[1]));
+  assert.deepEqual(open.filter((fd) => fd <= 2), [0, 1, 2]);
+  assert.ok(open.length <= 4, `only the folder being listed may be open too: ${open}`);
+  await term.close();
 });
 
 test("fails a wait with the screen attached", async () => {
