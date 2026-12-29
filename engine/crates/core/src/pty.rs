@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
@@ -170,6 +170,9 @@ impl Writer {
     }
 }
 
+const PTY_RETRIES: usize = 5;
+const PTY_RETRY_PAUSE: Duration = Duration::from_millis(5);
+
 pub struct Pty {
     master: Box<dyn MasterPty + Send>,
     pub writer: Writer,
@@ -249,7 +252,7 @@ impl Pty {
         let t0 = std::time::Instant::now();
         let debug = std::env::var_os("TESTINGTERM_DEBUG").is_some();
         let mark = |label: &str| if debug { eprintln!("[pty] {label} {:.2}ms", t0.elapsed().as_secs_f64() * 1000.0) };
-        let pair = native_pty_system().openpty(size(config.cols, config.rows, cell)).map_err(|e| e.to_string())?;
+        let pair = open_retrying(|| native_pty_system().openpty(size(config.cols, config.rows, cell))).map_err(|e| e.to_string())?;
         mark("openpty");
         let argv = if config.command.is_empty() { vec![default_shell()] } else { config.command.clone() };
         let mut command = CommandBuilder::new(&argv[0]);
@@ -444,6 +447,17 @@ impl Pty {
     }
 }
 
+// macOS sometimes refuses a pty ("Device not configured") while other programs' ptys are closing, and grants the next one.
+fn open_retrying<T, E>(mut open: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    for _ in 0..PTY_RETRIES {
+        if let Ok(pair) = open() {
+            return Ok(pair);
+        }
+        std::thread::sleep(PTY_RETRY_PAUSE);
+    }
+    open()
+}
+
 fn default_shell() -> String {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())
 }
@@ -487,5 +501,21 @@ mod tests {
         writer.write(&[b'x'; 150]);
         assert_eq!(*sizes.0.lock().unwrap(), vec![64, 64, 22]);
         assert_eq!((rest_of_piece(100, 64), rest_of_piece(128, 64), rest_of_piece(0, 64), rest_of_piece(100, 0)), (28, 0, 0, 0));
+    }
+
+    #[test]
+    fn opening_a_pty_is_tried_again_and_still_fails_when_it_never_works() {
+        let mut opened = 0;
+        let mut open_at = |attempt: usize| {
+            opened = 0;
+            let result = open_retrying(|| {
+                opened += 1;
+                if opened == attempt { Ok(opened) } else { Err(opened) }
+            });
+            (result, opened)
+        };
+        assert_eq!(open_at(1), (Ok(1), 1));
+        assert_eq!(open_at(2), (Ok(2), 2));
+        assert_eq!(open_at(usize::MAX), (Err(PTY_RETRIES + 1), PTY_RETRIES + 1), "the last error is reported");
     }
 }

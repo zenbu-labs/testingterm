@@ -847,6 +847,17 @@ test("new stops an engine that never says it is listening, and says why it did n
   fs.rmSync(sockets, { recursive: true, force: true });
 });
 
+test("new says why the terminal did not start when its engine fails after the command connected", () => {
+  const sockets = fs.mkdtempSync(path.join(os.tmpdir(), "tt-sock-"));
+  const failing = { ...env, TESTINGTERM_ENGINE: path.join(import.meta.dirname, "fixtures", "failing-engine.mjs"), TESTINGTERM_SOCKETS_DIR: sockets };
+  const started = spawnSync(process.execPath, [cli, "new", "--", "true"], { env: failing, encoding: "utf8" });
+  assert.equal(started.stdout, "");
+  assert.equal(started.stderr, "testingterm new: the terminal did not start: testingterm-engine: failed to openpty\n");
+  assert.equal(started.status, 1);
+  assert.deepEqual(fs.readdirSync(sockets), []);
+  fs.rmSync(sockets, { recursive: true, force: true });
+});
+
 test("type --delay holds later input only between its characters, and not at all once stopped", async () => {
   const fixture = path.join(import.meta.dirname, "fixtures", "keytimes.mjs");
   const id = tt("new", "--", "node", fixture).split("\n")[0].trim();
