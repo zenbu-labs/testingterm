@@ -1,0 +1,25 @@
+diff -ru a/build.rs b/build.rs
+--- a/build.rs
++++ b/build.rs
+@@ -314,6 +314,8 @@
+     }
+ 
+     pub fn compile() {
++        println!("cargo:rerun-if-changed=build.rs");
++        println!("cargo:rerun-if-changed=upstream");
+         let target = Target::from_env();
+ 
+         compile_and_add_openh264_static_lib(&target, "common", "upstream/codec/common", ".", &[]);
+diff -ru a/upstream/codec/encoder/core/src/encoder_ext.cpp b/upstream/codec/encoder/core/src/encoder_ext.cpp
+--- a/upstream/codec/encoder/core/src/encoder_ext.cpp
++++ b/upstream/codec/encoder/core/src/encoder_ext.cpp
+@@ -2738,7 +2738,8 @@
+         const int32_t kiMbSize = pCurLayer->iMbHeight * pCurLayer->iMbWidth;
+         pFeatureSearchPreparation->bFMESwitchFlag = CalcFMESwitchFlag (pFeatureSearchPreparation->uiFMEGoodFrameCount,
+             pFeatureSearchPreparation->iHighFreMbCount * 100 / kiMbSize, pCtx->pVaa->sVaaCalcInfo.iFrameSad / kiMbSize,
+-            pVaaExt->sScrollDetectInfo.bScrollDetectFlag);
++            pVaaExt->sScrollDetectInfo.bScrollDetectFlag
++            && (pVaaExt->sScrollDetectInfo.iScrollMvX | pVaaExt->sScrollDetectInfo.iScrollMvY));
+ 
+         //PerformFMEPreprocess
+         SScreenBlockFeatureStorage* pScreenBlockFeatureStorage = pCurLayer->pRefPic->pScreenBlockFeatureStorage;

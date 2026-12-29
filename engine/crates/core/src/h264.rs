@@ -245,4 +245,28 @@ mod tests {
         assert_eq!(&yuv[16..20], &[128, 128, 90, 239]);
         assert_eq!(&yuv[20..24], &[128, 128, 239, 110]);
     }
+
+    #[test]
+    fn a_still_frame_costs_much_less_than_a_scrolled_one() {
+        let (width, height, line) = (1280, 720, 36);
+        let page = busy_frame(width, height + 8 * line, 0);
+        // One thread, so all of the encoder's work counts as this thread's.
+        let cheapest = |step: usize| {
+            let mut encoder = H264::open(width as u32, height as u32, 30, 1).unwrap();
+            let mut encode = |n: usize| {
+                let cpu = || {
+                    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+                    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+                    time.tv_sec as i64 * 1_000_000_000 + time.tv_nsec as i64
+                };
+                let start = cpu();
+                encoder.encode(&page[n * step * width * 4..][..width * height * 4]).unwrap();
+                cpu() - start
+            };
+            encode(0);
+            (1..8).map(encode).min().unwrap()
+        };
+        let (still, scrolled) = (cheapest(0), cheapest(line));
+        assert!(still * 2 < scrolled, "a still frame took {still}ns, a scrolled one {scrolled}ns");
+    }
 }

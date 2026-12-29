@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.57
+
+- Recording a video takes less CPU while the screen is mostly still. The encoder often searched the whole picture for moved content when nothing had moved; such a frame now takes it about a third of the CPU. Videos are about the same size as before, or around 10% larger when only a small part of the screen scrolls. Screens that scroll as a whole cost the same. (#120)
+
 ## 0.0.56
 
 - `--video retain-on-failure` costs a passing test about as much as `--video off`. It used to draw and encode every frame and then delete the file. Frames are now kept in memory, and only a failed test's are made into a video, so closing the terminal of a failed test takes longer. (#119)
