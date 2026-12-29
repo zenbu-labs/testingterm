@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.55
+
+- File dialogs: `POSIX path of` a chosen folder inside `tell application "System Events"` has no `/` at its end, like the real osascript's. (#117)
+
 ## 0.0.54
 
 - File dialogs: an `osascript` script that chooses several files or folders and joins their paths in a `repeat with f in picked` loop is answered like the others, and prints what osascript prints. It used to be refused as unsupported. (#115)
