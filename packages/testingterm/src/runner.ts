@@ -174,9 +174,15 @@ function describeError(error: unknown): { message: string; screen?: string } {
 async function finish(scope: Scope, failed: boolean, error?: unknown): Promise<string[]> {
   const produced = [...scope.produced];
   const culprit = (error as { terminal?: unknown } | null)?.terminal;
-  for (const terminal of [...scope.terminals]) {
+  const terminals = [...scope.terminals];
+  for (const terminal of terminals) {
     if (failed && (!culprit || culprit === terminal)) produced.push(...(await terminal.failureArtifacts().catch(() => [])));
-    const summary = (await (terminal as unknown as Terminal).close({ keepVideo: failed }).catch(() => ({}))) as { video?: string; profile?: string };
+  }
+  // Closed together, so no program runs on, into its own video, while another terminal's is encoded.
+  const summaries = await Promise.all(
+    terminals.map((terminal) => (terminal as unknown as Terminal).close({ keepVideo: failed }).catch((): { video?: string; profile?: string } => ({}))),
+  );
+  for (const summary of summaries) {
     if (summary.video) produced.push(summary.video);
     if (summary.profile) produced.push(summary.profile);
   }

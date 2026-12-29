@@ -182,6 +182,8 @@ pub struct Config {
     pub stdio: bool,
     pub listen: Option<String>,
     pub record: Option<String>,
+    // The video at `record` may never be wanted: hold its frames, and encode them only if the terminal closes with it kept.
+    pub hold_video: bool,
     pub fps: u32,
     pub overlay: bool,
     pub profile: Option<String>,
@@ -210,6 +212,7 @@ impl Default for Config {
             stdio: false,
             listen: None,
             record: None,
+            hold_video: false,
             fps: 30,
             overlay: true,
             profile: None,

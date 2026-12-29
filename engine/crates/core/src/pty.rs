@@ -176,6 +176,7 @@ pub struct Pty {
     killer: Box<dyn ChildKiller + Send + Sync>,
     pub pid: Option<u32>,
     pub program: Program,
+    killed: Arc<AtomicBool>,
 }
 
 // The program's pid until the pty-wait thread reaps it; from then on the kernel may give the pid to another process,
@@ -325,6 +326,9 @@ impl Pty {
         let [exit_read, exit_write] = exit_pipe;
 
         let output = events.clone();
+        let killed = Arc::new(AtomicBool::new(false));
+        // A program that survives the hangup can go on printing, and nobody takes its output any more.
+        let ignored = killed.clone();
         std::thread::Builder::new()
             .name("pty-reader".into())
             .spawn(move || {
@@ -348,6 +352,7 @@ impl Pty {
                         match reader.read(&mut buffer) {
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                             Ok(0) | Err(_) => break,
+                            Ok(_) if ignored.load(Ordering::Relaxed) => {}
                             Ok(n) => output.send(Event::Output(Instant::now(), buffer[..n].to_vec())),
                         }
                         continue;
@@ -356,7 +361,8 @@ impl Pty {
                         while readable(master_fd, 2) {
                             match reader.read(&mut buffer) {
                                 Ok(0) | Err(_) => break,
-                                Ok(n) => output.send(Event::Output(Instant::now(), buffer[..n].to_vec())),
+                                Ok(_) if ignored.load(Ordering::Relaxed) => {}
+                            Ok(n) => output.send(Event::Output(Instant::now(), buffer[..n].to_vec())),
                             }
                         }
                         break;
@@ -389,7 +395,7 @@ impl Pty {
             })
             .map_err(|e| e.to_string())?;
 
-        Ok(Pty { master: pair.master, writer: Writer::new(writer, Some(master_fd), config.capabilities.write_size()), killer, pid, program })
+        Ok(Pty { master: pair.master, writer: Writer::new(writer, Some(master_fd), config.capabilities.write_size()), killer, pid, program, killed })
     }
 
     pub fn write(&self, bytes: &[u8]) {
@@ -428,6 +434,7 @@ impl Pty {
     }
 
     pub fn kill(&mut self) {
+        self.killed.store(true, Ordering::Relaxed);
         if let Some(pid) = self.pid {
             unsafe {
                 libc::kill(-(pid as i32), libc::SIGHUP);

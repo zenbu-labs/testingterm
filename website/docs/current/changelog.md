@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.56
+
+- `--video retain-on-failure` costs a passing test about as much as `--video off`. It used to draw and encode every frame and then delete the file. Frames are now kept in memory, and only a failed test's are made into a video, so closing the terminal of a failed test takes longer. (#119)
+
 ## 0.0.55
 
 - File dialogs: `POSIX path of` a chosen folder inside `tell application "System Events"` has no `/` at its end, like the real osascript's. (#117)

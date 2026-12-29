@@ -21,6 +21,7 @@ export interface EngineConfig {
   stdio: boolean;
   listen?: string;
   record?: string;
+  holdVideo?: boolean;
   fps: number;
   overlay: boolean;
   profile?: string;
