@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.54
+
+- File dialogs: an `osascript` script that chooses several files or folders and joins their paths in a `repeat with f in picked` loop is answered like the others, and prints what osascript prints. It used to be refused as unsupported. (#115)
+
 ## 0.0.53
 
 - Regexes are matched by JavaScript itself everywhere: `toHaveText`, `waitForText`, `find`, `getByText`, and `--regex` in `testingterm wait` and `find`. Lookaheads, lookbehinds, backreferences and the `v` flag used to be rejected by the engine, and `toHaveText` reported that at once as text missing from the screen. The CLI's `--regex` takes JavaScript syntax too, and flags still go at its start, like `(?i)` or `(?mu)`. (#113)

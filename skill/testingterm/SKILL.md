@@ -173,7 +173,8 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 - File dialogs: like the clipboard, each terminal stands in for the system's
   open-file and choose-folder dialogs. A program that runs `osascript` with a
   `choose file` / `choose folder` script (from `-e`, a script file or stdin,
-  inside any `tell` block, `activate` allowed), `zenity --file-selection` or
+  inside any `tell` block, `activate` allowed; a `repeat with f in picked` loop
+  that joins the paths works too), `zenity --file-selection` or
   `kdialog --getopenfilename` / `--getexistingdirectory` waits for the test
   instead of opening a desktop window. A file dialog the stand-in can't
   answer (save dialogs: `choose file name`, `zenity --save`, `kdialog

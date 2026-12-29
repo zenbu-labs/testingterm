@@ -42,11 +42,20 @@ pub struct Request {
     pub location: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Shape {
     Alias,
     Posix,
     Text,
+    // Text the script puts together: `start`, then `each` once for every chosen path.
+    Built { start: String, each: Vec<Piece> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Piece {
+    Text(String),
+    Posix,
+    Hfs,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -195,6 +204,13 @@ fn answer(print: &Print, paths: Option<&[String]>, folder: bool, out: &mut dyn W
         (Print::Osascript { shape, posix, file, .. }, Some(paths)) => {
             let real: Vec<String> = paths.iter().map(|p| std::fs::canonicalize(p).map_or(p.clone(), |r| r.to_string_lossy().into_owned())).collect();
             let hfs: Vec<String> = real.iter().map(|p| hfs_path(p, folder)).collect();
+            let posix_path = |path: &String| format!("{path}{}", if folder && path != "/" { "/" } else { "" });
+            // A list of several has no POSIX path, whatever the script prints after asking for it.
+            if let Some(posix) = posix.filter(|_| real.len() > 1) {
+                let list = hfs.iter().map(|h| format!("alias \"{h}\"")).collect::<Vec<_>>().join(", ");
+                let _ = writeln!(err, "{}: execution error: Can’t get POSIX path of {{{list}}}. (-1728)", place(file, posix));
+                return 1;
+            }
             match shape {
                 Shape::Alias => {
                     let _ = writeln!(out, "{}", hfs.iter().map(|h| format!("alias {h}")).collect::<Vec<_>>().join(", "));
@@ -202,13 +218,21 @@ fn answer(print: &Print, paths: Option<&[String]>, folder: bool, out: &mut dyn W
                 Shape::Text => {
                     let _ = writeln!(out, "{}", hfs.concat());
                 }
-                Shape::Posix if real.len() > 1 => {
-                    let list = hfs.iter().map(|h| format!("alias \"{h}\"")).collect::<Vec<_>>().join(", ");
-                    let _ = writeln!(err, "{}: execution error: Can’t get POSIX path of {{{list}}}. (-1728)", place(file, posix.unwrap_or_default()));
-                    return 1;
-                }
                 Shape::Posix => {
-                    let _ = writeln!(out, "{}{}", real[0], if folder && real[0] != "/" { "/" } else { "" });
+                    let _ = writeln!(out, "{}", posix_path(&real[0]));
+                }
+                Shape::Built { start, each } => {
+                    let mut text = start.clone();
+                    for (real, hfs) in real.iter().zip(&hfs) {
+                        for piece in each {
+                            match piece {
+                                Piece::Text(piece) => text.push_str(piece),
+                                Piece::Posix => text.push_str(&posix_path(real)),
+                                Piece::Hfs => text.push_str(hfs),
+                            }
+                        }
+                    }
+                    let _ = writeln!(out, "{text}");
                 }
             }
             0
@@ -516,6 +540,23 @@ fn excerpt(script: &str, from: usize, to: usize) -> String {
     }
 }
 
+// Not `tab`, which is a class of its own in a `tell` block for Terminal or Safari.
+const CONSTANTS: [(&str, &str); 3] = [("linefeed", "\n"), ("return", "\r"), ("space", " ")];
+
+// Names osascript refuses as variables.
+const CLASSES: [&str; 34] = [
+    "alias", "application", "boolean", "character", "class", "data", "date", "document", "documents", "every", "file", "files", "first", "integer", "it", "item", "items", "last", "line", "list", "me", "my", "number", "paragraph", "real",
+    "record", "script", "string", "tab", "text", "true", "url", "window", "word",
+];
+// Names osascript takes after `repeat with` but refuses to `set`.
+const PROPERTIES: [&str; 11] = ["contents", "folder", "id", "index", "kind", "length", "name", "path", "rest", "size", "version"];
+
+// Whether a loop can't go through the files as `name`. AppleScript changes `result` after every line, and a new
+// value for a constant would only count from the line that sets it.
+fn reserved(name: &str) -> bool {
+    name == "result" || CLASSES.contains(&name) || CONSTANTS.iter().any(|(constant, _)| *constant == name)
+}
+
 struct Script<'a> {
     tokens: &'a [(Token, usize, usize)],
     at: usize,
@@ -523,6 +564,18 @@ struct Script<'a> {
     choose: (usize, usize),
     posix: Option<(usize, usize)>,
     vars: std::collections::HashMap<String, Shape>,
+    repeat: Option<Repeat>,
+}
+
+// The `repeat with <name> in <chosen>` the script is in. `vars` has only what the lines inside it can use.
+struct Repeat {
+    outside: std::collections::HashMap<String, Shape>,
+    // The text each turn adds to: its name and what one turn adds.
+    built: Option<(String, Vec<Piece>)>,
+    // Names from outside that a turn reads, which it then can't change.
+    read: Vec<String>,
+    // Whether the last line added to `built`, which makes that text the loop's result.
+    adding: bool,
 }
 
 impl Script<'_> {
@@ -574,20 +627,15 @@ impl Script<'_> {
         } else if self.word("choose") {
             self.choose(start)?
         } else if self.words(&["posix", "path", "of"]) {
-            self.posix = Some((start, start + "POSIX path".len()));
+            if self.repeat.is_none() {
+                self.posix.get_or_insert((start, start + "POSIX path".len()));
+            }
             match self.primary()? {
                 Shape::Alias => Shape::Posix,
                 _ => return None,
             }
         } else {
-            match self.peek() {
-                Some(Token::Word(name)) => {
-                    let value = *self.vars.get(name)?;
-                    self.at += 1;
-                    value
-                }
-                _ => return None,
-            }
+            self.variable().or_else(|| self.constant())?
         };
         if self.word("as") {
             if !(self.word("text") || self.word("string")) {
@@ -608,13 +656,137 @@ impl Script<'_> {
                 let inner = self.expression()?;
                 self.punct(')').then_some(inner)
             }
-            Token::Word(name) => {
-                let value = *self.vars.get(name)?;
-                self.at += 1;
-                Some(value)
-            }
-            _ => None,
+            _ => self.variable(),
         }
+    }
+
+    fn variable(&mut self) -> Option<Shape> {
+        let Some(Token::Word(name)) = self.peek().cloned() else { return None };
+        let value = self.vars.get(&name)?.clone();
+        self.at += 1;
+        if let Some(repeat) = &mut self.repeat {
+            repeat.read.push(name);
+        }
+        Some(value)
+    }
+
+    fn constant(&mut self) -> Option<Shape> {
+        let start = match self.text() {
+            Some(text) => text,
+            None => {
+                let (name, text) = CONSTANTS.into_iter().find(|(name, _)| self.word(name))?;
+                // The script gave the name another value, one a line in this loop can't use.
+                if self.repeat.as_ref().is_some_and(|r| r.outside.contains_key(name)) {
+                    return None;
+                }
+                text.to_string()
+            }
+        };
+        Some(Shape::Built { start, each: Vec::new() })
+    }
+
+    // `<text> & <text> & ...`, where a text can be a path of the item this turn is about.
+    fn joined(&mut self) -> Option<Vec<Piece>> {
+        let mut pieces = Vec::new();
+        loop {
+            let start = self.at;
+            if self.punct('(') {
+                if let Some(inner) = self.joined().filter(|_| self.punct(')') && !matches!(self.peek(), Some(Token::Word(w)) if w == "as")) {
+                    pieces.extend(inner);
+                    if self.punct('&') {
+                        continue;
+                    }
+                    return Some(pieces);
+                }
+                self.at = start;
+            }
+            match self.expression()? {
+                Shape::Alias => return None,
+                Shape::Posix => pieces.push(Piece::Posix),
+                Shape::Text => pieces.push(Piece::Hfs),
+                Shape::Built { start, each } => {
+                    pieces.push(Piece::Text(start));
+                    pieces.extend(each);
+                }
+            }
+            if !self.punct('&') {
+                return Some(pieces);
+            }
+        }
+    }
+
+    // `repeat with <name> in <the chosen files>`
+    fn repeat(&mut self) -> Option<()> {
+        if self.repeat.is_some() || !self.words(&["repeat", "with"]) {
+            return None;
+        }
+        let Some(Token::Word(name)) = self.peek().cloned() else { return None };
+        self.at += 1;
+        if reserved(&name) || self.vars.contains_key("result") || self.vars.contains_key(&name) || !self.word("in") || self.expression()? != Shape::Alias || !self.request.as_ref()?.multiple {
+            return None;
+        }
+        let texts = self.vars.iter().filter(|(_, value)| matches!(value, Shape::Built { each, .. } if each.is_empty()));
+        let mut inside: std::collections::HashMap<_, _> = texts.map(|(name, value)| (name.clone(), value.clone())).collect();
+        inside.insert(name, Shape::Alias);
+        self.repeat = Some(Repeat { outside: std::mem::replace(&mut self.vars, inside), built: None, read: Vec::new(), adding: false });
+        Some(())
+    }
+
+    // A line inside `repeat`: `set <text> to <text> & ...` adds to it, any other `set` names something for this turn.
+    fn turn(&mut self) -> Option<()> {
+        self.repeat.as_mut()?.adding = false;
+        if self.word("activate") && first_choose(self.tokens).is_none() {
+            self.at = self.tokens.len();
+            return Some(());
+        }
+        if !self.word("set") {
+            return None;
+        }
+        let Some(Token::Word(name)) = self.peek().cloned() else { return None };
+        self.at += 1;
+        if reserved(&name) || PROPERTIES.contains(&name.as_str()) || !self.word("to") {
+            return None;
+        }
+        let start = self.at;
+        let grouped = self.punct('(');
+        let adds = self.word(&name) && self.punct('&');
+        if !adds {
+            self.at = start;
+        }
+        let pieces = self.joined()?;
+        if adds && grouped && !self.punct(')') {
+            return None;
+        }
+        let repeat = self.repeat.as_mut()?;
+        if !adds {
+            if repeat.outside.contains_key(&name) || self.vars.get(&name) == Some(&Shape::Alias) {
+                return None;
+            }
+            self.vars.insert(name, Shape::Built { start: String::new(), each: pieces });
+            return Some(());
+        }
+        repeat.adding = true;
+        match &mut repeat.built {
+            Some((built, each)) if *built == name => each.extend(pieces),
+            None if matches!(repeat.outside.get(&name), Some(Shape::Built { each, .. }) if each.is_empty()) => {
+                repeat.built = Some((name.clone(), pieces));
+                self.vars.remove(&name);
+            }
+            _ => return None,
+        }
+        (!repeat.read.contains(&name)).then_some(())
+    }
+
+    // None when the script isn't one to follow, Some(None) when the loop's result is something else than the text it built.
+    fn end_repeat(&mut self) -> Option<Option<Shape>> {
+        let repeat = self.repeat.take()?;
+        self.vars = repeat.outside;
+        let (name, added) = repeat.built?;
+        let built = self.vars.get_mut(&name)?;
+        if let Shape::Built { each, .. } = built {
+            *each = added;
+        }
+        Some(repeat.adding.then(|| built.clone()))
     }
 
     fn choose(&mut self, start: usize) -> Option<Shape> {
@@ -742,7 +914,7 @@ impl Script<'_> {
                 return None;
             }
             let value = self.expression()?;
-            self.vars.insert(name, value);
+            self.vars.insert(name, value.clone());
             return Some(value);
         }
         self.word("return");
@@ -897,9 +1069,10 @@ fn applescript(script: &str, tokens: &[(Token, usize, usize)]) -> Result<Answere
     let span = |line: &[(Token, usize, usize)]| excerpt(script, line[0].1, line[line.len() - 1].2);
     let is = |line: &[(Token, usize, usize)], at: usize, word: &str| matches!(line.get(at), Some((Token::Word(w), ..)) if w == word);
     let plain = |part: &[(Token, usize, usize)]| balanced(part) && first_choose(part).is_none();
-    let mut open = Vec::new();
+    let mut open: Vec<&[(Token, usize, usize)]> = Vec::new();
     let mut statements = Vec::new();
     for line in tokens.split(|t| t.0 == Token::Newline).filter(|line| !line.is_empty()) {
+        let looping = open.iter().any(|line| is(line, 0, "repeat"));
         if is(line, 0, "tell") {
             let mut depth = 0;
             let to = line.iter().enumerate().skip(1).find_map(|(at, (token, ..))| {
@@ -918,29 +1091,41 @@ fn applescript(script: &str, tokens: &[(Token, usize, usize)]) -> Result<Answere
             match to.map(|to| &line[to + 1..]) {
                 None => open.push(line),
                 Some([]) => return Err(span(line)),
-                Some(rest) if is(rest, 0, "activate") && plain(&rest[1..]) => {}
+                Some(rest) if is(rest, 0, "repeat") || is(rest, 0, "end") => return Err(span(line)),
+                Some(rest) if is(rest, 0, "activate") && plain(&rest[1..]) && !looping => {}
                 Some(rest) => statements.push(rest),
             }
-        } else if is(line, 0, "end") && (line.len() == 1 || (line.len() == 2 && is(line, 1, "tell"))) {
-            if open.pop().is_none() {
-                return Err(span(line));
+        } else if is(line, 0, "repeat") {
+            open.push(line);
+            statements.push(line);
+        } else if is(line, 0, "end") && (line.len() == 1 || (line.len() == 2 && (is(line, 1, "tell") || is(line, 1, "repeat")))) {
+            let Some(opened) = open.pop().filter(|opened| line.len() == 1 || opened[0].0 == line[1].0) else { return Err(span(line)) };
+            if is(opened, 0, "repeat") {
+                statements.push(line);
             }
-        } else if !(is(line, 0, "activate") && plain(&line[1..])) {
+        } else if !(is(line, 0, "activate") && plain(&line[1..])) || looping {
             statements.push(line);
         }
     }
     if let Some(line) = open.last() {
         // fixme: placeholder copy
-        return Err(format!("{} (no end tell)", span(line)));
+        return Err(format!("{} (no end {})", span(line), if is(line, 0, "tell") { "tell" } else { "repeat" }));
     }
-    let mut parser = Script { tokens: &[], at: 0, request: None, choose: (0, 0), posix: None, vars: Default::default() };
+    let mut parser = Script { tokens: &[], at: 0, request: None, choose: (0, 0), posix: None, vars: Default::default(), repeat: None };
     let mut last = None;
+    let mut repeated = None;
     for line in statements {
         parser.tokens = line;
         parser.at = 0;
-        match parser.statement() {
-            Some(shape) if parser.done() => last = Some(shape),
-            _ => return Err(span(line)),
+        if is(line, 0, "repeat") {
+            repeated = Some(line);
+            parser.repeat().filter(|_| parser.done()).ok_or_else(|| span(line))?;
+        } else if is(line, 0, "end") {
+            last = parser.end_repeat().ok_or_else(|| span(repeated.unwrap_or(line)))?;
+        } else if parser.repeat.is_some() {
+            parser.turn().filter(|_| parser.done()).ok_or_else(|| span(line))?;
+        } else {
+            last = Some(parser.statement().filter(|_| parser.done()).ok_or_else(|| span(line))?);
         }
     }
     match (parser.request, last) {
@@ -1172,6 +1357,62 @@ mod tests {
     }
 
     #[test]
+    fn osascript_puts_the_paths_of_several_chosen_files_together_in_a_repeat() {
+        let choose = "set picked to choose file with multiple selections allowed";
+        let hfs = |path: &str| hfs_path(path, false);
+        // Each output is what osascript printed for the same script with a list of two aliases in `picked`.
+        for (lines, out) in [
+            (&["set out to \"\"", "repeat with f in picked", "set out to out & POSIX path of f & linefeed", "end repeat", "return out"][..], "/no/a\n/no/b\n\n".to_string()),
+            (&["set out to \"\"", "repeat with f in picked", "set out to out & POSIX path of f & linefeed", "end repeat"], "/no/a\n/no/b\n\n".into()),
+            (&["set Out to \"\"", "repeat with f in picked", "set out to out & (POSIX path of f) & return", "end", "out"], "/no/a\r/no/b\r\n".into()),
+            (&["set out to \"x:\"", "repeat with f in picked", "set p to POSIX path of f", "set out to out & p & \"\\n\\t\" & space", "end repeat", "return out as text"], "x:/no/a\n\t /no/b\n\t \n".into()),
+            (&["set out to \"\"", "repeat with f in picked", "set out to out & linefeed & (f as text)", "end repeat", "return (out)"], format!("\n{}\n{}\n", hfs("/no/a"), hfs("/no/b"))),
+            (&["set nl to linefeed", "set out to \"\"", "repeat with f in picked", "set out to out & (POSIX path of f & nl)", "end repeat", "return out"], "/no/a\n/no/b\n\n".into()),
+            (&["tell application \"Finder\"", "set out to \"\"", "repeat with f in picked", "tell me to activate", "set out to out & POSIX path of f", "set out to out & \",\"", "end repeat", "end tell", "return out"], "/no/a,/no/b,\n".into()),
+            (&["set out to \"\"", "repeat with f in picked", "set p to (POSIX path of f) as text", "set out to out & p & linefeed", "end repeat", "return out"], "/no/a\n/no/b\n\n".into()),
+            (&["set out to \"\"", "repeat with f in picked", "set out to (out & POSIX path of f & linefeed)", "end repeat", "return out"], "/no/a\n/no/b\n\n".into()),
+            (&["set space to \"_\"", "set out to \"\"", "repeat with f in picked", "set out to out & (POSIX path of f) & space", "activate", "end repeat", "return out"], "/no/a_/no/b_\n".into()),
+        ] {
+            let (request, print) = dialog(osa(&[&[choose], lines].concat()));
+            assert!(request.multiple);
+            assert_eq!(printed(&print, Some(&["/no/a", "/no/b"]), false), (0, out, String::new()), "{lines:?}");
+        }
+        let (_, print) = dialog(osa(&["set out to \"\"", "repeat with d in (choose folder with multiple selections allowed)", "set out to out & POSIX path of d & linefeed", "end repeat", "return out"]));
+        assert_eq!(printed(&print, Some(&["/no/dir", "/"]), true).1, "/no/dir/\n/\n\n");
+        for (lines, refused) in [
+            (&["set out to \"\"", "repeat with f in picked", "set out to POSIX path of f & out", "end repeat", "return out"][..], "set out to POSIX path of f & out"),
+            (&["set out to \"\"", "repeat with f in picked", "set out to out & POSIX path of picked", "end repeat", "return out"], "set out to out & POSIX path of picked"),
+            (&["set out to \"\"", "repeat with f in picked", "set seen to out", "set out to out & seen", "end repeat", "return out"], "set out to out & seen"),
+            (&["set out to \"\"", "repeat with f in picked", "set out to out & f", "end repeat", "return out"], "set out to out & f"),
+            (&["set out to \"\"", "repeat with f in picked", "return POSIX path of f", "end repeat"], "return POSIX path of f"),
+            (&["set out to {}", "repeat with f in picked", "end repeat"], "set out to {}"),
+            (&["repeat with f in picked", "set p to POSIX path of f", "end repeat", "return p"], "repeat with f in picked"),
+            (&["repeat with i from 1 to count of picked", "end repeat"], "repeat with i from 1 to count of picked"),
+            (&["set out to \"\"", "repeat with f in picked", "set out to out & POSIX path of f"], "repeat with f in picked (no end repeat)"),
+            (&["repeat with f in picked", "end tell"], "end tell"),
+            (&["set space to picked", "set out to \"\"", "repeat with f in picked", "set out to out & space", "end repeat", "return out"], "set out to out & space"),
+            (&["repeat with file in picked"], "repeat with file in picked (no end repeat)"),
+            (&["repeat with file in picked", "end repeat"], "repeat with file in picked"),
+            (&["repeat with f in picked", "set name to POSIX path of f", "end repeat"], "set name to POSIX path of f"),
+            (&["repeat with f in picked", "activate (choose file)", "end repeat"], "activate (choose file)"),
+            (&["set result to \"\"", "repeat with f in picked", "set result to result & POSIX path of f", "end repeat", "return result"], "repeat with f in picked"),
+            (&["set out to \"\"", "repeat with f in picked", "set out to out & POSIX path of f & space", "set space to \"_\"", "end repeat", "return out"], "set space to \"_\""),
+            (&["set out to \"\"", "tell me to repeat with f in picked", "set out to out & POSIX path of f"], "tell me to repeat with f in picked"),
+        ] {
+            assert_eq!(unsupported(osa(&[&[choose], lines].concat())), format!("unsupported choose file script: {refused}"));
+        }
+        assert_eq!(shape(osa(&["set space to choose file", "return space"])), Shape::Alias);
+        let (_, print) = dialog(osa(&[choose, "set out to \"\"", "repeat with f in picked", "set out to out & POSIX path of f", "end repeat", "set p to POSIX path of picked", "return out"]));
+        assert_eq!(printed(&print, Some(&["/no/a"]), false), (0, "/no/a\n".into(), String::new()));
+        let (code, out, err) = printed(&print, Some(&["/no/a", "/no/b"]), false);
+        assert!(code == 1 && out.is_empty() && err.contains("Can’t get POSIX path of {alias"), "{err}");
+        for last in ["set p to \"x\"", "activate", "tell application \"Finder\" to activate"] {
+            assert!(unsupported(osa(&[choose, "set out to \"\"", "repeat with f in picked", "set out to out & POSIX path of f", last, "end repeat"])).starts_with("unsupported choose file script: set picked"), "{last}");
+        }
+        assert_eq!(unsupported(osa(&["set picked to choose file", "set out to \"\"", "repeat with f in picked", "set out to out & POSIX path of f", "end repeat"])), "unsupported choose file script: repeat with f in picked");
+    }
+
+    #[test]
     fn osascript_refuses_dialogs_it_cant_answer() {
         for (lines, error) in [
             (&["choose file name"][..], "unsupported choose file name script: choose file name"),
@@ -1307,7 +1548,7 @@ mod tests {
         let real = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let (a, c, sub) = (format!("{real}/a b.txt"), format!("{real}/c.ttf"), format!("{real}/sub"));
         let hfs = |p: &str| hfs_path(p, false);
-        let osa = |shape| Print::Osascript { shape, choose: (15, 26), posix: Some((0, 10)), file: None };
+        let osa = |shape: Shape| Print::Osascript { posix: (shape == Shape::Posix).then_some((0, 10)), shape, choose: (15, 26), file: None };
         assert_eq!(printed(&osa(Shape::Posix), Some(&[&a]), false), (0, format!("{a}\n"), String::new()));
         assert_eq!(printed(&osa(Shape::Posix), Some(&[&sub]), true), (0, format!("{sub}/\n"), String::new()));
         assert_eq!(printed(&osa(Shape::Alias), Some(&[&a, &c]), false).1, format!("alias {}, alias {}\n", hfs(&a), hfs(&c)));
