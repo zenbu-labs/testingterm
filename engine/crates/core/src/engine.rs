@@ -247,6 +247,9 @@ pub struct Engine {
     images: HashMap<(u32, u64), Arc<Vec<u8>>>,
     reports: Vec<Value>,
     filter: Option<crate::filter::Filter>,
+    // Answers of the filter to send once `parsed` bytes of its output have been.
+    filter_replies: std::collections::VecDeque<crate::filter::Reply>,
+    parsed: usize,
     resume: Option<Resume>,
     resume_checked: Instant,
     capture: Option<Capture>,
@@ -459,6 +462,8 @@ impl Engine {
             images: HashMap::new(),
             reports: Vec::new(),
             filter: crate::filter::Filter::new(config.capabilities.clone()),
+            filter_replies: Default::default(),
+            parsed: 0,
             resume: resume_token.map(Resume::new),
             resume_checked: now,
             capture: None,
@@ -491,8 +496,12 @@ impl Engine {
                 let mut replies = Vec::new();
                 filter.process(bytes, &mut out, &mut replies);
                 let received = std::mem::take(&mut filter.resume_reports);
+                self.filter_replies = replies.into();
+                self.parsed = 0;
                 self.write_output(&out);
-                self.pty.write(&replies);
+                for (_, reply) in std::mem::take(&mut self.filter_replies) {
+                    self.pty.write(&reply);
+                }
                 if let Some(resume) = &mut self.resume {
                     for received in received {
                         resume.receive(received, &crate::resume::System);
@@ -2143,7 +2152,22 @@ impl Engine {
         }
     }
 
+    // The terminal answers questions while it parses, so the filter's answers are sent in between to keep the order they were asked in.
     fn parse(&mut self, bytes: &[u8]) {
+        let end = self.parsed + bytes.len();
+        let mut rest = bytes;
+        while self.filter_replies.front().is_some_and(|(at, _)| *at < end) {
+            let Some((at, reply)) = self.filter_replies.pop_front() else { break };
+            let (before, after) = rest.split_at(at - self.parsed);
+            self.feed(before);
+            self.pty.write(&reply);
+            (self.parsed, rest) = (at, after);
+        }
+        self.feed(rest);
+        self.parsed = end;
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
         match &mut self.parsing {
             Some(total) => {
                 let started = Instant::now();
@@ -2815,6 +2839,22 @@ mod tests {
 
     fn output(engine: &mut Engine, bytes: &str) {
         engine.handle(Event::Output(Instant::now(), bytes.as_bytes().to_vec()));
+    }
+
+    #[test]
+    fn questions_about_disabled_modes_are_answered_in_the_order_they_were_asked() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::mem::forget(rx);
+        let capabilities = crate::filter::Capabilities { bracketed_paste: Some(false), ..Default::default() };
+        let config = Config { command: vec!["/bin/sleep".into(), "30".into()], cols: 20, rows: 3, capabilities, ..Config::default() };
+        let mut engine = Engine::new(config, Sender::new(tx, Arc::new(|| {}))).unwrap();
+        let sent = Sent::to_program(&engine);
+        output(&mut engine, "\x1b[?2004$p\x1b[c");
+        assert_eq!(sent.take(), "\x1b[?2004;0$y\x1b[?62;22c");
+        output(&mut engine, "a\x1b[c\x1b[?2004$pb\x1b[?2026h\x1b[6n\x1b[?2004$p\x1b[?2026l\x1b[6n\x1b[?2004$p");
+        assert_eq!(sent.take(), "\x1b[?62;22c\x1b[?2004;0$y\x1b[1;3R\x1b[?2004;0$y\x1b[1;3R\x1b[?2004;0$y");
+        output(&mut engine, "\x1b[?2004$p\x1b]7501;?\x07\x1b[?2004$p\x1b[c");
+        assert_eq!(sent.take(), format!("\x1b[?2004;0$y\x1b]7501;{QUERY}\x07\x1b[?2004;0$y\x1b[?62;22c"));
     }
 
     fn texts(engine: &mut Engine) -> Vec<String> {
