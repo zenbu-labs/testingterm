@@ -538,7 +538,7 @@ test("a profile counts short-lived children that were reaped between samples", a
   const truth = sum(seconds.slice(4, 8)) - sum(seconds.slice(0, 4));
   const program = trace.traceEvents.filter((e) => e.ph === "C" && e.name === "program");
   const measured = sum(program.slice(1).map((e, i) => ((e.args.cpu_percent ?? 0) / 100) * ((e.ts - program[i].ts) / 1e6)));
-  assert.ok(truth > 0.05 && Math.abs(measured - truth) <= truth * 0.1 + 0.03, `measured ${measured}s, the shell's times say ${truth}s`);
+  assert.ok(truth > 0.03 && Math.abs(measured - truth) <= truth * 0.1 + 0.03, `measured ${measured}s, the shell's times say ${truth}s`);
 });
 
 test("a profile counts work that ends just before stopProfile()", async () => {

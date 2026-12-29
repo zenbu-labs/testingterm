@@ -46,6 +46,8 @@ pub struct Request {
 enum Shape {
     Alias,
     Posix,
+    // A folder's POSIX path from System Events, which leaves out the "/" at its end.
+    Bare,
     Text,
     // Text the script puts together: `start`, then `each` once for every chosen path.
     Built { start: String, each: Vec<Piece> },
@@ -55,6 +57,7 @@ enum Shape {
 enum Piece {
     Text(String),
     Posix,
+    Bare,
     Hfs,
 }
 
@@ -221,6 +224,9 @@ fn answer(print: &Print, paths: Option<&[String]>, folder: bool, out: &mut dyn W
                 Shape::Posix => {
                     let _ = writeln!(out, "{}", posix_path(&real[0]));
                 }
+                Shape::Bare => {
+                    let _ = writeln!(out, "{}", real[0]);
+                }
                 Shape::Built { start, each } => {
                     let mut text = start.clone();
                     for (real, hfs) in real.iter().zip(&hfs) {
@@ -228,6 +234,7 @@ fn answer(print: &Print, paths: Option<&[String]>, folder: bool, out: &mut dyn W
                             match piece {
                                 Piece::Text(piece) => text.push_str(piece),
                                 Piece::Posix => text.push_str(&posix_path(real)),
+                                Piece::Bare => text.push_str(real),
                                 Piece::Hfs => text.push_str(hfs),
                             }
                         }
@@ -565,6 +572,17 @@ struct Script<'a> {
     posix: Option<(usize, usize)>,
     vars: std::collections::HashMap<String, Shape>,
     repeat: Option<Repeat>,
+    told: Told,
+}
+
+// Who the line's `POSIX path of` goes to.
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    // AppleScript itself, or an application that leaves it to AppleScript.
+    Script,
+    SystemEvents,
+    // `tell me` inside a block for System Events, where osascript can't get a POSIX path.
+    ScriptInSystemEvents,
 }
 
 // The `repeat with <name> in <chosen>` the script is in. `vars` has only what the lines inside it can use.
@@ -631,6 +649,8 @@ impl Script<'_> {
                 self.posix.get_or_insert((start, start + "POSIX path".len()));
             }
             match self.primary()? {
+                Shape::Alias if self.told == Told::ScriptInSystemEvents => return None,
+                Shape::Alias if self.told == Told::SystemEvents && self.request.as_ref().is_some_and(|r| r.folder) => Shape::Bare,
                 Shape::Alias => Shape::Posix,
                 _ => return None,
             }
@@ -703,6 +723,7 @@ impl Script<'_> {
             match self.expression()? {
                 Shape::Alias => return None,
                 Shape::Posix => pieces.push(Piece::Posix),
+                Shape::Bare => pieces.push(Piece::Bare),
                 Shape::Text => pieces.push(Piece::Hfs),
                 Shape::Built { start, each } => {
                     pieces.push(Piece::Text(start));
@@ -1064,14 +1085,30 @@ fn balanced(tokens: &[(Token, usize, usize)]) -> bool {
 type Answered = (Request, Shape, (usize, usize), Option<(usize, usize)>);
 
 // The dialog an AppleScript asks for and what it prints, or the part of the script the stand-in can't follow.
-// A tell block, whatever it targets, and `activate` don't change what the dialog returns.
+// `activate` doesn't change what the dialog returns, nor does a tell block, except that System Events has its own POSIX paths.
 fn applescript(script: &str, tokens: &[(Token, usize, usize)]) -> Result<Answered, String> {
     let span = |line: &[(Token, usize, usize)]| excerpt(script, line[0].1, line[line.len() - 1].2);
     let is = |line: &[(Token, usize, usize)], at: usize, word: &str| matches!(line.get(at), Some((Token::Word(w), ..)) if w == word);
     let plain = |part: &[(Token, usize, usize)]| balanced(part) && first_choose(part).is_none();
+    // Who answers inside a `tell`, given who does around it.
+    let told_by = |around: Told, tell: &[(Token, usize, usize)]| {
+        let skipped = tell[1..].iter().take_while(|(token, ..)| *token == Token::Punct('(') || matches!(token, Token::Word(w) if w == "the")).count();
+        let target = &tell[1 + skipped..];
+        let named = |at: usize, names: &[&str]| matches!(target.get(at), Some((Token::Text(text), ..)) if names.iter().any(|name| text.rsplit('/').next().is_some_and(|text| text.eq_ignore_ascii_case(name))));
+        if is(target, 0, "me") || is(target, 0, "current") {
+            return if around == Told::Script { Told::Script } else { Told::ScriptInSystemEvents };
+        }
+        if is(target, 0, "application") || is(target, 0, "app") {
+            let system_events = named(1, &["System Events", "System Events.app"]) || (is(target, 1, "id") && named(2, &["com.apple.systemevents"]));
+            return if system_events { Told::SystemEvents } else { Told::Script };
+        }
+        // An object of the application around it, like `process "Dock"`.
+        around
+    };
     let mut open: Vec<&[(Token, usize, usize)]> = Vec::new();
     let mut statements = Vec::new();
     for line in tokens.split(|t| t.0 == Token::Newline).filter(|line| !line.is_empty()) {
+        let told = open.iter().filter(|line| is(line, 0, "tell")).fold(Told::Script, |around, line| told_by(around, line));
         let looping = open.iter().any(|line| is(line, 0, "repeat"));
         if is(line, 0, "tell") {
             let mut depth = 0;
@@ -1093,28 +1130,29 @@ fn applescript(script: &str, tokens: &[(Token, usize, usize)]) -> Result<Answere
                 Some([]) => return Err(span(line)),
                 Some(rest) if is(rest, 0, "repeat") || is(rest, 0, "end") => return Err(span(line)),
                 Some(rest) if is(rest, 0, "activate") && plain(&rest[1..]) && !looping => {}
-                Some(rest) => statements.push(rest),
+                Some(rest) => statements.push((rest, told_by(told, line))),
             }
         } else if is(line, 0, "repeat") {
             open.push(line);
-            statements.push(line);
+            statements.push((line, told));
         } else if is(line, 0, "end") && (line.len() == 1 || (line.len() == 2 && (is(line, 1, "tell") || is(line, 1, "repeat")))) {
             let Some(opened) = open.pop().filter(|opened| line.len() == 1 || opened[0].0 == line[1].0) else { return Err(span(line)) };
             if is(opened, 0, "repeat") {
-                statements.push(line);
+                statements.push((line, told));
             }
         } else if !(is(line, 0, "activate") && plain(&line[1..])) || looping {
-            statements.push(line);
+            statements.push((line, told));
         }
     }
     if let Some(line) = open.last() {
         // fixme: placeholder copy
         return Err(format!("{} (no end {})", span(line), if is(line, 0, "tell") { "tell" } else { "repeat" }));
     }
-    let mut parser = Script { tokens: &[], at: 0, request: None, choose: (0, 0), posix: None, vars: Default::default(), repeat: None };
+    let mut parser = Script { tokens: &[], at: 0, request: None, choose: (0, 0), posix: None, vars: Default::default(), repeat: None, told: Told::Script };
     let mut last = None;
     let mut repeated = None;
-    for line in statements {
+    for (line, told) in statements {
+        parser.told = told;
         parser.tokens = line;
         parser.at = 0;
         if is(line, 0, "repeat") {
@@ -1410,6 +1448,25 @@ mod tests {
             assert!(unsupported(osa(&[choose, "set out to \"\"", "repeat with f in picked", "set out to out & POSIX path of f", last, "end repeat"])).starts_with("unsupported choose file script: set picked"), "{last}");
         }
         assert_eq!(unsupported(osa(&["set picked to choose file", "set out to \"\"", "repeat with f in picked", "set out to out & POSIX path of f", "end repeat"])), "unsupported choose file script: repeat with f in picked");
+    }
+
+    #[test]
+    fn osascript_prints_a_folder_without_its_last_slash_when_system_events_is_asked() {
+        let out = |lines: &[&str]| printed(&dialog(osa(lines)).1, Some(&["/no/dir"]), true).1;
+        for target in ["application \"System Events\"", "app \"system events\"", "(application \"System Events\")", "the application \"System Events\"", "application \"/System/Library/CoreServices/System Events.app\"", "application id \"com.apple.systemevents\""] {
+            assert_eq!(out(&[&format!("tell {target}"), "return POSIX path of (choose folder)", "end tell"]), "/no/dir\n", "{target}");
+            assert_eq!(out(&[&format!("tell {target} to POSIX path of (choose folder)")]), "/no/dir\n", "{target}");
+        }
+        assert_eq!(out(&["tell application \"Finder\" to POSIX path of (choose folder)"]), "/no/dir/\n");
+        assert_eq!(out(&["tell application \"System Events\"", "set f to choose folder", "end tell", "return POSIX path of f"]), "/no/dir/\n");
+        assert_eq!(out(&["tell application \"System Events\"", "tell process \"Dock\"", "return POSIX path of (choose folder)", "end tell", "end tell"]), "/no/dir\n");
+        assert_eq!(out(&["tell application \"System Events\"", "tell first process to return POSIX path of (choose folder)", "end tell"]), "/no/dir\n");
+        assert_eq!(out(&["tell application \"System Events\"", "tell application \"Finder\"", "return POSIX path of (choose folder)", "end tell", "end tell"]), "/no/dir/\n");
+        assert_eq!(out(&["tell me to return POSIX path of (choose folder)"]), "/no/dir/\n");
+        for me in ["me", "current application"] {
+            assert_eq!(unsupported(osa(&["tell application \"System Events\"", &format!("tell {me}"), "return POSIX path of (choose folder)", "end tell", "end tell"])), "unsupported choose folder script: return POSIX path of (choose folder)");
+        }
+        assert_eq!(out(&["tell application \"System Events\"", "set out to \"\"", "repeat with f in (choose folder with multiple selections allowed)", "set out to out & POSIX path of f & \",\"", "end repeat", "end tell", "return out"]), "/no/dir,\n");
     }
 
     #[test]
