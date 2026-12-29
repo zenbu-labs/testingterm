@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.58
+
+- Screenshots and video frames of programs that draw their screen as one kitty image are drawn faster. An opaque image shown at its own size is copied row by row instead of pixel by pixel. (#121)
+
 ## 0.0.57
 
 - Recording a video takes less CPU while the screen is mostly still. The encoder often searched the whole picture for moved content when nothing had moved; such a frame now takes it about a third of the CPU. Videos are about the same size as before, or around 10% larger when only a small part of the screen scrolls. Screens that scroll as a whole cost the same. (#120)

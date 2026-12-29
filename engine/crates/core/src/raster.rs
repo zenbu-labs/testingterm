@@ -127,12 +127,7 @@ pub struct Frame {
 
 impl Frame {
     fn new(width: u32, height: u32, color: Rgb) -> Frame {
-        let mut pixels = vec![255u8; (width * height * 4) as usize];
-        for px in pixels.chunks_exact_mut(4) {
-            px[0] = color.r;
-            px[1] = color.g;
-            px[2] = color.b;
-        }
+        let pixels = [color.r, color.g, color.b, 255].repeat((width * height) as usize);
         Frame { width, height, pixels }
     }
 
@@ -232,25 +227,48 @@ impl Frame {
         }
         let channels = if image.pixels.len() as u32 >= image.width * image.height * 4 { 4 } else { 3 };
         let (cx, cy, cw, ch) = image.clip.unwrap_or((dx, dy, dw, dh));
-        let rows = (cy - dy).max(0)..(cy + ch as i32 - dy).min(dh as i32);
-        let cols = (cx - dx).max(0)..(cx + cw as i32 - dx).min(dw as i32);
+        let rows = (cy - dy).max(-dy).max(0)..(cy + ch as i32 - dy).min(self.height as i32 - dy).min(dh as i32);
+        let cols = (cx - dx).max(-dx).max(0)..(cx + cw as i32 - dx).min(self.width as i32 - dx).min(dw as i32);
+        if rows.is_empty() || cols.is_empty() {
+            return;
+        }
+        let unscaled = (sw, sh) == (dw, dh) && sx + cols.end as u32 <= image.width;
         for oy in rows {
             let py = dy + oy;
-            if py < 0 || py >= self.height as i32 {
-                continue;
-            }
             let iy = (sy + (oy as u32 * sh) / dh).min(image.height.saturating_sub(1));
-            for ox in cols.clone() {
-                let px = dx + ox;
-                if px < 0 || px >= self.width as i32 {
+            if unscaled {
+                let start = ((iy * image.width + sx + cols.start as u32) * channels) as usize;
+                if let Some(row) = image.pixels.get(start..start + cols.len() * channels as usize) {
+                    self.image_row((dx + cols.start) as u32, py as u32, row, channels as usize);
                     continue;
                 }
+            }
+            for ox in cols.clone() {
+                let px = dx + ox;
                 let ix = (sx + (ox as u32 * sw) / dw).min(image.width.saturating_sub(1));
                 let i = ((iy * image.width + ix) * channels) as usize;
                 let Some(src) = image.pixels.get(i..i + channels as usize) else { continue };
                 let alpha = if channels == 4 { src[3] as f32 / 255.0 } else { 1.0 };
                 if alpha > 0.0 {
                     self.blend(px as u32, py as u32, Rgb::new(src[0], src[1], src[2]), alpha);
+                }
+            }
+        }
+    }
+
+    fn image_row(&mut self, x: u32, y: u32, row: &[u8], channels: usize) {
+        let start = ((y * self.width + x) * 4) as usize;
+        let target = &mut self.pixels[start..start + row.len() / channels * 4];
+        if channels == 3 {
+            for (to, from) in target.chunks_exact_mut(4).zip(row.chunks_exact(3)) {
+                to[..3].copy_from_slice(from);
+            }
+        } else if row.chunks_exact(4).fold(255, |alphas, pixel| alphas & pixel[3]) == 255 {
+            target.copy_from_slice(row);
+        } else {
+            for (px, from) in (x..).zip(row.chunks_exact(4)) {
+                if from[3] > 0 {
+                    self.blend(px, y, Rgb::new(from[0], from[1], from[2]), from[3] as f32 / 255.0);
                 }
             }
         }
@@ -981,5 +999,47 @@ mod tests {
     fn combining_marks_stay_with_their_letter_when_a_caption_is_fitted() {
         assert_eq!(fit("type ", "cafe\u{301}", 20), "type cafe\u{301}");
         assert_eq!(fit("type ", "a long cafe\u{301}", 9), "type …afe\u{301}");
+    }
+
+    #[test]
+    fn an_unscaled_image_draws_the_same_pixels_row_by_row_as_one_by_one() {
+        let (width, height) = (9u32, 7u32);
+        let one_by_one = |image: &Image, channels: usize, frame: &mut Frame| {
+            let (sx, sy, sw, sh) = image.source;
+            let (dx, dy, _, _) = image.dest;
+            let (cx, cy, cw, ch) = image.clip.unwrap_or((dx, dy, sw, sh));
+            for (x, y) in (0..sh as i32).flat_map(|y| (0..sw as i32).map(move |x| (x, y))) {
+                let (px, py) = (dx + x, dy + y);
+                let inside = |p: i32, start: i32, size: u32| p >= start && p < start + size as i32;
+                if !(inside(px, 0, frame.width) && inside(py, 0, frame.height) && inside(px, cx, cw) && inside(py, cy, ch)) {
+                    continue;
+                }
+                let (ix, iy) = ((sx + x as u32).min(image.width - 1), (sy + y as u32).min(image.height - 1));
+                let i = (iy * image.width + ix) as usize * channels;
+                let Some(from) = image.pixels.get(i..i + channels) else { continue };
+                let alpha = if channels == 4 { from[3] as f32 / 255.0 } else { 1.0 };
+                frame.blend(px as u32, py as u32, Rgb::new(from[0], from[1], from[2]), alpha);
+            }
+        };
+        let whole = (0, 0, width, height);
+        let part = (2, 1, 5, 4);
+        let past_the_edge = (4, 3, 8, 6);
+        for (channels, alpha) in [(3, None), (4, Some(255)), (4, None)] {
+            let mut pixels: Vec<u8> = (0..(width * height) as usize * channels).map(|i| (i * 37 % 256) as u8).collect();
+            if let Some(alpha) = alpha {
+                pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = alpha);
+            }
+            for source in [whole, part, past_the_edge] {
+                for at in [(1, 2), (-3, -2), (8, 6), (-20, 0), (0, 40)] {
+                    for clip in [None, Some((2, 3, 4, 2)), Some((-5, -5, 8, 9)), Some((30, 30, 2, 2))] {
+                        let image = Image { pixels: Arc::new(pixels.clone()), width, height, source, dest: (at.0, at.1, source.2, source.3), clip, z: 0 };
+                        let (mut drawn, mut expected) = (Frame::new(12, 10, Rgb::new(200, 100, 50)), Frame::new(12, 10, Rgb::new(200, 100, 50)));
+                        drawn.image(&image);
+                        one_by_one(&image, channels, &mut expected);
+                        assert!(drawn.pixels == expected.pixels, "{channels} channels, alpha {alpha:?}, source {source:?}, at {at:?}, clip {clip:?}");
+                    }
+                }
+            }
+        }
     }
 }
