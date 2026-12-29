@@ -14,6 +14,20 @@ await term.screenshot({ path: "docs/menu.png", cursor: false });
 
 Screenshots are pixel exact PNGs of what a person would see: fonts, colors, cursor, wide characters, emoji, box drawing and kitty graphics images. They are 2x by default (`scale`) and include a small padding around the grid (`padding`). Without a path they go to the run's artifacts folder.
 
+## The window title
+
+A program's window title is not part of the grid, so by default no image shows it. To show it, turn on the title bar:
+
+```js
+const term = launch("npm run dev", { titleBar: true, record: true });
+```
+
+This draws a bar with the current title above the grid, in the theme's colors, in screenshots, `pixels()`, videos and the headed window. A title too long for the bar ends in "…", and a program that set no title gets an empty bar. A video gets a new frame when only the title changes.
+
+The bar makes the image taller and moves the grid down by `titleBarHeight` pixels (from `info()`). `box()`, `find()` and `click()` account for it, and the program still gets the same grid size and mouse positions. `frames()` still leaves out a frame where only the title changed. To check a title in a test, use `toHaveTitle`; it needs no title bar.
+
+From the CLI, pass `--title-bar` to `testingterm run` or `testingterm new`.
+
 ## Pixels
 
 To check what was drawn (a highlight, a color, an image) without writing a file, read the frame as raw RGBA:

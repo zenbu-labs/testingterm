@@ -32,6 +32,7 @@ function createSettings() {
   return {
     artifacts: process.env.TESTINGTERM_ARTIFACTS ?? path.join(os.tmpdir(), "testingterm", `run-${stamp()}-${process.pid}`),
     headed: process.env.TESTINGTERM_HEADED === "1",
+    titleBar: process.env.TESTINGTERM_TITLE_BAR === "1",
     slowMo: Number(process.env.TESTINGTERM_SLOW_MO ?? 0),
     video: (process.env.TESTINGTERM_VIDEO ?? "off") as VideoMode,
     profile: process.env.TESTINGTERM_PROFILE === "1",

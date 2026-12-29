@@ -39,7 +39,7 @@ struct Pending {
 }
 
 enum Message {
-    Frame(Arc<Vec<u8>>, u32, u32, u64),
+    Frame(Arc<Frame>, u64),
     Held(Vec<HeldFrame>),
     Finish(u64),
 }
@@ -84,10 +84,10 @@ impl Mailbox {
     // The first frame is kept: the video starts with it.
     fn put_last(&self, message: Message) {
         let mut queue = self.queue.lock().unwrap();
-        if let (true, Message::Frame(_, _, _, last)) = (self.started.load(Ordering::Relaxed), &message) {
+        if let (true, Message::Frame(_, last)) = (self.started.load(Ordering::Relaxed), &message) {
             let mut skipped = 0;
             queue.retain(|m| match m {
-                Message::Frame(_, _, _, index) => {
+                Message::Frame(_, index) => {
                     skipped += (index < last) as u64;
                     false
                 }
@@ -135,6 +135,7 @@ pub struct Snapshot {
     pub images: Vec<Image>,
     pub overlay: Option<Overlay>,
     pub cursor: bool,
+    pub title: String,
     pub style: Style,
 }
 
@@ -152,13 +153,14 @@ struct HeldFrame {
     images: Vec<Image>,
     overlay: Option<Overlay>,
     cursor: bool,
+    title: String,
     style: Style,
 }
 
 impl HeldFrame {
     fn draw(mut self, painter: &mut Option<(Style, Painter)>) -> Frame {
         self.screen.cells = self.rows.iter().flat_map(|row| row.iter().cloned()).collect();
-        painter_for(painter, self.style).render(&self.screen, &self.images, self.overlay.as_ref(), self.cursor)
+        painter_for(painter, self.style).render(&self.screen, &self.images, self.overlay.as_ref(), self.cursor, &self.title)
     }
 }
 
@@ -176,7 +178,7 @@ impl Held {
     fn push(&mut self, index: u64, snapshot: &Snapshot) -> usize {
         let last = self.last.as_ref().map(|(last, _)| last);
         if self.last.as_ref().is_some_and(|(last, screen)| {
-            Arc::ptr_eq(screen, &snapshot.screen) && last.overlay == snapshot.overlay && last.images == snapshot.images && last.cursor == snapshot.cursor && last.style == snapshot.style
+            Arc::ptr_eq(screen, &snapshot.screen) && last.overlay == snapshot.overlay && last.images == snapshot.images && last.cursor == snapshot.cursor && last.title == snapshot.title && last.style == snapshot.style
         }) {
             return 0;
         }
@@ -207,6 +209,7 @@ impl Held {
             images: snapshot.images.clone(),
             overlay: snapshot.overlay.clone(),
             cursor: snapshot.cursor,
+            title: snapshot.title.clone(),
             style: snapshot.style,
         };
         self.last = Some((frame.clone(), snapshot.screen.clone()));
@@ -270,13 +273,13 @@ fn render(receiver: Receiver<Job>, times: &Mutex<Vec<(u64, Instant, Instant)>>) 
         };
         let painter = painter_for(&mut painter, snapshot.style);
         let started = Instant::now();
-        let frame = painter.render(&snapshot.screen, &snapshot.images, snapshot.overlay.as_ref(), snapshot.cursor);
+        let frame = painter.render(&snapshot.screen, &snapshot.images, snapshot.overlay.as_ref(), snapshot.cursor, &snapshot.title);
         if let Some(profile) = profile {
             times.lock().unwrap_or_else(|e| e.into_inner()).push((profile, started, Instant::now()));
         }
-        let pixels = Arc::new(frame.pixels);
+        let frame = Arc::new(frame);
         for target in targets {
-            let message = Message::Frame(pixels.clone(), frame.width, frame.height, target.index);
+            let message = Message::Frame(frame.clone(), target.index);
             if target.last {
                 target.mailbox.put_last(message);
             } else {
@@ -500,17 +503,17 @@ fn slot(epoch: Instant, fps: u32, at: Instant) -> u64 {
     (at.saturating_duration_since(epoch).as_nanos() * fps as u128 / 1_000_000_000) as u64
 }
 
-fn fit(pixels: &[u8], frame_width: u32, frame_height: u32, width: u32, height: u32) -> Vec<u8> {
+fn fit(frame: &Frame, width: u32, height: u32) -> Vec<u8> {
     let mut out = vec![0u8; (width * height * 4) as usize];
-    let bg = &pixels[0..4];
+    let bg = frame.background;
     for px in out.chunks_exact_mut(4) {
-        px.copy_from_slice(bg);
+        px.copy_from_slice(&[bg.r, bg.g, bg.b, 255]);
     }
-    for y in 0..height.min(frame_height) {
-        let n = (width.min(frame_width) * 4) as usize;
-        let src = (y * frame_width * 4) as usize;
+    for y in 0..height.min(frame.height) {
+        let n = (width.min(frame.width) * 4) as usize;
+        let src = (y * frame.width * 4) as usize;
         let dst = (y * width * 4) as usize;
-        out[dst..dst + n].copy_from_slice(&pixels[src..src + n]);
+        out[dst..dst + n].copy_from_slice(&frame.pixels[src..src + n]);
     }
     out
 }
@@ -541,12 +544,12 @@ impl Video {
             .map_err(|e| e.to_string())
     }
 
-    fn add(&mut self, pixels: &[u8], width: u32, height: u32, index: u64) -> Result<(), String> {
+    fn add(&mut self, frame: &Frame, index: u64) -> Result<(), String> {
         let fitted;
-        let pixels = if (width, height) == (self.width, self.height) {
-            pixels
+        let pixels = if (frame.width, frame.height) == (self.width, self.height) {
+            &frame.pixels
         } else {
-            fitted = fit(pixels, width, height, self.width, self.height);
+            fitted = fit(frame, self.width, self.height);
             &fitted
         };
         let mut sample = Vec::new();
@@ -617,7 +620,7 @@ impl Video {
 fn encode(mut video: Video, mut next: impl FnMut() -> Result<Message, String>) -> Result<u64, String> {
     loop {
         match next()? {
-            Message::Frame(pixels, w, h, index) => video.add(&pixels, w, h, index)?,
+            Message::Frame(frame, index) => video.add(&frame, index)?,
             Message::Held(_) => unreachable!("held frames are drawn before they are encoded"),
             Message::Finish(end) => return video.finish(end),
         }
@@ -637,7 +640,7 @@ fn encode_held(video: Video, mailbox: &Mailbox) -> Result<u64, String> {
                             if !mailbox.discarded.load(Ordering::Relaxed) {
                                 let (index, bytes) = (held.index, held.bytes);
                                 let frame = held.draw(&mut painter);
-                                if sender.send(Message::Frame(Arc::new(frame.pixels), frame.width, frame.height, index)).is_err() {
+                                if sender.send(Message::Frame(Arc::new(frame), index)).is_err() {
                                     return;
                                 }
                                 mailbox.held.fetch_sub(bytes, Ordering::SeqCst);
@@ -662,6 +665,14 @@ mod tests {
 
     fn recorder(dir: &Path, name: &str, fps: u32, epoch: Instant, renderer: &Renderer) -> Recorder {
         Recorder::start(&dir.join(name).to_string_lossy(), 16, 16, fps, epoch, renderer, Arc::new(|| {})).unwrap()
+    }
+
+    #[test]
+    fn a_smaller_frame_is_filled_with_its_background() {
+        let frame = Frame { width: 2, height: 2, pixels: vec![9; 16], background: crate::config::Rgb::new(1, 2, 3) };
+        let out = fit(&frame, 3, 3);
+        let at = |x: usize, y: usize| &out[(y * 3 + x) * 4..][..4];
+        assert_eq!((at(0, 0), at(2, 0), at(2, 2)), (&[9u8; 4][..], &[1u8, 2, 3, 255][..], &[1u8, 2, 3, 255][..]));
     }
 
     #[test]
@@ -708,9 +719,9 @@ mod tests {
     #[test]
     fn the_last_frame_replaces_a_waiting_one_but_never_the_first() {
         let mailbox = Mailbox::new(Arc::new(|| {}));
-        let frame = |index| Message::Frame(Arc::new(vec![0; 4]), 1, 1, index);
+        let frame = |index| Message::Frame(Arc::new(Frame { width: 1, height: 1, pixels: vec![0; 4], background: Default::default() }), index);
         let index = |message| match message {
-            Message::Frame(_, _, _, index) => index,
+            Message::Frame(_, index) => index,
             Message::Held(_) | Message::Finish(_) => unreachable!(),
         };
         mailbox.put(frame(0));
@@ -755,7 +766,7 @@ mod tests {
             cursor_text: None,
             composition: None,
         };
-        Snapshot { screen: Arc::new(screen), images: Vec::new(), overlay: None, cursor: false, style: Painter::new(14.0, 1.0, 0).style() }
+        Snapshot { screen: Arc::new(screen), images: Vec::new(), overlay: None, cursor: false, title: String::new(), style: Painter::new(14.0, 1.0, 0).style() }
     }
 
     fn holding(name: &str) -> (std::path::PathBuf, Recorder) {
@@ -780,6 +791,10 @@ mod tests {
         recorder.keep(times[3], &scrolled);
         let frames = &recorder.held.as_ref().unwrap().frames;
         assert_eq!(frames.len(), 3, "the same screen is not held twice");
+        let titled = Snapshot { screen: scrolled.screen.clone(), title: "new".into(), ..snapshot(&["two", "new"]) };
+        recorder.keep(at(5), &titled);
+        let frames = &recorder.held.as_ref().unwrap().frames;
+        assert_eq!(frames.len(), 4, "a new title is a new frame");
         assert!(Arc::ptr_eq(&frames[0].rows[0], &frames[1].rows[0]));
         assert!(Arc::ptr_eq(&frames[1].rows[1], &frames[2].rows[0]), "a scrolled row is shared too");
         recorder.discard();

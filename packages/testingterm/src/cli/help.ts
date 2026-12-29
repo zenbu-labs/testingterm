@@ -32,6 +32,8 @@ Options:
   --headed              Show every terminal in a window while it runs
   --slow-mo <ms>        Pause after every action (pairs well with --headed)
   --video <mode>        on, off or retain-on-failure (default off)
+  --title-bar           Show the window title above the grid in screenshots,
+                        videos and windows
   --profile             Record a performance profile for every terminal
   --out <dir>           Where artifacts go (default a fresh temp folder)
   --timeout <ms>        Default timeout for waits and assertions (default 5000)
@@ -69,6 +71,8 @@ Options:
   --env KEY=VALUE       Extra environment variable (repeatable)
   --theme <name>        dark, light, ghostty, rex, or any theme from testingterm themes
   --headed              Show the terminal in a window
+  --title-bar           Show the window title above the grid in screenshots,
+                        videos and the window
   --record [file]       Record a video from the start
   --profile [file]      Record a profile from the start
   --isolate             Give the program a fresh, empty HOME

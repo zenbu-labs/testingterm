@@ -123,12 +123,14 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    // For the space around a frame that is smaller than its video or window.
+    pub background: Rgb,
 }
 
 impl Frame {
     fn new(width: u32, height: u32, color: Rgb) -> Frame {
         let pixels = [color.r, color.g, color.b, 255].repeat((width * height) as usize);
-        Frame { width, height, pixels }
+        Frame { width, height, pixels, background: color }
     }
 
     fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: Rgb, alpha: f32) {
@@ -316,6 +318,14 @@ pub struct Style {
     scale: f32,
     blank_kitty_placeholders: bool,
     window: Option<(u32, u32)>,
+    title_bar: Option<TitleBar>,
+}
+
+// Keeps the size it had at launch, so a zoom leaves the bar and the size of every image alone.
+#[derive(Clone, Copy, PartialEq)]
+struct TitleBar {
+    height: u32,
+    font_px: f32,
 }
 
 pub struct Painter {
@@ -325,22 +335,39 @@ pub struct Painter {
     pub scale: f32,
     pub blank_kitty_placeholders: bool,
     pub window: Option<(u32, u32)>,
+    title_bar: Option<TitleBar>,
+    // Only used while the grid has another font size than the bar.
+    title_fonts: Option<Fonts>,
 }
 
 impl Painter {
     pub fn new(font_size: f32, scale: f32, padding: u32) -> Painter {
-        Painter { fonts: None, font_px: font_size * scale, padding: (padding as f32 * scale).round() as u32, scale, blank_kitty_placeholders: false, window: None }
+        Painter { fonts: None, font_px: font_size * scale, padding: (padding as f32 * scale).round() as u32, scale, blank_kitty_placeholders: false, window: None, title_bar: None, title_fonts: None }
+    }
+
+    pub fn add_title_bar(&mut self) {
+        let height = self.metrics().height + 2 * (5.0 * self.scale).round() as u32;
+        self.title_bar = Some(TitleBar { height, font_px: self.font_px });
+    }
+
+    pub fn title_bar_height(&self) -> u32 {
+        self.title_bar.map_or(0, |bar| bar.height)
+    }
+
+    // Where the grid starts, below the title bar and the padding.
+    pub fn top(&self) -> u32 {
+        self.title_bar_height() + self.padding
     }
 
     // Lists every field, so a new one doesn't compile until video frames render with it too.
     pub fn style(&self) -> Style {
-        let Painter { fonts: _, font_px, padding, scale, blank_kitty_placeholders, window } = *self;
-        Style { font_px, padding, scale, blank_kitty_placeholders, window }
+        let Painter { fonts: _, font_px, padding, scale, blank_kitty_placeholders, window, title_bar, title_fonts: _ } = *self;
+        Style { font_px, padding, scale, blank_kitty_placeholders, window, title_bar }
     }
 
     pub fn with_style(style: Style) -> Painter {
-        let Style { font_px, padding, scale, blank_kitty_placeholders, window } = style;
-        Painter { fonts: None, font_px, padding, scale, blank_kitty_placeholders, window }
+        let Style { font_px, padding, scale, blank_kitty_placeholders, window, title_bar } = style;
+        Painter { fonts: None, font_px, padding, scale, blank_kitty_placeholders, window, title_bar, title_fonts: None }
     }
 
     fn fonts(&mut self) -> &mut Fonts {
@@ -367,13 +394,13 @@ impl Painter {
         }
         let m = self.metrics();
         let w = cols as u32 * m.width + 2 * self.padding;
-        let h = rows as u32 * m.height + 2 * self.padding;
+        let h = rows as u32 * m.height + 2 * self.padding + self.title_bar_height();
         (w + w % 2, h + h % 2)
     }
 
-    pub fn render(&mut self, screen: &Screen, images: &[Image], overlay: Option<&Overlay>, show_cursor: bool) -> Frame {
+    pub fn render(&mut self, screen: &Screen, images: &[Image], overlay: Option<&Overlay>, show_cursor: bool, title: &str) -> Frame {
         let (width, height) = self.size(screen.cols, screen.rows);
-        let pad = self.padding as i32;
+        let (pad, top) = (self.padding as i32, self.top() as i32);
         let m = self.metrics();
         let (cw, ch) = (m.width as i32, m.height as i32);
         let mut frame = Frame::new(width, height, screen.background);
@@ -405,7 +432,7 @@ impl Painter {
                 if let (_, Some(bg)) = colors(cell) {
                     for half in 0..if cell.wide { 2 } else { 1 } {
                         if !composed(col + half, row) {
-                            frame.fill(pad + (col + half) as i32 * cw, pad + row as i32 * ch, cw, ch, bg, 1.0);
+                            frame.fill(pad + (col + half) as i32 * cw, top + row as i32 * ch, cw, ch, bg, 1.0);
                         }
                     }
                 }
@@ -417,7 +444,7 @@ impl Painter {
         let cursor = screen.cursor.filter(|c| c.visible && show_cursor && composition.is_none());
         let block = cursor.filter(|c| c.shape == CursorShape::Block);
         if let Some(c) = block {
-            frame.fill(pad + c.col as i32 * cw, pad + c.row as i32 * ch, cw, ch, screen.cursor_color, 1.0);
+            frame.fill(pad + c.col as i32 * cw, top + c.row as i32 * ch, cw, ch, screen.cursor_color, 1.0);
         }
         let thickness = ((ch as f32) / 16.0).round().max(1.0) as i32;
         for row in 0..screen.rows {
@@ -431,7 +458,7 @@ impl Painter {
                     fg = screen.cursor_text.unwrap_or(bg.unwrap_or(screen.background));
                 }
                 let x = pad + col as i32 * cw;
-                let y = pad + row as i32 * ch;
+                let y = top + row as i32 * ch;
                 let w = if cell.wide && !composed(col + 1, row) { 2 * cw } else { cw };
                 if !cell.invisible {
                     if let Some(c) = cell.text.chars().next().filter(|c| *c != ' ' && !(*c == KITTY_PLACEHOLDER && self.blank_kitty_placeholders)) {
@@ -492,7 +519,7 @@ impl Painter {
             self.composition(&mut frame, composition, screen, thickness);
         }
         if let Some(c) = cursor {
-            let (x, y) = (pad + c.col as i32 * cw, pad + c.row as i32 * ch);
+            let (x, y) = (pad + c.col as i32 * cw, top + c.row as i32 * ch);
             let t = (2 * thickness).max(2);
             match c.shape {
                 CursorShape::Block => {}
@@ -509,19 +536,37 @@ impl Painter {
         for image in layer(0, i32::MAX) {
             frame.image(image);
         }
+        self.title_bar(&mut frame, screen, title);
         if let Some(overlay) = overlay {
             self.overlay(&mut frame, overlay);
         }
         frame
     }
 
+    fn title_bar(&mut self, frame: &mut Frame, screen: &Screen, title: &str) {
+        let Some(bar) = self.title_bar else { return };
+        let (width, height, pad) = (frame.width as i32, bar.height as i32, self.padding as i32);
+        frame.fill(0, 0, width, height, screen.background.mix(screen.foreground, 0.14), 1.0);
+        let grid_px = std::mem::replace(&mut self.font_px, bar.font_px);
+        let zoomed = grid_px != bar.font_px;
+        if zoomed {
+            std::mem::swap(&mut self.fonts, &mut self.title_fonts);
+        }
+        let y = (height - self.metrics().height as i32) / 2;
+        self.label(frame, pad, y, width - 2 * pad, title, screen.foreground, false);
+        if zoomed {
+            std::mem::swap(&mut self.fonts, &mut self.title_fonts);
+        }
+        self.font_px = grid_px;
+    }
+
     // Ghostty's addPreeditCell: regular glyphs in the default foreground, each cell underlined.
     fn composition(&mut self, frame: &mut Frame, composition: &Composition, screen: &Screen, thickness: i32) {
-        let pad = self.padding as i32;
+        let (pad, top) = (self.padding as i32, self.top() as i32);
         let m = self.metrics();
         let (cw, ch) = (m.width as i32, m.height as i32);
         let fg = screen.foreground;
-        let y = pad + composition.row as i32 * ch;
+        let y = top + composition.row as i32 * ch;
         let mut col = composition.col;
         for &(c, wide) in &composition.cells {
             let x = pad + col as i32 * cw;
@@ -675,17 +720,18 @@ impl Painter {
         let m = self.metrics();
         let (cw, ch) = (m.width as i32, m.height as i32);
         let p = Palette::of(dialog);
-        let (fw, fh) = (frame.width as i32, frame.height as i32);
+        let below = self.title_bar_height() as i32;
+        let (fw, fh) = (frame.width as i32, frame.height as i32 - below);
         let margin = (14.0 * s) as i32;
         let pad = (12.0 * s) as i32;
         let row = ch * 3 / 2;
-        frame.fill(0, 0, fw, fh, Rgb::new(0, 0, 0), 0.3);
+        frame.fill(0, below, fw, fh, Rgb::new(0, 0, 0), 0.3);
         // Room is kept below it for the caption of the action that answers it.
         let caption_h = ch + (22.0 * s) as i32;
         let (w, h) = ((cw * 76).min(fw - 2 * margin), (row * 17).min(fh - 2 * margin - caption_h));
         let x = (fw - w) / 2;
         // A macOS sheet hangs from the top of the window; a GTK dialog sits in the middle.
-        let y = if dialog.mac { margin } else { (fh - caption_h - h) / 2 };
+        let y = below + if dialog.mac { margin } else { (fh - caption_h - h) / 2 };
         let radius = if dialog.mac { 10.0 } else { 12.0 } * s;
         frame.rounded(x, y + (4.0 * s) as i32, w, h, radius, Rgb::new(0, 0, 0), 0.35);
         frame.rounded(x, y, w, h, radius, p.window, 1.0);

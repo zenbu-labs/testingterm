@@ -220,6 +220,8 @@ pub struct Engine {
     // The type request committing a composition: all its text goes out as committed text, not keys.
     committing: Option<u64>,
     version: u64,
+    // Titles drawn in the title bar while an update was open, which is no new version of the screen.
+    held_titles: u64,
     hash: u64,
     last_output: Instant,
     output_delay: Duration,
@@ -364,6 +366,9 @@ impl Engine {
         let theme = config.theme.resolve()?;
         let mut painter = Painter::new(config.font_size as f32, config.scale, config.padding);
         painter.blank_kitty_placeholders = config.capabilities.kitty_graphics();
+        if config.title_bar {
+            painter.add_title_bar();
+        }
         let metrics = painter.metrics();
         let cell = (metrics.width, metrics.height);
         mark("fonts");
@@ -437,6 +442,7 @@ impl Engine {
             composition: None,
             committing: None,
             version: 1,
+            held_titles: 0,
             state: (0, 0),
             hash: 0,
             last_output: now,
@@ -868,6 +874,7 @@ impl Engine {
             "width": width,
             "height": height,
             "padding": self.painter.padding,
+            "titleBarHeight": self.painter.title_bar_height(),
             "scale": self.config.scale,
             "title": self.terminal.title(),
             "exited": self.finished(),
@@ -940,7 +947,7 @@ impl Engine {
         };
         let exact = param(request, "exact").and_then(|v| v.as_bool()).unwrap_or(false);
         let metrics = self.painter.metrics();
-        let pad = self.painter.padding as f64;
+        let (pad, top) = (self.painter.padding as f64, self.painter.top() as f64);
         let screen = self.screen();
         let mut matches = Vec::new();
         for row in 0..screen.rows {
@@ -964,7 +971,7 @@ impl Engine {
                 let end = last + if screen.cell(last, row).wide { 2 } else { 1 };
                 let width = end - start;
                 let x = pad + start as f64 * metrics.width as f64;
-                let y = pad + row as f64 * metrics.height as f64;
+                let y = top + row as f64 * metrics.height as f64;
                 let w = width as f64 * metrics.width as f64;
                 let h = metrics.height as f64;
                 matches.push(json!({
@@ -983,7 +990,7 @@ impl Engine {
     // Each row up to the last cell the program wrote, for clients that match patterns themselves. `cells` has every cell's length in UTF-16 units, column and width, and is left out when they are all 1 and the column is the index.
     fn rows(&mut self) -> Value {
         let metrics = self.painter.metrics();
-        let pad = self.painter.padding;
+        let (pad, top) = (self.painter.padding, self.painter.top());
         let screen = self.screen();
         let mut rows = Vec::new();
         for row in 0..screen.rows {
@@ -1002,7 +1009,7 @@ impl Engine {
             let plain = cells.iter().enumerate().all(|(at, cell)| *cell == (1, at as u16, 1));
             rows.push(if plain { json!({ "row": row, "text": line }) } else { json!({ "row": row, "text": line, "cells": cells }) });
         }
-        json!({ "rows": rows, "cell": { "width": metrics.width, "height": metrics.height }, "padding": pad })
+        json!({ "rows": rows, "cell": { "width": metrics.width, "height": metrics.height }, "left": pad, "top": top })
     }
 
     fn scrollback(&mut self) -> Result<String, String> {
@@ -1420,10 +1427,10 @@ impl Engine {
 
     fn place(&mut self, spot: Spot) -> (f64, f64) {
         let metrics = self.painter.metrics();
-        let pad = self.painter.padding as f64;
+        let (pad, top) = (self.painter.padding as f64, self.painter.top() as f64);
         match spot {
             Spot::Pixel(x, y) => (x, y),
-            Spot::Cell(col, row) => (pad + (col + 0.5) * metrics.width as f64, pad + (row + 0.5) * metrics.height as f64),
+            Spot::Cell(col, row) => (pad + (col + 0.5) * metrics.width as f64, top + (row + 0.5) * metrics.height as f64),
         }
     }
 
@@ -1458,7 +1465,7 @@ impl Engine {
 
     fn encode_mouse(&mut self, kind: ffi::GhosttyMouseAction, button: Option<ffi::GhosttyMouseButton>, mods: u16, (x, y): (f32, f32)) -> Result<Vec<u8>, String> {
         let metrics = self.painter.metrics();
-        let pad = self.painter.padding as f32;
+        let (pad, top) = (self.painter.padding as f32, self.painter.top() as f32);
         self.mouse.set_from_terminal(&self.terminal);
         self.mouse.set_size(self.config.cols as u32 * metrics.width, self.config.rows as u32 * metrics.height, metrics.width, metrics.height);
         let mut event = MouseEvent::new().map_err(|e| e.to_string())?;
@@ -1468,16 +1475,16 @@ impl Engine {
             None => event.clear_button(),
         }
         event.set_mods(mods | self.held_keys.mods());
-        event.set_position(x - pad, y - pad);
+        event.set_position(x - pad, y - top);
         self.mouse.encode(&event).map_err(|e| e.to_string())
     }
 
     // A point past the grid goes to its nearest edge cell, as in a real terminal where the pointer can't leave the window.
     fn on_grid(&mut self, (x, y): (f32, f32)) -> (f32, f32) {
         let metrics = self.painter.metrics();
-        let pad = self.painter.padding as f32;
+        let (pad, top) = (self.painter.padding as f32, self.painter.top() as f32);
         let (right, bottom) = ((self.config.cols as u32 * metrics.width) as f32 - 1.0, (self.config.rows as u32 * metrics.height) as f32 - 1.0);
-        (pad + (x - pad).clamp(0.0, right.max(0.0)), pad + (y - pad).clamp(0.0, bottom.max(0.0)))
+        (pad + (x - pad).clamp(0.0, right.max(0.0)), top + (y - top).clamp(0.0, bottom.max(0.0)))
     }
 
     fn check_mouse_options(request: &Value) -> Result<(), String> {
@@ -1596,8 +1603,8 @@ impl Engine {
         }
         let sent = !bytes.is_empty();
         let metrics = self.painter.metrics();
-        let pad = self.painter.padding as f32;
-        let (col, row) = (((x - pad) / metrics.width as f32) as u32, ((y - pad) / metrics.height as f32) as u32);
+        let (pad, top) = (self.painter.padding as f32, self.painter.top() as f32);
+        let (col, row) = (((x - pad) / metrics.width as f32) as u32, ((y - top) / metrics.height as f32) as u32);
         let value = json!({ "sent": sent, "col": col, "row": row, "mouseTracking": self.terminal.mouse_tracking_enabled().unwrap_or(false) });
         self.presented();
         Ok((bytes, value))
@@ -1673,7 +1680,7 @@ impl Engine {
         let window = self.painter.size(self.config.cols, self.config.rows);
         let fonts = self.painter.fonts_at(points as f32);
         let metrics = fonts.metrics;
-        let (cols, rows) = fit_grid(window, self.painter.padding, (metrics.width, metrics.height));
+        let (cols, rows) = fit_grid((window.0, window.1 - self.painter.title_bar_height()), self.painter.padding, (metrics.width, metrics.height));
         let changed = (metrics.width, metrics.height) != (before.width, before.height) || (cols, rows) != (self.config.cols, self.config.rows);
         if changed {
             self.terminal.resize(cols, rows, metrics.width, metrics.height).map_err(|e| e.to_string())?;
@@ -1972,7 +1979,7 @@ impl Engine {
             }
         }
         let metrics = self.painter.metrics();
-        let pad = self.painter.padding as i32;
+        let (pad, top) = (self.painter.padding as i32, self.painter.top() as i32);
         let mut images = Vec::new();
         let mut used = std::collections::HashSet::new();
         for p in placements {
@@ -1987,13 +1994,13 @@ impl Engine {
                 source: (r.source_x, r.source_y, r.source_width, r.source_height),
                 dest: (
                     pad + r.viewport_col * metrics.width as i32 + p.x_offset as i32,
-                    pad + r.viewport_row * metrics.height as i32 + p.y_offset as i32,
+                    top + r.viewport_row * metrics.height as i32 + p.y_offset as i32,
                     r.pixel_width,
                     r.pixel_height,
                 ),
                 clip: p.clip.map(|c| {
                     let (cw, ch) = (metrics.width as i32, metrics.height as i32);
-                    (pad + c.viewport_col * cw, pad + c.viewport_row * ch, c.cols * metrics.width, c.rows * metrics.height)
+                    (pad + c.viewport_col * cw, top + c.viewport_row * ch, c.cols * metrics.width, c.rows * metrics.height)
                 }),
                 z: p.z,
             });
@@ -2025,7 +2032,7 @@ impl Engine {
 
     pub fn render(&mut self, overlay: bool, cursor: bool) -> Frame {
         let snapshot = self.snapshot(overlay, cursor);
-        self.painter.render(&snapshot.screen, &snapshot.images, snapshot.overlay.as_ref(), snapshot.cursor)
+        self.painter.render(&snapshot.screen, &snapshot.images, snapshot.overlay.as_ref(), snapshot.cursor, &snapshot.title)
     }
 
     fn snapshot(&mut self, overlay: bool, cursor: bool) -> Snapshot {
@@ -2036,7 +2043,9 @@ impl Engine {
         let overlay = if overlay { self.overlay(Instant::now()) } else { None };
         self.screen();
         let screen = self.screen.as_ref().unwrap().1.clone();
-        Snapshot { screen, images, overlay, cursor, style: self.painter.style() }
+        // Like in a real terminal, a new title shows at once, even while an update holds back the grid.
+        let title = if self.config.title_bar { self.terminal.title() } else { String::new() };
+        Snapshot { screen, images, overlay, cursor, title, style: self.painter.style() }
     }
 
     fn screenshot(&mut self, request: &Value) -> Result<Value, String> {
@@ -2119,6 +2128,7 @@ impl Engine {
     // Output inside an update changes nothing anyone sees, so only output outside one counts as a new version.
     // Status reports, prompts and resets are taken in where they end in the output, and held status reads answered after each, so a read sees the first state after its version even when one batch holds several.
     fn write_chunk(&mut self, bytes: &[u8], range: std::ops::Range<usize>, sync: Option<Sync>, found: &mut std::iter::Peekable<std::vec::IntoIter<(usize, Found)>>, time: u64) {
+        let title = self.config.title_bar.then(|| self.terminal.title());
         let mut start = range.start;
         while let Some((at, found)) = found.next_if(|(at, _)| *at <= range.end) {
             self.parse(&bytes[start..at]);
@@ -2142,6 +2152,9 @@ impl Engine {
         }
         self.parse(&bytes[start..range.end]);
         if self.updating() {
+            if title.is_some_and(|title| title != self.terminal.title()) {
+                self.held_titles += 1;
+            }
             if sync == Some(Sync::Begin) || self.sync_since.is_none() {
                 self.sync_since = Some(Instant::now());
             }
@@ -2393,7 +2406,7 @@ impl Engine {
         let cap = self.exited_at.map(|at| at + Duration::from_millis(1000));
         let now = Instant::now();
         let at = cap.map_or(now, |cap| cap.min(now));
-        let version = self.version;
+        let version = self.version();
         // A second frame in the last slot makes the video a frame longer, so it is only taken when the screen changed in it.
         let mut changed: Vec<_> = recordings.iter_mut().filter(|r| r.recorder.due(at) || r.version != version).collect();
         if !changed.is_empty() {
@@ -2665,7 +2678,7 @@ impl Engine {
             profile.sample(now);
         }
         let animating = self.animating(now);
-        let version = self.version;
+        let version = self.version();
         let mut due = Vec::new();
         for (index, recording) in self.recordings.iter_mut().enumerate() {
             let recorder = &mut recording.recorder;
@@ -2716,7 +2729,7 @@ impl Engine {
         }
         // A busy recorder wakes the engine when its encoder takes the frame it has.
         for recording in self.recordings.iter().filter(|r| !r.recorder.busy()) {
-            if recording.version != self.version || animating || recording.recorder.behind() {
+            if recording.version != self.version() || animating || recording.recorder.behind() {
                 next.push(recording.recorder.next_due().unwrap_or(now));
             }
         }
@@ -2740,11 +2753,12 @@ impl Engine {
     }
 
     pub fn wants_redraw(&self, now: Instant) -> bool {
-        self.shown != self.version || self.animating(now)
+        self.shown != self.version() || self.animating(now)
     }
 
+    // Moves on whenever there is something new to draw.
     pub fn version(&self) -> u64 {
-        self.version
+        self.version + self.held_titles
     }
 }
 
@@ -2855,6 +2869,83 @@ mod tests {
         assert_eq!(sent.take(), "\x1b[?62;22c\x1b[?2004;0$y\x1b[1;3R\x1b[?2004;0$y\x1b[1;3R\x1b[?2004;0$y");
         output(&mut engine, "\x1b[?2004$p\x1b]7501;?\x07\x1b[?2004$p\x1b[c");
         assert_eq!(sent.take(), format!("\x1b[?2004;0$y\x1b]7501;{QUERY}\x07\x1b[?2004;0$y\x1b[?62;22c"));
+    }
+
+    fn titled(cols: u16, rows: u16) -> Engine {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::mem::forget(rx);
+        let config = Config { command: vec!["/bin/sleep".into(), "30".into()], cols, rows, title_bar: true, ..Config::default() };
+        Engine::new(config, Sender::new(tx, Arc::new(|| {}))).unwrap()
+    }
+
+    // The rows of the title bar, and the rows below it.
+    fn split_bar(engine: &mut Engine) -> (Vec<u8>, Vec<u8>) {
+        let bar = engine.painter.title_bar_height();
+        let frame = engine.render(false, true);
+        let (above, below) = frame.pixels.split_at((bar * frame.width * 4) as usize);
+        (above.to_vec(), below.to_vec())
+    }
+
+    #[test]
+    fn a_title_bar_sits_above_an_unchanged_picture_and_follows_the_title() {
+        let (mut plain, mut engine) = (engine(), titled(20, 3));
+        plain.resize(&json!({ "cols": 20, "rows": 3 })).unwrap();
+        for engine in [&mut plain, &mut engine] {
+            output(engine, "\x1b[41mred\x1b[0m\r\n\x1b[4munder\x1b[0m");
+        }
+        let (empty, below) = split_bar(&mut engine);
+        assert!(below == plain.render(false, true).pixels, "the picture under the bar is the one without a bar");
+        assert!(empty.chunks(4).all(|p| p == &empty[..4]), "no title, empty bar");
+
+        output(&mut engine, "\x1b]2;one\x07");
+        let (one, still) = split_bar(&mut engine);
+        assert!(one != empty && still == below);
+        output(&mut engine, "\x1b[?2026hhidden");
+        engine.shown = engine.version();
+        assert!(!engine.wants_redraw(Instant::now()));
+        output(&mut engine, "\x1b]2;two\x07");
+        assert!(engine.wants_redraw(Instant::now()), "the window and videos draw it too");
+        let (two, held) = split_bar(&mut engine);
+        assert!(two != one && held == below, "a title set in an open update shows at once");
+        output(&mut engine, "\x1b[?2026l");
+        assert!(split_bar(&mut engine).0 == two);
+        let _ = split_bar(&mut engine);
+        let changed = engine.last_change;
+        engine.start_capture(&json!({})).unwrap();
+        output(&mut engine, "\x1b]2;three\x07");
+        assert!(texts(&mut engine).is_empty(), "frames() counts the same frames with and without the bar");
+        let _ = split_bar(&mut engine);
+        assert_eq!(engine.last_change, changed, "a title that keeps changing doesn't keep a stable wait waiting");
+        output(&mut engine, &format!("\x1b]2;{}\x07", "long ".repeat(50)));
+        let (long, _) = split_bar(&mut engine);
+        let width = engine.render(false, true).width as usize * 4;
+        let edge = engine.painter.padding as usize * 4;
+        assert!(long.chunks(width).all(|row| row[width - edge..].chunks(4).all(|p| p == &empty[..4])), "a long title is cut before the edge");
+    }
+
+    #[test]
+    fn a_title_bar_moves_clicks_and_matches_down_and_survives_a_zoom() {
+        let mut engine = titled(20, 6);
+        output(&mut engine, "\x1b[?1000h\x1b[?1006h\x1b]2;title\x07\r\n\r\n  here");
+        let (bar, pad) = (engine.painter.title_bar_height(), engine.painter.padding);
+        let cell = engine.painter.metrics();
+        assert!(bar > 0);
+        let found = engine.find(&json!({ "text": "here" })).unwrap()["matches"][0].clone();
+        assert_eq!(found["y"].as_f64(), Some((bar + pad + 2 * cell.height) as f64));
+        let sent = Sent::to_program(&engine);
+        Replies::connect(&mut engine);
+        act(&mut engine, json!({ "id": 1, "op": "mouse", "action": "click", "x": found["center"]["x"], "y": found["center"]["y"] }));
+        assert_eq!(sent.take(), "\x1b[<0;5;3M\x1b[<0;5;3m");
+        act(&mut engine, json!({ "id": 2, "op": "mouse", "action": "click", "x": 2, "y": 2, "unit": "cell" }));
+        assert_eq!(sent.take(), "\x1b[<0;3;3M\x1b[<0;3;3m");
+
+        let (before, _) = split_bar(&mut engine);
+        let size = engine.painter.size(20, 6);
+        engine.set_font_size(&json!({ "points": 9 })).unwrap();
+        let (cols, rows) = (engine.config.cols, engine.config.rows);
+        assert_eq!(engine.painter.size(cols, rows), size);
+        assert!(bar + 2 * pad + rows as u32 * engine.painter.metrics().height <= size.1, "every row fits under the bar");
+        assert!(split_bar(&mut engine).0 == before, "the bar keeps its own font size");
     }
 
     fn texts(engine: &mut Engine) -> Vec<String> {

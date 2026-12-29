@@ -24,6 +24,7 @@ export interface EngineConfig {
   holdVideo?: boolean;
   fps: number;
   overlay: boolean;
+  titleBar?: boolean;
   profile?: string;
   keepAlive: boolean;
   cursor: boolean;
