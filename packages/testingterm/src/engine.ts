@@ -244,6 +244,8 @@ export function readEngineLog(log: string | undefined): string {
 }
 
 // `log` is the file the engine's stderr goes to, read only when the engine closes the connection.
+const CLOSE_TIMEOUT_MS = 1000;
+
 export function connectSocket(socketPath: string, log?: string): Promise<Connection> {
   return new Promise((resolve, reject) => {
     const socket = net.connect(socketPath);
@@ -253,6 +255,8 @@ export function connectSocket(socketPath: string, log?: string): Promise<Connect
       () => {
         ended = true;
         socket.end();
+        // An open socket keeps the process running, and the end can go unanswered.
+        setTimeout(() => socket.destroy(), CLOSE_TIMEOUT_MS).unref();
       },
     );
     socket.setEncoding("utf8");
