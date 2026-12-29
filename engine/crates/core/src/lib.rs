@@ -147,7 +147,7 @@ pub fn headless(config: Config) -> Result<(), String> {
         let deadline = engine.tick(Instant::now());
         waiter.wait(deadline);
     }
-    engine.shutdown();
+    engine.shutdown(true);
     Ok(())
 }
 

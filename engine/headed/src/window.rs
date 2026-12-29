@@ -121,7 +121,7 @@ impl ApplicationHandler<()> for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                self.engine.shutdown();
+                self.engine.shutdown(true);
                 event_loop.exit();
             }
             WindowEvent::RedrawRequested => self.draw(),
@@ -153,6 +153,6 @@ pub fn run(config: Config) -> Result<(), String> {
     let engine = Engine::new(config, events)?;
     let mut app = App { engine, rx, window: None, surface: None, last_draw: Instant::now(), title };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
-    app.engine.shutdown();
+    app.engine.shutdown(true);
     Ok(())
 }

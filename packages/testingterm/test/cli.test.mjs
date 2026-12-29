@@ -246,6 +246,36 @@ test("a 60fps clip inside a run recorded with --video on", async ({ launch }) =>
   assert.ok(mp4(video).durationMs > mp4(clip).durationMs + 200);
 });
 
+test("run --video retain-on-failure keeps the whole video of a failed test and nothing of a passed one", () => {
+  const artifacts = path.join(state, "retain-run");
+  const ticker = path.join(import.meta.dirname, "fixtures", "ticker.mjs");
+  const file = path.join(state, "retain.test.mjs");
+  fs.writeFileSync(
+    file,
+    `import { test, expect } from "testingterm";
+test("ticks", async ({ launch }) => {
+  const term = launch(["node", ${JSON.stringify(ticker)}], { cols: 20, rows: 3, name: "ticker" });
+  await term.waitForText("tick");
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  if (process.env.FAIL) await expect(term).toHaveText("never", { timeout: 100 });
+});
+`,
+  );
+  const run = (fail) => spawnSync(process.execPath, [cli, "run", file, "--video", "retain-on-failure", "--out", artifacts, "--json"], { env: { ...env, FAIL: fail }, encoding: "utf8" });
+  const videos = () => fs.readdirSync(artifacts, { recursive: true }).filter((name) => name.endsWith(".mp4"));
+  const failed = run("1");
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  const [{ artifacts: files }] = JSON.parse(failed.stdout).tests;
+  const video = mp4(files.find((name) => name.endsWith(".mp4")));
+  assert.ok(video.durationMs > 1000, `${video.durationMs}ms`);
+  assert.ok(video.samples > 5, `${video.samples} frames`);
+  for (const old of videos()) fs.rmSync(path.join(artifacts, old));
+  const passed = run("");
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.deepEqual(videos(), []);
+  assert.deepEqual(JSON.parse(passed.stdout).tests[0].artifacts.filter((name) => name.endsWith(".mp4")), []);
+});
+
 test("record start and stop take a file, and several recordings run at once", () => {
   const ticker = path.join(import.meta.dirname, "fixtures", "ticker.mjs");
   const id = tt("new", "--record", "--size", "20x3", "--", "node", ticker).split("\n")[0].trim();

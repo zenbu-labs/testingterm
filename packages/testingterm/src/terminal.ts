@@ -202,6 +202,7 @@ export class Terminal {
       stdio: true,
       listen: socketPath(this.id),
       record,
+      holdVideo: this.videoMode === "retain-on-failure",
       fps: options.fps ?? 30,
       overlay: options.overlay ?? true,
       profile,
@@ -877,7 +878,7 @@ export class Terminal {
     this.closing ??= (async () => {
       let summary: { video?: string; profile?: string } = {};
       try {
-        const reply = await this.connection.request<{ video?: string; profile?: string; recordings?: string[]; resume?: ResumeState } & Reply>("close");
+        const reply = await this.connection.request<{ video?: string; profile?: string; recordings?: string[]; resume?: ResumeState } & Reply>("close", { keepVideo: this.videoMode !== "retain-on-failure" || options.keepVideo === true });
         summary = { video: reply.video, profile: reply.profile };
         this.scope.produced.push(...(reply.recordings ?? []));
         this.resumeState = reply.resume ?? null;
@@ -887,10 +888,6 @@ export class Terminal {
       this.connection.close();
       removeInstance(this.id);
       this.scope.terminals.delete(this);
-      if (summary.video && this.videoMode === "retain-on-failure" && !options.keepVideo) {
-        fs.rmSync(summary.video, { force: true });
-        summary.video = undefined;
-      }
       if (summary.video) this.scope.produced.push(summary.video);
       if (summary.profile) this.scope.produced.push(summary.profile);
       if (this.home && this.resumeState?.record) keepHome(this.home, this.scope);

@@ -2,8 +2,8 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use mp4::{AvcConfig, MediaConfig, Mp4Config, Mp4Sample, Mp4Writer, TrackConfig, 
 
 use crate::h264::H264;
 use crate::raster::{Frame, Image, Overlay, Painter, Style};
-use crate::screen::Screen;
+use crate::screen::{Cell, Screen};
 
 pub fn write_png(path: &Path, frame: &Frame) -> Result<(), String> {
     if let Some(dir) = path.parent() {
@@ -40,6 +40,7 @@ struct Pending {
 
 enum Message {
     Frame(Arc<Vec<u8>>, u32, u32, u64),
+    Held(Vec<HeldFrame>),
     Finish(u64),
 }
 
@@ -52,6 +53,10 @@ struct Mailbox {
     waiting: AtomicBool,
     started: AtomicBool,
     replaced: AtomicU64,
+    // Bytes of held frames that are not drawn yet.
+    held: AtomicUsize,
+    // Nobody wants the video any more, so the encoder can stop early.
+    discarded: AtomicBool,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -64,6 +69,8 @@ impl Mailbox {
             waiting: AtomicBool::new(false),
             started: AtomicBool::new(false),
             replaced: AtomicU64::new(0),
+            held: AtomicUsize::new(0),
+            discarded: AtomicBool::new(false),
             wake,
         }
     }
@@ -84,7 +91,7 @@ impl Mailbox {
                     skipped += (index < last) as u64;
                     false
                 }
-                Message::Finish(_) => true,
+                Message::Held(_) | Message::Finish(_) => true,
             });
             self.replaced.fetch_add(skipped, Ordering::Relaxed);
         }
@@ -103,13 +110,17 @@ impl Mailbox {
         if matches!(message, Message::Frame(..)) {
             self.started.store(true, Ordering::Relaxed);
             drop(queue);
-            // SeqCst pairs with fall_behind's store-then-check, so either the engine sees the encoder free or the encoder sees it waiting.
-            self.busy.store(false, Ordering::SeqCst);
-            if self.waiting.swap(false, Ordering::SeqCst) {
-                (self.wake)();
-            }
+            self.free();
         }
         message
+    }
+
+    fn free(&self) {
+        // SeqCst pairs with fall_behind's store-then-check, so either the engine sees the encoder free or the encoder sees it waiting.
+        self.busy.store(false, Ordering::SeqCst);
+        if self.waiting.swap(false, Ordering::SeqCst) {
+            (self.wake)();
+        }
     }
 }
 
@@ -125,6 +136,83 @@ pub struct Snapshot {
     pub overlay: Option<Overlay>,
     pub cursor: bool,
     pub style: Style,
+}
+
+// A held recorder with this much starts its encoder and from then on takes a frame when the encoder has made room for it.
+const HELD_BYTES: usize = 64 * 1024 * 1024;
+
+// A snapshot that shares every row it can with the one before, so a frame costs about as much memory as the rows that changed in it.
+#[derive(Clone)]
+struct HeldFrame {
+    index: u64,
+    bytes: usize,
+    // Without its cells, which are in `rows`.
+    screen: Screen,
+    rows: Vec<Arc<[Cell]>>,
+    images: Vec<Image>,
+    overlay: Option<Overlay>,
+    cursor: bool,
+    style: Style,
+}
+
+impl HeldFrame {
+    fn draw(mut self, painter: &mut Option<(Style, Painter)>) -> Frame {
+        self.screen.cells = self.rows.iter().flat_map(|row| row.iter().cloned()).collect();
+        painter_for(painter, self.style).render(&self.screen, &self.images, self.overlay.as_ref(), self.cursor)
+    }
+}
+
+// The frames of a video that is only drawn and encoded once somebody wants it.
+struct Held {
+    file: std::path::PathBuf,
+    size: (u32, u32),
+    frames: Vec<HeldFrame>,
+    // The last frame, which the next one shares rows with even when the encoder already has it, and its screen.
+    last: Option<(HeldFrame, Arc<Screen>)>,
+}
+
+impl Held {
+    // Returns how much memory the frame takes.
+    fn push(&mut self, index: u64, snapshot: &Snapshot) -> usize {
+        let last = self.last.as_ref().map(|(last, _)| last);
+        if self.last.as_ref().is_some_and(|(last, screen)| {
+            Arc::ptr_eq(screen, &snapshot.screen) && last.overlay == snapshot.overlay && last.images == snapshot.images && last.cursor == snapshot.cursor && last.style == snapshot.style
+        }) {
+            return 0;
+        }
+        let screen = &*snapshot.screen;
+        let before = last.map_or(&[][..], |last| &last.rows);
+        let mut bytes = std::mem::size_of::<HeldFrame>() + std::mem::size_of_val(&snapshot.images[..]);
+        let rows = screen
+            .cells
+            .chunks(screen.cols.max(1) as usize)
+            .enumerate()
+            .map(|(at, row)| {
+                bytes += std::mem::size_of::<Arc<[Cell]>>();
+                // Scrolled rows are the same ones in another place.
+                if let Some(same) = before.get(at).into_iter().chain(before).find(|other| ***other == *row) {
+                    return same.clone();
+                }
+                bytes += std::mem::size_of_val(row) + row.iter().filter(|cell| !cell.text.is_empty()).map(|cell| cell.text.len().max(16)).sum::<usize>();
+                Arc::from(row)
+            })
+            .collect();
+        let known = |image: &Image| last.is_some_and(|last| last.images.iter().any(|other| Arc::ptr_eq(&other.pixels, &image.pixels)));
+        bytes += snapshot.images.iter().filter(|image| !known(image)).map(|image| image.pixels.len()).sum::<usize>();
+        let frame = HeldFrame {
+            index,
+            bytes,
+            screen: Screen { cells: Vec::new(), composition: screen.composition.clone(), ..*screen },
+            rows,
+            images: snapshot.images.clone(),
+            overlay: snapshot.overlay.clone(),
+            cursor: snapshot.cursor,
+            style: snapshot.style,
+        };
+        self.last = Some((frame.clone(), snapshot.screen.clone()));
+        self.frames.push(frame);
+        bytes
+    }
 }
 
 enum Job {
@@ -163,6 +251,13 @@ impl Renderer {
     }
 }
 
+fn painter_for(painter: &mut Option<(Style, Painter)>, style: Style) -> &mut Painter {
+    if painter.as_ref().is_some_and(|(drawn, _)| *drawn != style) {
+        *painter = None;
+    }
+    &mut painter.get_or_insert_with(|| (style, Painter::with_style(style))).1
+}
+
 fn render(receiver: Receiver<Job>, times: &Mutex<Vec<(u64, Instant, Instant)>>) {
     let mut painter: Option<(Style, Painter)> = None;
     for job in receiver {
@@ -173,10 +268,7 @@ fn render(receiver: Receiver<Job>, times: &Mutex<Vec<(u64, Instant, Instant)>>) 
                 continue;
             }
         };
-        let painter = match &mut painter {
-            Some((style, painter)) if *style == snapshot.style => painter,
-            slot => &mut slot.insert((snapshot.style, Painter::with_style(snapshot.style))).1,
-        };
+        let painter = painter_for(&mut painter, snapshot.style);
         let started = Instant::now();
         let frame = painter.render(&snapshot.screen, &snapshot.images, snapshot.overlay.as_ref(), snapshot.cursor);
         if let Some(profile) = profile {
@@ -197,7 +289,9 @@ fn render(receiver: Receiver<Job>, times: &Mutex<Vec<(u64, Instant, Instant)>>) 
 pub struct Recorder {
     pub path: String,
     mailbox: Arc<Mailbox>,
-    jobs: Sender<Job>,
+    // None for a held recorder, which draws its own frames.
+    jobs: Option<Sender<Job>>,
+    held: Option<Held>,
     worker: Option<JoinHandle<Result<u64, String>>>,
     started: Instant,
     fps: u32,
@@ -224,13 +318,14 @@ impl Recorder {
         let inbox = mailbox.clone();
         let worker = std::thread::Builder::new()
             .name("recorder".into())
-            .spawn(move || encode(file_path, width, height, fps, &inbox))
+            .spawn(move || encode(Video::new(file_path, width, height, fps)?, || Ok(inbox.take())))
             .map_err(|e| e.to_string())?;
         let started = Instant::now();
         Ok(Recorder {
             path: path.to_string(),
             mailbox,
-            jobs: renderer.sender.clone(),
+            jobs: Some(renderer.sender.clone()),
+            held: None,
             worker: Some(worker),
             started,
             fps,
@@ -244,6 +339,32 @@ impl Recorder {
         })
     }
 
+    // Keeps the frames in memory and draws and encodes them at `end`, or never when it is discarded.
+    pub fn hold(path: &str, width: u32, height: u32, fps: u32, epoch: Instant, wake: Arc<dyn Fn() + Send + Sync>) -> Recorder {
+        let fps = fps.max(1);
+        let started = Instant::now();
+        Recorder {
+            path: path.to_string(),
+            mailbox: Arc::new(Mailbox::new(wake)),
+            jobs: None,
+            held: Some(Held { file: Path::new(path).to_path_buf(), size: (width + width % 2, height + height % 2), frames: Vec::new(), last: None }),
+            worker: None,
+            started,
+            fps,
+            epoch,
+            first_slot: slot(epoch, fps, started),
+            last_slot: None,
+            end_frame: 0,
+            ended: false,
+            behind_since: None,
+            dropped: 0,
+        }
+    }
+
+    pub fn holds(&self) -> bool {
+        self.held.is_some()
+    }
+
     pub fn due(&self, now: Instant) -> bool {
         self.last_slot.is_none_or(|last| slot(self.epoch, self.fps, now) > last)
     }
@@ -253,7 +374,10 @@ impl Recorder {
     }
 
     pub fn busy(&self) -> bool {
-        self.mailbox.busy.load(Ordering::SeqCst)
+        match self.held {
+            Some(_) => self.mailbox.held.load(Ordering::SeqCst) >= HELD_BYTES,
+            None => self.mailbox.busy.load(Ordering::SeqCst),
+        }
     }
 
     pub fn behind(&self) -> bool {
@@ -276,14 +400,53 @@ impl Recorder {
         self.behind_since.get_or_insert(slot(self.epoch, self.fps, now.max(self.started)).max(next));
     }
 
-    pub fn take(&mut self, now: Instant, last: bool) -> Target {
+    fn sample(&mut self, now: Instant) -> u64 {
         let slot = slot(self.epoch, self.fps, now.max(self.started));
         if let Some(since) = self.behind_since.take() {
             self.dropped += slot.saturating_sub(since);
         }
         self.last_slot = Some(slot);
+        slot - self.first_slot
+    }
+
+    pub fn take(&mut self, now: Instant, last: bool) -> Target {
+        let index = self.sample(now);
         self.mailbox.busy.store(true, Ordering::SeqCst);
-        Target { mailbox: self.mailbox.clone(), index: slot - self.first_slot, last }
+        Target { mailbox: self.mailbox.clone(), index, last }
+    }
+
+    pub fn keep(&mut self, now: Instant, snapshot: &Snapshot) {
+        let index = self.sample(now);
+        let Some(held) = &mut self.held else { return };
+        let bytes = held.push(index, snapshot);
+        let before = self.mailbox.held.fetch_add(bytes, Ordering::SeqCst);
+        if self.worker.is_some() || before + bytes >= HELD_BYTES {
+            self.encode_held();
+        }
+    }
+
+    fn encode_held(&mut self) {
+        let Some(held) = &mut self.held else { return };
+        if held.frames.is_empty() {
+            return;
+        }
+        self.mailbox.put(Message::Held(std::mem::take(&mut held.frames)));
+        if self.worker.is_none() {
+            let (file, (width, height), fps, inbox) = (held.file.clone(), held.size, self.fps, self.mailbox.clone());
+            self.worker = std::thread::Builder::new().name("recorder".into()).spawn(move || encode_held(Video::new(file, width, height, fps)?, &inbox)).ok();
+        }
+    }
+
+    // Drops a held video, along with any part of it that is already in the file.
+    pub fn discard(mut self) {
+        self.ended = true;
+        if let Some(worker) = self.worker.take() {
+            self.mailbox.discarded.store(true, Ordering::Relaxed);
+            self.mailbox.put(Message::Finish(0));
+            let _ = worker.join();
+        }
+        // An earlier run may have kept a video here, which would look like this one's.
+        let _ = std::fs::remove_file(&self.path);
     }
 
     // Queued behind any frame still being rendered for this recorder; `join` waits for the file.
@@ -293,12 +456,24 @@ impl Recorder {
         let end_nanos = end.duration_since(self.epoch).as_nanos() * self.fps as u128;
         self.end_frame = end_nanos.div_ceil(1_000_000_000) as u64 - self.first_slot;
         self.ended = true;
-        let _ = self.jobs.send(Job::Finish(self.mailbox.clone(), self.end_frame));
+        match &self.jobs {
+            Some(jobs) => {
+                let _ = jobs.send(Job::Finish(self.mailbox.clone(), self.end_frame));
+            }
+            None => {
+                self.encode_held();
+                self.mailbox.put(Message::Finish(self.end_frame));
+            }
+        }
     }
 
     pub fn join(mut self) -> Result<Finished, String> {
         if !self.ended {
             self.end(None);
+        }
+        if self.held.is_some() && self.worker.is_none() {
+            // fixme: placeholder copy
+            return Err("the video could not be encoded".into());
         }
         let frames = self.worker.take().map(|w| w.join().map_err(|_| "recorder crashed".to_string())).transpose()?.transpose()?.unwrap_or(self.end_frame);
         let dropped = self.dropped + self.mailbox.replaced.load(Ordering::Relaxed);
@@ -340,35 +515,46 @@ fn fit(pixels: &[u8], frame_width: u32, frame_height: u32, width: u32, height: u
     out
 }
 
-fn encode(path: std::path::PathBuf, width: u32, height: u32, fps: u32, mailbox: &Mailbox) -> Result<u64, String> {
-    let mut encoder = H264::new(width, height, fps)?;
-    let mut writer: Option<Mp4Writer<BufWriter<File>>> = None;
-    let mut pending: Option<Pending> = None;
-    let mut sps = Vec::new();
-    let mut pps = Vec::new();
-    let mut end;
-    let mut next_free = 0u64;
-    let write = |writer: &mut Mp4Writer<BufWriter<File>>, sample: Pending, until: u64| -> Result<(), String> {
+struct Video {
+    path: std::path::PathBuf,
+    width: u32,
+    height: u32,
+    fps: u32,
+    encoder: H264,
+    writer: Option<Mp4Writer<BufWriter<File>>>,
+    pending: Option<Pending>,
+    sps: Vec<u8>,
+    pps: Vec<u8>,
+    next_free: u64,
+}
+
+impl Video {
+    fn new(path: std::path::PathBuf, width: u32, height: u32, fps: u32) -> Result<Video, String> {
+        let encoder = H264::new(width, height, fps)?;
+        Ok(Video { path, width, height, fps, encoder, writer: None, pending: None, sps: Vec::new(), pps: Vec::new(), next_free: 0 })
+    }
+
+    fn write(writer: &mut Mp4Writer<BufWriter<File>>, sample: Pending, until: u64) -> Result<(), String> {
         let duration = until.saturating_sub(sample.start).max(1) as u32;
         writer
             .write_sample(1, &Mp4Sample { start_time: sample.start, duration, rendering_offset: 0, is_sync: sample.sync, bytes: sample.bytes.into() })
             .map_err(|e| e.to_string())
-    };
-    loop {
-        let (pixels, index) = match mailbox.take() {
-            Message::Frame(pixels, w, h, index) if (w, h) == (width, height) => (pixels, index),
-            Message::Frame(pixels, w, h, index) => (Arc::new(fit(&pixels, w, h, width, height)), index),
-            Message::Finish(index) => {
-                end = index;
-                break;
-            }
+    }
+
+    fn add(&mut self, pixels: &[u8], width: u32, height: u32, index: u64) -> Result<(), String> {
+        let fitted;
+        let pixels = if (width, height) == (self.width, self.height) {
+            pixels
+        } else {
+            fitted = fit(pixels, width, height, self.width, self.height);
+            &fitted
         };
         let mut sample = Vec::new();
         let mut sync = false;
-        for unit in encoder.encode(&pixels)? {
+        for unit in self.encoder.encode(pixels)? {
             match unit.first().map(|b| b & 0x1f) {
-                Some(7) => sps = unit.to_vec(),
-                Some(8) => pps = unit.to_vec(),
+                Some(7) => self.sps = unit.to_vec(),
+                Some(8) => self.pps = unit.to_vec(),
                 Some(kind) => {
                     sync |= kind == 5;
                     sample.extend((unit.len() as u32).to_be_bytes());
@@ -378,51 +564,96 @@ fn encode(path: std::path::PathBuf, width: u32, height: u32, fps: u32, mailbox: 
             }
         }
         if sample.is_empty() {
-            continue;
+            return Ok(());
         }
-        if writer.is_none() {
-            let file = File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let mp4_config = Mp4Config {
-                major_brand: "isom".parse().unwrap(),
-                minor_version: 512,
-                compatible_brands: ["isom", "iso2", "avc1", "mp41"].iter().map(|b| b.parse().unwrap()).collect(),
-                timescale: fps as u32,
-            };
-            let mut created = Mp4Writer::write_start(BufWriter::new(file), &mp4_config).map_err(|e| e.to_string())?;
-            created
-                .add_track(&TrackConfig {
-                    track_type: TrackType::Video,
-                    timescale: fps as u32,
-                    language: "und".into(),
-                    media_conf: MediaConfig::AvcConfig(AvcConfig {
-                        width: width as u16,
-                        height: height as u16,
-                        seq_param_set: sps.clone(),
-                        pic_param_set: pps.clone(),
-                    }),
-                })
-                .map_err(|e| e.to_string())?;
-            writer = Some(created);
+        let writer = match &mut self.writer {
+            Some(writer) => writer,
+            None => {
+                let file = File::create(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
+                let mp4_config = Mp4Config {
+                    major_brand: "isom".parse().unwrap(),
+                    minor_version: 512,
+                    compatible_brands: ["isom", "iso2", "avc1", "mp41"].iter().map(|b| b.parse().unwrap()).collect(),
+                    timescale: self.fps,
+                };
+                let mut created = Mp4Writer::write_start(BufWriter::new(file), &mp4_config).map_err(|e| e.to_string())?;
+                created
+                    .add_track(&TrackConfig {
+                        track_type: TrackType::Video,
+                        timescale: self.fps,
+                        language: "und".into(),
+                        media_conf: MediaConfig::AvcConfig(AvcConfig {
+                            width: self.width as u16,
+                            height: self.height as u16,
+                            seq_param_set: self.sps.clone(),
+                            pic_param_set: self.pps.clone(),
+                        }),
+                    })
+                    .map_err(|e| e.to_string())?;
+                self.writer.insert(created)
+            }
+        };
+        let start = index.max(self.next_free);
+        if let Some(previous) = self.pending.take() {
+            Video::write(writer, previous, start)?;
         }
-        let w = writer.as_mut().unwrap();
-        let start = index.max(next_free);
-        if let Some(previous) = pending.take() {
-            write(w, previous, start)?;
-        }
-        next_free = start + 1;
-        pending = Some(Pending { bytes: sample, start, sync });
+        self.next_free = start + 1;
+        self.pending = Some(Pending { bytes: sample, start, sync });
+        Ok(())
     }
-    if let Some(w) = writer.as_mut() {
-        if let Some(last) = pending.take() {
-            end = end.max(last.start + 1);
-            write(w, last, end)?;
-        }
-        w.write_end().map_err(|e| e.to_string())?;
-    } else {
+
+    fn finish(mut self, mut end: u64) -> Result<u64, String> {
         // fixme: placeholder copy
-        return Err("the video got no frames".into());
+        let writer = self.writer.as_mut().ok_or("the video got no frames")?;
+        if let Some(last) = self.pending.take() {
+            end = end.max(last.start + 1);
+            Video::write(writer, last, end)?;
+        }
+        writer.write_end().map_err(|e| e.to_string())?;
+        Ok(end)
     }
-    Ok(end)
+}
+
+fn encode(mut video: Video, mut next: impl FnMut() -> Result<Message, String>) -> Result<u64, String> {
+    loop {
+        match next()? {
+            Message::Frame(pixels, w, h, index) => video.add(&pixels, w, h, index)?,
+            Message::Held(_) => unreachable!("held frames are drawn before they are encoded"),
+            Message::Finish(end) => return video.finish(end),
+        }
+    }
+}
+
+fn encode_held(video: Video, mailbox: &Mailbox) -> Result<u64, String> {
+    std::thread::scope(|scope| {
+        // Drawing runs only a few frames ahead of the encoder: a drawn frame is megabytes, a held one kilobytes.
+        let (sender, drawn) = sync_channel(2);
+        scope.spawn(move || {
+            let mut painter = None;
+            loop {
+                match mailbox.take() {
+                    Message::Held(frames) => {
+                        for held in frames {
+                            if !mailbox.discarded.load(Ordering::Relaxed) {
+                                let (index, bytes) = (held.index, held.bytes);
+                                let frame = held.draw(&mut painter);
+                                if sender.send(Message::Frame(Arc::new(frame.pixels), frame.width, frame.height, index)).is_err() {
+                                    return;
+                                }
+                                mailbox.held.fetch_sub(bytes, Ordering::SeqCst);
+                                mailbox.free();
+                            }
+                        }
+                    }
+                    last => {
+                        let _ = sender.send(last);
+                        return;
+                    }
+                }
+            }
+        });
+        encode(video, || drawn.recv().map_err(|_| "recorder crashed".to_string()))
+    })
 }
 
 #[cfg(test)]
@@ -480,7 +711,7 @@ mod tests {
         let frame = |index| Message::Frame(Arc::new(vec![0; 4]), 1, 1, index);
         let index = |message| match message {
             Message::Frame(_, _, _, index) => index,
-            Message::Finish(_) => unreachable!(),
+            Message::Held(_) | Message::Finish(_) => unreachable!(),
         };
         mailbox.put(frame(0));
         mailbox.put(frame(1));
@@ -494,5 +725,102 @@ mod tests {
         fresh.put_last(frame(2));
         assert_eq!(fresh.replaced.load(Ordering::Relaxed), 0);
         assert_eq!([index(fresh.take()), index(fresh.take())], [0, 2]);
+    }
+
+    fn snapshot(lines: &[&str]) -> Snapshot {
+        let cell = |text: char| Cell {
+            text: text.to_string(),
+            fg: None,
+            bg: None,
+            bold: false,
+            italic: false,
+            faint: false,
+            underline: 0,
+            strike: false,
+            overline: false,
+            inverse: false,
+            invisible: false,
+            wide: false,
+            spacer: false,
+            link: false,
+        };
+        let screen = Screen {
+            cols: lines[0].len() as u16,
+            rows: lines.len() as u16,
+            cells: lines.iter().flat_map(|line| line.chars().map(cell)).collect(),
+            cursor: None,
+            background: Default::default(),
+            foreground: Default::default(),
+            cursor_color: Default::default(),
+            cursor_text: None,
+            composition: None,
+        };
+        Snapshot { screen: Arc::new(screen), images: Vec::new(), overlay: None, cursor: false, style: Painter::new(14.0, 1.0, 0).style() }
+    }
+
+    fn holding(name: &str) -> (std::path::PathBuf, Recorder) {
+        let dir = std::env::temp_dir().join(format!("testingterm-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("held.mp4");
+        (dir, Recorder::hold(&file.to_string_lossy(), 64, 64, 10, Instant::now(), Arc::new(|| {})))
+    }
+
+    #[test]
+    fn held_frames_share_the_rows_that_did_not_change() {
+        let (dir, mut recorder) = holding("shared-rows");
+        let epoch = recorder.epoch;
+        let at = |slot: u64| epoch + Duration::from_millis(100 * slot + 50);
+        let times = [at(1), at(2), at(3), at(4)];
+        let scrolled = snapshot(&["two", "new"]);
+        recorder.keep(times[0], &snapshot(&["one", "two"]));
+        let first = recorder.mailbox.held.load(Ordering::SeqCst);
+        recorder.keep(times[1], &snapshot(&["one", "two"]));
+        assert!(recorder.mailbox.held.load(Ordering::SeqCst) - first < first, "a frame with the same rows is smaller");
+        recorder.keep(times[2], &scrolled);
+        recorder.keep(times[3], &scrolled);
+        let frames = &recorder.held.as_ref().unwrap().frames;
+        assert_eq!(frames.len(), 3, "the same screen is not held twice");
+        assert!(Arc::ptr_eq(&frames[0].rows[0], &frames[1].rows[0]));
+        assert!(Arc::ptr_eq(&frames[1].rows[1], &frames[2].rows[0]), "a scrolled row is shared too");
+        recorder.discard();
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_held_recorder_past_its_limit_encodes_what_it_has_and_goes_on() {
+        let (dir, mut recorder) = holding("held-limit");
+        let epoch = recorder.epoch;
+        let at = |slot: u64| epoch + Duration::from_millis(100 * slot + 50);
+        recorder.keep(at(1), &snapshot(&["a"]));
+        assert!(recorder.worker.is_none());
+        recorder.mailbox.held.fetch_add(HELD_BYTES, Ordering::SeqCst);
+        recorder.keep(at(2), &snapshot(&["b"]));
+        assert!(recorder.worker.is_some() && recorder.held.as_ref().unwrap().frames.is_empty());
+        assert!(recorder.busy());
+        recorder.mailbox.held.fetch_sub(HELD_BYTES, Ordering::SeqCst);
+        assert!(!recorder.busy());
+        recorder.keep(at(3), &snapshot(&["c"]));
+        recorder.end(None);
+        let path = recorder.path.clone();
+        let done = recorder.join().unwrap();
+        assert_eq!(done.dropped, 0);
+        let video = mp4::read_mp4(File::open(&path).unwrap()).unwrap();
+        assert_eq!(video.sample_count(1).unwrap(), 3);
+
+        let mut again = Recorder::hold(&path, 64, 64, 10, epoch, Arc::new(|| {}));
+        again.keep(at(1), &snapshot(&["a"]));
+        again.encode_held();
+        again.discard();
+        assert!(!Path::new(&path).exists(), "a discarded video leaves no file, not even an older one");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_held_video_that_was_never_encoded_is_an_error() {
+        let (dir, mut recorder) = holding("never-encoded");
+        recorder.end(None);
+        assert!(recorder.join().is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

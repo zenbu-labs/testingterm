@@ -70,6 +70,10 @@ struct Recording {
     launch: bool,
 }
 
+fn join_recordings(recordings: Vec<Recording>) -> Vec<Result<Value, String>> {
+    recordings.into_iter().map(|r| r.recorder.join().map(|done| json!({ "path": done.path, "durationMs": done.duration_ms, "droppedFrames": done.dropped }))).collect()
+}
+
 // Two spellings of one file (through a symlinked folder, say) would have two encoders truncating it.
 fn real_file(path: &str, create: bool) -> Result<std::path::PathBuf, String> {
     let path = std::path::Path::new(path);
@@ -716,7 +720,7 @@ impl Engine {
             }
             "reports" => Ok(json!({ "reports": self.reports })),
             "close" => {
-                let summary = self.shutdown();
+                let summary = self.shutdown(param(&request, "keepVideo").and_then(|v| v.as_bool()) != Some(false));
                 self.reply(client, id, Ok(summary));
                 self.quit = true;
                 return;
@@ -2306,11 +2310,16 @@ impl Engine {
             return Err(format!("already recording to {path}"));
         }
         let (width, height) = self.painter.size(self.config.cols, self.config.rows);
-        let renderer = match &self.renderer {
-            Some(renderer) => renderer,
-            None => self.renderer.insert(Renderer::start()?),
+        let fps = fps.clamp(1, 60);
+        let recorder = if launch && self.config.hold_video {
+            Recorder::hold(path, width, height, fps, self.started, self.wake.clone())
+        } else {
+            let renderer = match &self.renderer {
+                Some(renderer) => renderer,
+                None => self.renderer.insert(Renderer::start()?),
+            };
+            Recorder::start(path, width, height, fps, self.started, renderer, self.wake.clone())?
         };
-        let recorder = Recorder::start(path, width, height, fps.clamp(1, 60), self.started, renderer, self.wake.clone())?;
         self.recordings.push(Recording { recorder, file, version: 0, launch });
         Ok(())
     }
@@ -2334,30 +2343,41 @@ impl Engine {
                 if self.recordings.is_empty() { "not recording".to_string() } else { "no recording to stop: the video recorded from launch stops when the terminal closes".to_string() }
             })?,
         };
-        let recording = self.recordings.remove(index);
-        self.finish_recordings(vec![recording]).remove(0)
+        let mut recordings = vec![self.recordings.remove(index)];
+        self.end_recordings(&mut recordings);
+        join_recordings(recordings).remove(0)
     }
 
-    fn finish_recordings(&mut self, mut recordings: Vec<Recording>) -> Vec<Result<Value, String>> {
+    // Gives each recording's frames of this moment their targets; a held one keeps the snapshot itself.
+    fn record_frame(&mut self, recordings: &mut [&mut Recording], at: Instant, last: bool) {
+        let snapshot = self.snapshot(true, self.config.cursor);
+        let mut targets = Vec::new();
+        for recording in recordings {
+            if recording.recorder.holds() {
+                recording.recorder.keep(at, &snapshot);
+            } else {
+                targets.push(recording.recorder.take(at, last));
+            }
+        }
+        if let Some(renderer) = self.renderer.as_ref().filter(|_| !targets.is_empty()) {
+            renderer.frame(snapshot, targets, self.profile.as_ref().map(|p| p.id));
+        }
+    }
+
+    // Takes each recording's last frame. The files are complete after `join_recordings`.
+    fn end_recordings(&mut self, recordings: &mut [Recording]) {
         let cap = self.exited_at.map(|at| at + Duration::from_millis(1000));
         let now = Instant::now();
         let at = cap.map_or(now, |cap| cap.min(now));
         let version = self.version;
         // A second frame in the last slot makes the video a frame longer, so it is only taken when the screen changed in it.
-        let targets: Vec<_> = recordings.iter_mut().filter(|r| r.recorder.due(at) || r.version != version).map(|r| r.recorder.take(at, true)).collect();
-        if !targets.is_empty() {
-            let snapshot = self.snapshot(true, self.config.cursor);
-            if let Some(renderer) = &self.renderer {
-                renderer.frame(snapshot, targets, self.profile.as_ref().map(|p| p.id));
-            }
+        let mut changed: Vec<_> = recordings.iter_mut().filter(|r| r.recorder.due(at) || r.version != version).collect();
+        if !changed.is_empty() {
+            self.record_frame(&mut changed, at, true);
         }
-        for recording in &mut recordings {
+        for recording in recordings {
             recording.recorder.end(cap);
         }
-        recordings
-            .into_iter()
-            .map(|r| r.recorder.join().map(|done| json!({ "path": done.path, "durationMs": done.duration_ms, "droppedFrames": done.dropped })))
-            .collect()
     }
 
     fn record_op(&mut self, request: &Value) -> Result<Value, String> {
@@ -2531,7 +2551,8 @@ impl Engine {
         Ok(resume.json())
     }
 
-    pub fn shutdown(&mut self) -> Value {
+    // `keep_video` is whether a held video is wanted. Other videos are always kept.
+    pub fn shutdown(&mut self, keep_video: bool) -> Value {
         self.apply_delayed(|_| true);
         self.abandon_inputs(|_| true);
         self.end_dialogs();
@@ -2553,9 +2574,15 @@ impl Engine {
             profile.stop();
         }
         let mut clips = Vec::new();
-        let recordings = std::mem::take(&mut self.recordings);
+        let (unwanted, mut recordings): (Vec<_>, Vec<_>) = std::mem::take(&mut self.recordings).into_iter().partition(|r| !keep_video && r.recorder.holds());
+        self.end_recordings(&mut recordings);
+        // The program doesn't run on while a held video is encoded, which can take seconds.
+        self.pty.kill();
+        for recording in unwanted {
+            recording.recorder.discard();
+        }
         let launched: Vec<bool> = recordings.iter().map(|r| r.launch).collect();
-        for (launch, finished) in launched.into_iter().zip(self.finish_recordings(recordings)) {
+        for (launch, finished) in launched.into_iter().zip(join_recordings(recordings)) {
             if let Ok(video) = finished {
                 if launch {
                     summary["video"] = video["path"].clone();
@@ -2573,7 +2600,6 @@ impl Engine {
                 summary["profile"] = json!(path);
             }
         }
-        self.pty.kill();
         // A program may save its state on SIGHUP; whatever resumes it must not start until it is done.
         if let Some(pid) = owner {
             let deadline = Instant::now() + RESUME_OWNER_EXIT;
@@ -2630,18 +2656,13 @@ impl Engine {
         }
         if !due.is_empty() {
             let started = Instant::now();
-            let snapshot = self.snapshot(true, self.config.cursor);
-            let targets = due
-                .into_iter()
-                .map(|index| {
-                    let recording = &mut self.recordings[index];
-                    recording.version = version;
-                    recording.recorder.take(now, false)
-                })
-                .collect();
-            if let Some(renderer) = &self.renderer {
-                renderer.frame(snapshot, targets, self.profile.as_ref().map(|p| p.id));
+            let mut recordings = std::mem::take(&mut self.recordings);
+            let mut changed: Vec<_> = recordings.iter_mut().enumerate().filter(|(index, _)| due.contains(index)).map(|(_, recording)| recording).collect();
+            for recording in &mut changed {
+                recording.version = version;
             }
+            self.record_frame(&mut changed, now, false);
+            self.recordings = recordings;
             if let Some(profile) = &mut self.profile {
                 profile.span(3, "video snapshot", started, Instant::now(), json!({}));
             }
@@ -3849,7 +3870,7 @@ mod tests {
         let sent = Sent::to_program(&engine);
         engine.request(7, r#"{"id":1,"op":"drag","from":{"x":0,"y":0,"unit":"cell"},"to":{"x":10,"y":2,"unit":"cell"},"steps":4,"duration":60000}"#);
         assert_eq!(sent.take(), "\x1b[<0;1;1M");
-        engine.shutdown();
+        engine.shutdown(true);
         assert_eq!(sent.take(), "\x1b[<0;1;1m");
         assert!(engine.inputs.is_empty() && engine.held.is_none());
     }
@@ -4594,7 +4615,7 @@ mod tests {
         engine.handle(Event::Output(Instant::now(), vec![0; MAX_DELAYED_BYTES]));
         assert_eq!(engine.screen_json(&json!({}))["text"], "first", "the oldest output makes room");
         output(&mut engine, " last");
-        engine.shutdown();
+        engine.shutdown(true);
         assert_eq!(engine.screen_json(&json!({}))["text"], "first last");
     }
 

@@ -4,7 +4,7 @@ use crate::config::Rgb;
 use crate::font::{Fonts, Metrics};
 use crate::screen::{Composition, CursorShape, Screen};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Image {
     pub pixels: Arc<Vec<u8>>,
     pub width: u32,
@@ -15,6 +15,7 @@ pub struct Image {
     pub z: i32,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Overlay {
     pub pointer: Option<(f32, f32)>,
     pub pressed: bool,
@@ -24,7 +25,7 @@ pub struct Overlay {
 }
 
 // A file dialog drawn over the terminal: a macOS sheet for osascript, a GTK dialog for zenity and kdialog.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct DialogView {
     pub mac: bool,
     pub dark: bool,
@@ -39,7 +40,7 @@ pub struct DialogView {
     pub pressed: Option<bool>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Caption {
     label: Vec<(String, usize)>,
     text: Vec<(String, usize)>,
