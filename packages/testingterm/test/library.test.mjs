@@ -1651,6 +1651,18 @@ test("each click of a double click is its own write, 50ms after the last one's r
   await term.close();
 });
 
+test("file dialogs: an osascript loop over several chosen files prints each path on its own line", async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(out, "several-")));
+  for (const name of ["a b.txt", "c.txt"]) fs.writeFileSync(path.join(dir, name), "");
+  const script = `set picked to choose file with multiple selections allowed\nset out to ""\nrepeat with f in picked\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out`;
+  const term = launch(["sh", "-c", 'osascript -e "$1"; echo "rc=$?"; exec cat', "sh", script], { artifacts: out, cols: 200, rows: 8 });
+  const dialog = await term.fileDialog();
+  assert.equal(dialog.multiple, true);
+  await dialog.choose([path.join(dir, "a b.txt"), path.join(dir, "c.txt")]);
+  await expect(term).toHaveText(`${dir}/a b.txt\n${dir}/c.txt\n\nrc=0`);
+  await term.close();
+});
+
 test("file dialogs: osascript, zenity and kdialog come to the test, and everything else goes to the real tool", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "testingterm-dialogs-"));
   fs.mkdirSync(path.join(dir, "fonts"));

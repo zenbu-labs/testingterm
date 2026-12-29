@@ -80,7 +80,7 @@ While composing, `press()` sends what Ghostty's key encoder sends for keys an in
 
 Like the clipboard, each terminal stands in for the system's open-file and choose-folder dialogs, so a test can answer them and a video shows them. A program that runs one of these gets the terminal's dialog instead of a window on the desktop, and waits until the test answers it:
 
-- `osascript` with a script, from `-e`, a script file or standard input, whose result is `choose file` or `choose folder` (with `with prompt`, `of type`, `default location`, `with multiple selections allowed`, `POSIX path of (...)`, `as text`, `set` variables, and `tell` blocks and `activate` around it, whatever they target: `tell application (path to frontmost application as text)` works)
+- `osascript` with a script, from `-e`, a script file or standard input, whose result is `choose file` or `choose folder` (with `with prompt`, `of type`, `default location`, `with multiple selections allowed`, `POSIX path of (...)`, `as text`, `set` variables, and `tell` blocks and `activate` around it, whatever they target: `tell application (path to frontmost application as text)` works). With several selections allowed, a `repeat with f in picked` loop can join the paths: `set out to out & POSIX path of f & linefeed`
 - `zenity --file-selection` (with `--multiple`, `--separator`, `--directory`, `--file-filter`, `--filename`, `--title`)
 - `kdialog --getopenfilename` and `--getexistingdirectory` (with `--multiple`, `--separate-output`, a start folder and a filter)
 
