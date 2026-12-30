@@ -68,8 +68,8 @@ impl App {
         let fit = (bw as f32 / frame.width as f32).min(bh as f32 / frame.height as f32);
         let (dw, dh) = ((frame.width as f32 * fit) as usize, (frame.height as f32 * fit) as usize);
         let (ox, oy) = ((bw - dw.min(bw)) / 2, (bh - dh.min(bh)) / 2);
-        let bg = &frame.pixels[0..3];
-        let fill = (bg[0] as u32) << 16 | (bg[1] as u32) << 8 | bg[2] as u32;
+        let bg = frame.background;
+        let fill = (bg.r as u32) << 16 | (bg.g as u32) << 8 | bg.b as u32;
         for y in 0..bh {
             for x in 0..bw {
                 let inside = x >= ox && y >= oy && x < ox + dw && y < oy + dh;

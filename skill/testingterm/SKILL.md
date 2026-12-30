@@ -224,6 +224,9 @@ With one terminal running, commands use it; with several, pass `--id <id>`
 ## Evidence for the human
 
 - Screenshots: `term.screenshot()` / `testingterm screenshot`.
+- The window title is not in any image by default. `launch(cmd, { titleBar: true })`,
+  or `--title-bar` on `run` or `new`, draws it in a bar above the grid. To only
+  check it, use `await expect(term).toHaveTitle("...")`.
 - Pixels in a test: `term.pixels({ region })` returns raw RGBA (`at(x, y)` ->
   `[r, g, b, a]`), so you can assert colors and images without decoding PNGs.
   To wait for a color, `await expect(term).toHaveColorAt({ x, y }, "#rrggbb",

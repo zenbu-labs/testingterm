@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.63
+
+- `launch({ titleBar: true })` draws a bar with the window title above the grid in screenshots, `pixels()`, videos and the headed window. CLI: `--title-bar` on `run` and `new`. (#133)
+- After upgrading, close terminals that `testingterm new` started with an older version and start them again: `wheel` and `find --regex` need a terminal from this version. (#133)
+
 ## 0.0.62
 
 - When the system refuses to start a program on a new terminal, `launch` tries again on another one for a moment. On macOS this can happen while many terminals start and close at once. (#129)

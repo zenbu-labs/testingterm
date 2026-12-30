@@ -42,6 +42,7 @@ interface Geometry {
   cellWidth: number;
   cellHeight: number;
   padding: number;
+  titleBarHeight: number;
   width: number;
   height: number;
 }
@@ -205,6 +206,7 @@ export class Terminal {
       holdVideo: this.videoMode === "retain-on-failure",
       fps: options.fps ?? 30,
       overlay: options.overlay ?? true,
+      titleBar: options.titleBar ?? settings.titleBar,
       profile,
       keepAlive: false,
       cursor: options.cursor ?? true,
@@ -568,7 +570,7 @@ export class Terminal {
   /** Scroll the mouse wheel. Positive lines scroll down, one notch per line, each its own write 5ms apart; `scroll(lines)` moves the history at once. */
   async wheel(lines: number, at?: Point): Promise<void> {
     const geometry = await this.geometryInfo();
-    const point = at ?? { x: geometry.width / 2, y: geometry.height / 2 };
+    const point = at ?? { x: geometry.width / 2, y: (geometry.titleBarHeight + geometry.height) / 2 };
     await this.act("mouse", { action: "wheel", deltaY: lines, ...this.point(point) }, `wheel ${lines}`);
   }
 

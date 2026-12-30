@@ -167,6 +167,9 @@ export interface LaunchOptions {
   /** Draw the mouse pointer, clicks and key presses into videos and the headed window. Default: true. */
   overlay?: boolean;
   // fixme: placeholder copy
+  /** Draw a bar with the window title above the grid, in screenshots, `pixels()`, videos and the headed window. It makes the image taller and moves the grid down. Default: false, or true under `testingterm run --title-bar`. */
+  titleBar?: boolean;
+  // fixme: placeholder copy
   /** Record a performance profile from launch. `true` saves it in the artifacts folder; a string is the file path. */
   profile?: boolean | string;
   // fixme: placeholder copy

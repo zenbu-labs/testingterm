@@ -155,9 +155,9 @@ function terminalAssertions(terminal: Terminal, negated: boolean): TerminalAsser
       let x: number;
       let y: number;
       if ("col" in point) {
-        const { cellWidth, cellHeight, padding } = (await terminal.info()) as unknown as { cellWidth: number; cellHeight: number; padding: number };
+        const { cellWidth, cellHeight, padding, titleBarHeight } = (await terminal.info()) as unknown as { cellWidth: number; cellHeight: number; padding: number; titleBarHeight: number };
         x = Math.floor(padding + (point.col + 0.5) * cellWidth);
-        y = Math.floor(padding + (point.row + 0.5) * cellHeight);
+        y = Math.floor(titleBarHeight + padding + (point.row + 0.5) * cellHeight);
       } else {
         x = Math.floor(point.x);
         y = Math.floor(point.y);

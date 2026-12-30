@@ -1232,6 +1232,33 @@ test("closing waits for a resume owner that saves its state on SIGHUP before res
   assert.ok(Date.now() - closing < 250, "an owner that exits on SIGHUP right away is not waited for long");
 });
 
+test("titleBar shows the window title in screenshots and videos and keeps coordinates right", async () => {
+  const term = launch(menu, { artifacts: out, titleBar: true });
+  await expect(term).toHaveText("demo menu");
+  const { titleBarHeight, height, padding, cellHeight, rows } = await term.info();
+  assert.ok(titleBarHeight > 0);
+  assert.ok(height - (titleBarHeight + 2 * padding + rows * cellHeight) <= 1);
+  const [plain] = await term.find("Run tests");
+  const [matched] = await term.find(/Run tests/);
+  assert.deepEqual(matched, plain);
+  await term.getByText("Run tests").click();
+  await expect(term).toHaveText("You picked Run tests");
+  await term.close();
+
+  const program = `process.stdin.setRawMode(true); process.stdout.write("\\x1b]2;first\\x07\\x1b[41m \\x1b[0m"); process.stdin.once("data", () => { process.stdout.write("\\x1b]2;second\\x07"); }); setTimeout(() => {}, 60000);`;
+  for (const titleBar of [true, false]) {
+    const titled = launch([process.execPath, "-e", program], { artifacts: out, titleBar, cols: 40, rows: 4 });
+    await expect(titled).toHaveTitle("first");
+    if (titleBar) await expect(titled).toHaveColorAt({ col: 0, row: 0 }, (await titled.styles())[0][0].bg);
+    const before = await titled.pixels();
+    await titled.press("Enter");
+    await expect(titled).toHaveTitle("second");
+    const after = await titled.pixels();
+    assert.equal(Buffer.from(before.rgba).equals(Buffer.from(after.rgba)), !titleBar);
+    await titled.close();
+  }
+});
+
 test("toHaveColorAt waits for a pixel color", async () => {
   const term = launch(["node", path.join(fixtures, "square.mjs")], { artifacts: out, cursor: false });
   const point = { x: 30, y: 30 };

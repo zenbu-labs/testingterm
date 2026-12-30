@@ -79,6 +79,7 @@ function line(result: TestResult, single: boolean): string {
 export async function runCommand(args: Args): Promise<number> {
   const code = args.value("-e", "--eval");
   const headed = args.flag("--headed");
+  const titleBar = args.flag("--title-bar");
   const slowMo = args.number("--slow-mo");
   const video = args.value("--video");
   const profile = args.flag("--profile");
@@ -98,6 +99,7 @@ export async function runCommand(args: Args): Promise<number> {
   if (!code && files.length === 0) throw new UsageError("needs test files or -e <code>");
   const artifacts = path.resolve(out ?? settings.artifacts);
   if (headed) settings.headed = true;
+  if (titleBar) settings.titleBar = true;
   if (slowMo !== undefined) settings.slowMo = slowMo;
   if (video) settings.video = video as typeof settings.video;
   if (profile) settings.profile = true;

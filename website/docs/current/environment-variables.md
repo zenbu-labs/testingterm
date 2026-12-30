@@ -7,6 +7,7 @@ description: Settings that apply without changing code.
 | Variable | Effect |
 | --- | --- |
 | `TESTINGTERM_HEADED=1` | Open a window for every terminal |
+| `TESTINGTERM_TITLE_BAR=1` | Draw the window title above the grid for every terminal |
 | `TESTINGTERM_SLOW_MO` | Milliseconds to wait after every action |
 | `TESTINGTERM_VIDEO` | `on`, `off` or `retain-on-failure` |
 | `TESTINGTERM_PROFILE=1` | Record a profile for every terminal |

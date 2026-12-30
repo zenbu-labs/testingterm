@@ -135,6 +135,7 @@ async function newCommand(args: Args): Promise<number> {
   const synced = syncTheme(requested);
   const theme = synced?.theme ?? requested;
   const headed = args.flag("--headed");
+  const titleBar = args.flag("--title-bar") || process.env.TESTINGTERM_TITLE_BAR === "1";
   const record = args.optional("--record");
   const profile = args.optional("--profile");
   const isolate = args.flag("--isolate");
@@ -167,6 +168,7 @@ async function newCommand(args: Args): Promise<number> {
     record: record === undefined ? undefined : record === true ? path.join(artifacts, `${id}.mp4`) : path.resolve(record),
     fps: 30,
     overlay: true,
+    titleBar,
     profile: profile === undefined ? undefined : profile === true ? path.join(artifacts, `${id}.profile.json`) : path.resolve(profile),
     keepAlive: true,
     cursor: true,
@@ -617,7 +619,7 @@ async function dragCommand(args: Args): Promise<number> {
 async function wheelCommand(args: Args): Promise<number> {
   const [lines, x, y] = args.positional();
   const info = await call(args, "info");
-  await call(args, "mouse", { action: "wheel", deltaY: Number(lines), x: x ? Number(x) : Number(info.width) / 2, y: y ? Number(y) : Number(info.height) / 2 });
+  await call(args, "mouse", { action: "wheel", deltaY: Number(lines), x: x ? Number(x) : Number(info.width) / 2, y: y ? Number(y) : (Number(info.titleBarHeight) + Number(info.height)) / 2 });
   return 0;
 }
 
