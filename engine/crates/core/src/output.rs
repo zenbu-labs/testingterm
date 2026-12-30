@@ -518,10 +518,32 @@ fn fit(frame: &Frame, width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+// Averages each `by` x `by` block of pixels into one.
+fn shrink(pixels: &[u8], width: u32, height: u32, by: u32) -> Vec<u8> {
+    let (width, by) = (width as usize, by as usize);
+    let (columns, rows) = (width / by, height as usize / by);
+    let mut out = Vec::with_capacity(columns * rows * 4);
+    for row in 0..rows {
+        for column in 0..columns {
+            let mut sum = [0u32; 4];
+            for y in row * by..(row + 1) * by {
+                let start = (y * width + column * by) * 4;
+                for (at, value) in pixels[start..start + by * 4].iter().enumerate() {
+                    sum[at % 4] += *value as u32;
+                }
+            }
+            out.extend(sum.map(|value| (value / (by * by) as u32) as u8));
+        }
+    }
+    out
+}
+
 struct Video {
     path: std::path::PathBuf,
     width: u32,
     height: u32,
+    // A terminal too large for H.264 is drawn this many times smaller.
+    shrink: u32,
     fps: u32,
     encoder: H264,
     writer: Option<Mp4Writer<BufWriter<File>>>,
@@ -533,8 +555,12 @@ struct Video {
 
 impl Video {
     fn new(path: std::path::PathBuf, width: u32, height: u32, fps: u32) -> Result<Video, String> {
+        let even = |size: u32, by: u32| size.div_ceil(by).next_multiple_of(2);
+        let shrink = (1..).find(|by| crate::h264::fits(even(width, *by), even(height, *by))).unwrap_or(1);
+        // openh264 rejects frames under 16 pixels on a side.
+        let (width, height) = (even(width, shrink).max(16), even(height, shrink).max(16));
         let encoder = H264::new(width, height, fps)?;
-        Ok(Video { path, width, height, fps, encoder, writer: None, pending: None, sps: Vec::new(), pps: Vec::new(), next_free: 0 })
+        Ok(Video { path, width, height, shrink, fps, encoder, writer: None, pending: None, sps: Vec::new(), pps: Vec::new(), next_free: 0 })
     }
 
     fn write(writer: &mut Mp4Writer<BufWriter<File>>, sample: Pending, until: u64) -> Result<(), String> {
@@ -545,13 +571,19 @@ impl Video {
     }
 
     fn add(&mut self, frame: &Frame, index: u64) -> Result<(), String> {
+        let (width, height) = (self.width * self.shrink, self.height * self.shrink);
         let fitted;
-        let pixels = if (frame.width, frame.height) == (self.width, self.height) {
+        let mut pixels = if (frame.width, frame.height) == (width, height) {
             &frame.pixels
         } else {
-            fitted = fit(frame, self.width, self.height);
+            fitted = fit(frame, width, height);
             &fitted
         };
+        let small;
+        if self.shrink > 1 {
+            small = shrink(pixels, width, height, self.shrink);
+            pixels = &small;
+        }
         let mut sample = Vec::new();
         let mut sync = false;
         for unit in self.encoder.encode(pixels)? {
@@ -665,6 +697,24 @@ mod tests {
 
     fn recorder(dir: &Path, name: &str, fps: u32, epoch: Instant, renderer: &Renderer) -> Recorder {
         Recorder::start(&dir.join(name).to_string_lossy(), 16, 16, fps, epoch, renderer, Arc::new(|| {})).unwrap()
+    }
+
+    #[test]
+    fn shrinking_averages_each_block() {
+        let row = |values: [u8; 4]| values.into_iter().flat_map(|v| [v, 0, 255, 255]).collect::<Vec<u8>>();
+        let pixels = [row([0, 100, 10, 10]), row([100, 200, 10, 10])].concat();
+        assert_eq!(shrink(&pixels, 4, 2, 2), [100, 0, 255, 255, 10, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_long_one_row_terminal_is_padded_to_the_encoders_smallest_size() {
+        let path = std::env::temp_dir().join(format!("testingterm-one-row-{}.mp4", std::process::id()));
+        let mut video = Video::new(path.clone(), 4800, 26, 30).unwrap();
+        assert_eq!((video.width, video.height), (2400, 16));
+        let frame = Frame { width: 4800, height: 26, pixels: vec![255; 4800 * 26 * 4], background: Default::default() };
+        video.add(&frame, 0).unwrap();
+        assert_eq!(video.finish(1), Ok(1));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

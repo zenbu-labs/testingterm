@@ -1267,6 +1267,20 @@ test("closing waits for a resume owner that saves its state on SIGHUP before res
   assert.ok(Date.now() - closing < 250, "an owner that exits on SIGHUP right away is not waited for long");
 });
 
+test("a terminal too large for a video is recorded smaller", async () => {
+  for (const [rows, by] of [[30, 1], [120, 2]]) {
+    const term = launch(["sleep", "30"], { artifacts: out, record: true, rows });
+    const { width, height } = await term.info();
+    const { path: clip } = await term.startRecording();
+    await term.stopRecording(clip);
+    const { video } = await term.close();
+    for (const file of [video, clip]) {
+      const size = mp4(file);
+      assert.deepEqual([size.width, size.height], [width, height].map((n) => Math.ceil(Math.ceil(n / by) / 2) * 2));
+    }
+  }
+});
+
 test("titleBar shows the window title in screenshots and videos and keeps coordinates right", async () => {
   const term = launch(menu, { artifacts: out, titleBar: true });
   await expect(term).toHaveText("demo menu");

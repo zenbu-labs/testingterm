@@ -4,6 +4,10 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.65
+
+- A terminal too large for a video (more than 3840x2160 pixels, either way round) is recorded at half its size, or smaller if it has to be. It used to end without a video and without an error. (#137)
+
 ## 0.0.64
 
 - A script whose interpreter doesn't exist says so in the terminal, names the interpreter and exits with 127. It used to end with a Rust crash message. This includes scripts with Windows line endings, where the interpreter's name ends in `\r`. (#134)

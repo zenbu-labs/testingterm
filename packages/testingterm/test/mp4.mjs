@@ -18,7 +18,7 @@ function child(buffer, box, ...path) {
   return box;
 }
 
-// The video track's timescale (testingterm writes it as the fps), sample count and length, read from the MP4's boxes.
+// The video track's size, timescale (testingterm writes it as the fps), sample count and length, read from the MP4's boxes.
 export function mp4(file) {
   const buffer = fs.readFileSync(file);
   const moov = boxes(buffer, 0, buffer.length).find((b) => b.type === "moov");
@@ -34,5 +34,7 @@ export function mp4(file) {
     samples += count;
     units += count * buffer.readUInt32BE(stts.start + 12 + i * 8);
   }
-  return { timescale, samples, durationMs: (units * 1000) / timescale };
+  const tkhd = child(buffer, moov, "trak", "tkhd");
+  const [width, height] = [8, 4].map((back) => buffer.readUInt32BE(tkhd.end - back) / 65536);
+  return { width, height, timescale, samples, durationMs: (units * 1000) / timescale };
 }

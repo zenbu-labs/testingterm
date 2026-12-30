@@ -29,6 +29,8 @@ function save() {
 }
 
 process.stdin.setRawMode(true);
+// Reads and writes fail when the terminal closes. Node would hang reporting that to a terminal that is gone.
+for (const stream of [process.stdin, process.stdout]) stream.on("error", () => process.exit(0));
 process.on("SIGHUP", () => {
   if (!process.env.RESUME_FIXTURE_SAVE_ON_HUP) process.exit(0);
   setTimeout(() => {

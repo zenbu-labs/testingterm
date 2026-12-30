@@ -13,9 +13,13 @@ pub struct H264 {
     info: Box<SFrameBSInfo>,
 }
 
+pub fn fits(width: u32, height: u32) -> bool {
+    width.max(height) <= 3840 && width.min(height) <= 2160
+}
+
 impl H264 {
     pub fn new(width: u32, height: u32, fps: u32) -> Result<H264, String> {
-        if width.max(height) > 3840 || width.min(height) > 2160 {
+        if !fits(width, height) {
             // fixme: placeholder copy
             return Err(format!("the video would be {width}x{height} pixels; H.264 videos can be at most 3840x2160 (use a smaller terminal or scale)"));
         }
