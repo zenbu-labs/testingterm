@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.64
+
+- A script whose interpreter doesn't exist says so in the terminal, names the interpreter and exits with 127. It used to end with a Rust crash message. This includes scripts with Windows line endings, where the interpreter's name ends in `\r`. (#134)
+- Any other program the system can't run makes `launch` fail with the system's error, not that crash message. (#134)
+
 ## 0.0.63
 
 - `launch({ titleBar: true })` draws a bar with the window title above the grid in screenshots, `pixels()`, videos and the headed window. CLI: `--title-bar` on `run` and `new`. (#133)

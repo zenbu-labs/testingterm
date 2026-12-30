@@ -293,24 +293,40 @@ impl Pty {
         let missing = |detail: &str| detail.contains("No viable candidates") || (detail.contains("doesn't exist on the filesystem") && detail.contains("No such file"));
         // fixme: placeholder copy
         let not_found = format!("{}: command not found", argv[0]);
-        let start = |pair: &PtyPair| match pair.slave.spawn_command(command.clone()) {
-            Err(error) if !config.command.is_empty() && missing(&error.to_string()) => {
-                let mut fallback = CommandBuilder::new("/bin/sh");
-                fallback.args(["-c", "printf '%s\\n' \"$0\"; exit 127", not_found.as_str()]);
-                if let Some(cwd) = config.cwd.clone() {
-                    fallback.cwd(cwd);
-                }
-                pair.slave.spawn_command(fallback)
+        // Shows why the program did not run, in the terminal, like a shell would.
+        let explain = |pair: &PtyPair, message: &str| {
+            let mut shell = CommandBuilder::new("/bin/sh");
+            shell.args(["-c", "printf '%s\\n' \"$0\"; exit 127", message]);
+            if let Some(cwd) = config.cwd.clone() {
+                shell.cwd(cwd);
             }
+            pair.slave.spawn_command(shell)
+        };
+        let start = |pair: &PtyPair| match pair.slave.spawn_command(command.clone()) {
+            Err(error) if !config.command.is_empty() && missing(&error.to_string()) => explain(pair, &not_found),
             started => started,
         };
-        // An io error comes from the new process before it runs the program; a failed lookup has an error of its own.
+        // An io error is a refused terminal or a program that can't run; a failed lookup has an error of its own.
         let open = || native_pty_system().openpty(size(config.cols, config.rows, cell));
         let (pair, child) = spawn_retrying(open, start, |e| e.is::<std::io::Error>()).map_err(|e| e.to_string())?;
-        let child = child.map_err(|error| match error.to_string() {
-            detail if missing(&detail) => not_found.clone(),
+        let (pair, child) = child.map(|child| (pair, child)).or_else(|error| {
+            let detail = error.to_string();
+            if missing(&detail) {
+                return Err(not_found.clone());
+            }
+            // Only what is known to be the program's own fault looks like its exit; a refused terminal must not.
+            let interpreter = error.downcast_ref::<std::io::Error>().filter(|e| e.kind() == std::io::ErrorKind::NotFound).and_then(|_| missing_interpreter(&argv[0], command.get_env("PATH"), config.cwd.as_deref()));
+            let Some(interpreter) = interpreter.filter(|_| !config.command.is_empty()) else {
+                // fixme: placeholder copy
+                return Err(format!("could not start {}: {detail}", argv[0]));
+            };
             // fixme: placeholder copy
-            detail => format!("could not start {}: {detail}", argv[0]),
+            let message = format!("could not start {}: its interpreter {} does not exist", argv[0], interpreter.escape_debug());
+            // On another terminal: macOS shuts this one down when the process that failed to become the program exits.
+            match spawn_retrying(open, |pair| explain(pair, &message), |e| e.is::<std::io::Error>()) {
+                Ok((pair, Ok(child))) => Ok((pair, child)),
+                _ => Err(message),
+            }
         })?;
         mark("spawn");
         let slave = pair.slave;
@@ -470,6 +486,22 @@ fn spawn_retrying<P, C, E>(mut open: impl FnMut() -> Result<P, E>, mut spawn: im
         child = spawn(&pair);
     }
     Ok((pair, child))
+}
+
+// The interpreter in a script's first line, if that is what does not exist. Windows line endings make it end in "\r".
+fn missing_interpreter(program: &str, path: Option<&std::ffi::OsStr>, cwd: Option<&str>) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let cwd = std::path::Path::new(cwd.unwrap_or(""));
+    let runs = |file: &std::path::PathBuf| file.is_file() && std::ffi::CString::new(file.as_os_str().as_bytes()).is_ok_and(|file| unsafe { libc::access(file.as_ptr(), libc::X_OK) } == 0);
+    // The same lookup as portable-pty's.
+    let direct = ["/", "./", "../"].iter().any(|start| program.starts_with(start));
+    let file = if direct { Some(cwd.join(program)).filter(runs)? } else { std::env::split_paths(path?).map(|dir| cwd.join(dir).join(program)).find(runs)? };
+    let mut start = Vec::new();
+    std::fs::File::open(file).ok()?.take(512).read_to_end(&mut start).ok()?;
+    let line = start.strip_prefix(b"#!")?.split(|byte| *byte == b'\n').next()?;
+    let interpreter = String::from_utf8_lossy(line).trim_start_matches([' ', '\t']).split([' ', '\t']).next()?.to_string();
+    let absent = std::fs::metadata(cwd.join(&interpreter)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    (!interpreter.is_empty() && absent).then_some(interpreter)
 }
 
 fn default_shell() -> String {
