@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtyPair, PtySize};
 
 use crate::config::Config;
 use crate::events::{Event, Sender};
@@ -252,8 +252,6 @@ impl Pty {
         let t0 = std::time::Instant::now();
         let debug = std::env::var_os("TESTINGTERM_DEBUG").is_some();
         let mark = |label: &str| if debug { eprintln!("[pty] {label} {:.2}ms", t0.elapsed().as_secs_f64() * 1000.0) };
-        let pair = open_retrying(|| native_pty_system().openpty(size(config.cols, config.rows, cell))).map_err(|e| e.to_string())?;
-        mark("openpty");
         let argv = if config.command.is_empty() { vec![default_shell()] } else { config.command.clone() };
         let mut command = CommandBuilder::new(&argv[0]);
         command.args(&argv[1..]);
@@ -292,28 +290,27 @@ impl Pty {
                 command.env(crate::picker::SOCKET_ENV, &socket);
             }
         }
-        let child = match pair.slave.spawn_command(command) {
-            Ok(child) => Ok(child),
-            Err(error) if !config.command.is_empty() && (error.to_string().contains("No viable candidates") || error.to_string().contains("No such file")) => {
+        let missing = |detail: &str| detail.contains("No viable candidates") || (detail.contains("doesn't exist on the filesystem") && detail.contains("No such file"));
+        // fixme: placeholder copy
+        let not_found = format!("{}: command not found", argv[0]);
+        let start = |pair: &PtyPair| match pair.slave.spawn_command(command.clone()) {
+            Err(error) if !config.command.is_empty() && missing(&error.to_string()) => {
                 let mut fallback = CommandBuilder::new("/bin/sh");
-                // fixme: placeholder copy
-                fallback.args(["-c", "printf '%s: command not found\\n' \"$0\"; exit 127", argv[0].as_str()]);
+                fallback.args(["-c", "printf '%s\\n' \"$0\"; exit 127", not_found.as_str()]);
                 if let Some(cwd) = config.cwd.clone() {
                     fallback.cwd(cwd);
                 }
                 pair.slave.spawn_command(fallback)
             }
-            Err(error) => Err(error),
-        }
-        .map_err(|e| {
-            let detail = e.to_string();
-            if detail.contains("No viable candidates") || detail.contains("No such file") {
-                // fixme: placeholder copy
-                format!("{}: command not found", argv[0])
-            } else {
-                // fixme: placeholder copy
-                format!("could not start {}: {detail}", argv[0])
-            }
+            started => started,
+        };
+        // An io error comes from the new process before it runs the program; a failed lookup has an error of its own.
+        let open = || native_pty_system().openpty(size(config.cols, config.rows, cell));
+        let (pair, child) = spawn_retrying(open, start, |e| e.is::<std::io::Error>()).map_err(|e| e.to_string())?;
+        let child = child.map_err(|error| match error.to_string() {
+            detail if missing(&detail) => not_found.clone(),
+            // fixme: placeholder copy
+            detail => format!("could not start {}: {detail}", argv[0]),
         })?;
         mark("spawn");
         let slave = pair.slave;
@@ -458,6 +455,23 @@ fn open_retrying<T, E>(mut open: impl FnMut() -> Result<T, E>) -> Result<T, E> {
     open()
 }
 
+// The new terminal can also be refused while the program starts, so a failed start is tried again on another one. The program never ran in that case.
+fn spawn_retrying<P, C, E>(mut open: impl FnMut() -> Result<P, E>, mut spawn: impl FnMut(&P) -> Result<C, E>, again: impl Fn(&E) -> bool) -> Result<(P, Result<C, E>), E> {
+    let mut pair = open_retrying(&mut open)?;
+    let mut child = spawn(&pair);
+    for _ in 0..PTY_RETRIES {
+        if !child.as_ref().is_err_and(&again) {
+            break;
+        }
+        std::thread::sleep(PTY_RETRY_PAUSE);
+        // The refused terminal is still open here, so the next one is a different device.
+        let Ok(next) = open_retrying(&mut open) else { break };
+        pair = next;
+        child = spawn(&pair);
+    }
+    Ok((pair, child))
+}
+
 fn default_shell() -> String {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())
 }
@@ -517,5 +531,32 @@ mod tests {
         assert_eq!(open_at(1), (Ok(1), 1));
         assert_eq!(open_at(2), (Ok(2), 2));
         assert_eq!(open_at(usize::MAX), (Err(PTY_RETRIES + 1), PTY_RETRIES + 1), "the last error is reported");
+    }
+
+    #[test]
+    fn a_failed_start_is_tried_again_on_a_new_terminal_unless_the_program_is_missing() {
+        let start = |fails: usize, error: &'static str| {
+            let (mut opened, mut started) = (0, 0);
+            let open = || {
+                opened += 1;
+                Ok(opened)
+            };
+            let spawn = |terminal: &usize| {
+                started += 1;
+                if started > fails { Ok(*terminal) } else { Err(error) }
+            };
+            let result = spawn_retrying(open, spawn, |e| *e == "io").unwrap();
+            (result, started)
+        };
+        assert_eq!(start(0, "io"), ((1, Ok(1)), 1));
+        assert_eq!(start(2, "io"), ((3, Ok(3)), 3), "each try gets its own terminal");
+        assert_eq!(start(1, "missing"), ((1, Err("missing")), 1));
+        assert_eq!(start(usize::MAX, "io"), ((PTY_RETRIES + 1, Err("io")), PTY_RETRIES + 1));
+        let mut opened = 0;
+        let only_one = || {
+            opened += 1;
+            if opened == 1 { Ok(1) } else { Err("no terminal") }
+        };
+        assert_eq!(spawn_retrying(only_one, |_| Err::<(), _>("io"), |e| *e == "io"), Ok((1, Err("io"))), "without another terminal the first error is reported");
     }
 }

@@ -467,7 +467,8 @@ mod tests {
 
     // A shell that spins its CPU, the CPU it used before the profile started, and a profile of it.
     fn spinner() -> (u32, u64, Program, Profile) {
-        let child = std::process::Command::new("sh").args(["-c", "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done"]).spawn().unwrap();
+        // Not sh: on macOS it replaces itself with bash, and its memory reads as 0 for a moment.
+        let child = std::process::Command::new("bash").args(["-c", "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done"]).spawn().unwrap();
         // Started once the shell has loaded, so the first reading shows its memory.
         let deadline = Instant::now() + Duration::from_secs(5);
         while usage::read(child.id(), 0).is_none_or(|r| r.rss < 256 * 1024) && Instant::now() < deadline {}

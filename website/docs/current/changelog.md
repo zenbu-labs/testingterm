@@ -4,6 +4,11 @@ description: What changed in each version.
 ---
 <!-- fixme: placeholder copy -->
 
+## 0.0.62
+
+- When the system refuses to start a program on a new terminal, `launch` tries again on another one for a moment. On macOS this can happen while many terminals start and close at once. (#129)
+- That error is no longer shown as "command not found", which now only means that the program doesn't exist. (#129)
+
 ## 0.0.61
 
 - With a feature switched off through `capabilities`, the terminal answers questions about its mode (`CSI ? n $ p`) in the order they were asked. That answer used to come after the ones to later questions, so a program that stops reading at the device attributes could miss it. (#127)
